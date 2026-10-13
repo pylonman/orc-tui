@@ -34,53 +34,69 @@ pub const MAX_HITS: usize = 2000;
 /// One more match than is kept is collected, to tell "exactly MAX_HITS" from "more".
 const COLLECT: usize = MAX_HITS + 1;
 
-/// A paragraph as searched: its words (page markers removed) joined by single spaces, and the
-/// (word, character) each character came from.
+/// A paragraph as searched: its words (page markers removed) joined by single spaces, the
+/// (word, character) each character came from, and the characters as matched (case-folded unless
+/// matching case). One is reused for every paragraph of a chapter, so searching doesn't allocate
+/// per paragraph or per word.
+#[derive(Default)]
 struct Searchable {
     chars: Vec<char>,
     pos: Vec<(usize, usize)>,
+    hay: Vec<char>,
+    /// The word being read.
+    word: Vec<char>,
 }
 
-fn searchable(para: &Paragraph) -> Searchable {
-    // Split into words the way layout does: on spaces, tabs and line breaks. A non-breaking
-    // space is part of its word.
-    let mut words: Vec<Vec<char>> = Vec::new();
-    let mut cur = Vec::new();
-    for span in &para.spans {
-        for ch in span.text.chars() {
-            match ch {
-                ' ' | '\t' | '\n' => {
-                    if !cur.is_empty() {
-                        words.push(std::mem::take(&mut cur));
+impl Searchable {
+    fn fill(&mut self, para: &Paragraph, match_case: bool) {
+        self.chars.clear();
+        self.pos.clear();
+        self.word.clear();
+        // Split into words the way layout does: on spaces, tabs and line breaks. A non-breaking
+        // space is part of its word.
+        let mut wi = 0;
+        for span in &para.spans {
+            for ch in span.text.chars() {
+                match ch {
+                    ' ' | '\t' | '\n' => {
+                        if !self.word.is_empty() {
+                            self.add_word(wi);
+                            wi += 1;
+                        }
                     }
+                    '\u{A0}' => self.word.push(' '),
+                    c => self.word.push(c),
                 }
-                '\u{A0}' => cur.push(' '),
-                c => cur.push(c),
             }
         }
-    }
-    if !cur.is_empty() {
-        words.push(cur);
+        if !self.word.is_empty() {
+            self.add_word(wi);
+        }
+        self.hay.clear();
+        self.hay.extend(self.chars.iter().map(|&c| fold(c, match_case)));
     }
 
-    let mut s = Searchable { chars: Vec::new(), pos: Vec::new() };
-    for (wi, word) in words.iter().enumerate() {
-        let markers = page_marker_ranges(word);
-        let kept: Vec<char> =
-            word.iter().enumerate().filter(|(i, _)| !markers.iter().any(|&(a, b)| (a..b).contains(i))).map(|(_, &c)| c).collect();
-        if kept.is_empty() {
-            continue; // a page marker on its own
+    /// Appends word number `wi`, read into `self.word`, without its page markers; a page marker
+    /// on its own adds nothing. Empties `self.word`.
+    fn add_word(&mut self, wi: usize) {
+        let markers = page_marker_ranges(&self.word);
+        let mut off = 0;
+        for (i, &c) in self.word.iter().enumerate() {
+            if markers.iter().any(|&(a, b)| (a..b).contains(&i)) {
+                continue;
+            }
+            if off == 0 {
+                if let Some(&(prev_word, prev_off)) = self.pos.last() {
+                    self.chars.push(' ');
+                    self.pos.push((prev_word, prev_off + 1));
+                }
+            }
+            self.chars.push(c);
+            self.pos.push((wi, off));
+            off += 1;
         }
-        if let Some(&(prev_word, prev_off)) = s.pos.last() {
-            s.chars.push(' ');
-            s.pos.push((prev_word, prev_off + 1));
-        }
-        for (off, c) in kept.into_iter().enumerate() {
-            s.chars.push(c);
-            s.pos.push((wi, off));
-        }
+        self.word.clear();
     }
-    s
 }
 
 fn fold(c: char, match_case: bool) -> char {
@@ -109,10 +125,12 @@ fn find_all(hay: &[char], needle: &[char], whole_word: bool) -> Vec<usize> {
     let mut i = 0;
     while i + needle.len() <= hay.len() {
         let end = i + needle.len();
-        let bounded = !whole_word
-            || ((i == 0 || !is_word_char(hay[i - 1]) || !is_word_char(needle[0]))
-                && (end == hay.len() || !is_word_char(hay[end]) || !is_word_char(needle[needle.len() - 1])));
-        if hay[i..end] == *needle && bounded {
+        let bounded = || {
+            !whole_word
+                || ((i == 0 || !is_word_char(hay[i - 1]) || !is_word_char(needle[0]))
+                    && (end == hay.len() || !is_word_char(hay[end]) || !is_word_char(needle[needle.len() - 1])))
+        };
+        if hay[i..end] == *needle && bounded() {
             out.push(i);
             i = end;
         } else {
@@ -141,10 +159,10 @@ fn snippet(chars: &[char], start: usize, end: usize) -> (String, (usize, usize))
 
 /// Matches in one paragraph list (a chapter's text), appended to `hits` up to COLLECT.
 fn search_paragraphs(paragraphs: &[Paragraph], group: &str, topic: i32, needle: &[char], opts: Options, hits: &mut Vec<Hit>) {
+    let mut s = Searchable::default();
     for (pi, para) in paragraphs.iter().enumerate() {
-        let s = searchable(para);
-        let hay: Vec<char> = s.chars.iter().map(|&c| fold(c, opts.match_case)).collect();
-        for start in find_all(&hay, needle, opts.whole_word) {
+        s.fill(para, opts.match_case);
+        for start in find_all(&s.hay, needle, opts.whole_word) {
             if hits.len() >= COLLECT {
                 return;
             }
@@ -162,8 +180,8 @@ fn search_paragraphs(paragraphs: &[Paragraph], group: &str, topic: i32, needle: 
     }
 }
 
-/// Searches use at most this many threads. A whole-library search took 403 ms on 1 thread, 53 ms
-/// on 8 and 46 ms on 16 (an 8-core CPU with two threads per core), so more threads gain little.
+/// Searches use at most this many threads. A whole-library search took 164 ms on 1 thread, 21 ms
+/// on 8 and 18 ms on 16 (an 8-core CPU with two threads per core), so more threads gain little.
 const MAX_THREADS: usize = 8;
 
 /// Searches the given chapters, keeping their order. Chapters are decoded and searched on up to
@@ -261,6 +279,19 @@ mod tests {
         assert_eq!(count(MAX_HITS), (MAX_HITS, false), "exactly the limit isn't \"2000+\"");
         assert_eq!(count(MAX_HITS + 1), (MAX_HITS, true));
         assert_eq!(count(MAX_HITS + 50), (MAX_HITS, true));
+    }
+
+    #[test]
+    fn each_paragraph_starts_afresh() {
+        // The buffers are reused between paragraphs; nothing may carry over into a shorter one.
+        let mut hits = Vec::new();
+        let paras = [para("alpha beta gamma delta"), para("beta"), para("<vi> beta")];
+        search_paragraphs(&paras, "B", 1, &needle("beta", Options::default()), Options::default(), &mut hits);
+        let found: Vec<_> = hits.iter().map(|h| (h.start, h.last, h.snippet.as_str())).collect();
+        assert_eq!(
+            found,
+            [((0, 1, 0), (0, 1, 3), "alpha beta gamma delta"), ((1, 0, 0), (1, 0, 3), "beta"), ((2, 1, 0), (2, 1, 3), "beta")]
+        );
     }
 
     #[test]
