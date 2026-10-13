@@ -5,6 +5,7 @@
 
 use crate::layout::page_marker_ranges;
 use crate::title::{Paragraph, Title};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -161,33 +162,51 @@ fn search_paragraphs(paragraphs: &[Paragraph], group: &str, topic: i32, needle: 
     }
 }
 
-/// Searches the given chapters, keeping their order. Chapters are decoded and searched on all
-/// CPU cores in contiguous chunks, so a whole-library search stays quick. Returns the matches and
-/// whether there were more than MAX_HITS (only the first MAX_HITS are returned).
+/// Searches use at most this many threads. A whole-library search took 403 ms on 1 thread, 53 ms
+/// on 8 and 46 ms on 16 (an 8-core CPU with two threads per core), so more threads gain little.
+const MAX_THREADS: usize = 8;
+
+/// Searches the given chapters, keeping their order. Chapters are decoded and searched on up to
+/// MAX_THREADS cores, so a whole-library search stays quick. Returns the matches and whether there
+/// were more than MAX_HITS (only the first MAX_HITS are returned).
 pub fn search(title: &Title, targets: &[(String, i32)], query: &str, opts: Options) -> (Vec<Hit>, bool) {
     let needle = needle(query, opts);
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(targets.len().max(1));
-    let chunk = targets.len().div_ceil(threads).max(1);
-    let parts: Vec<Vec<Hit>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = targets
-            .chunks(chunk)
-            .map(|part| {
-                let needle = &needle;
-                scope.spawn(move || {
-                    let mut hits = Vec::new();
-                    for (group, topic) in part {
-                        search_paragraphs(&title.text(*topic), group, *topic, needle, opts, &mut hits);
-                        if hits.len() >= COLLECT {
-                            break;
-                        }
-                    }
-                    hits
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(MAX_THREADS);
+    cap(in_order(targets.len(), threads, |i| {
+        let (group, topic) = &targets[i];
+        let mut hits = Vec::new();
+        search_paragraphs(&title.text(*topic), group, *topic, &needle, opts, &mut hits);
+        hits
+    }))
+}
+
+/// Runs `search_one` on items 0..count across `threads` threads and returns the matches in item
+/// order. Threads take the next item as they finish one, so a run of long chapters doesn't hold
+/// up a single thread while the others sit idle. Items are handed out in order, so the ones taken
+/// are always a prefix; once that prefix has COLLECT matches, no later item can be among the
+/// first MAX_HITS, and no more are started.
+fn in_order(count: usize, threads: usize, search_one: impl Fn(usize) -> Vec<Hit> + Sync) -> Vec<Hit> {
+    let next = AtomicUsize::new(0);
+    let found = AtomicUsize::new(0);
+    let worker = || {
+        let mut done = Vec::new();
+        while found.load(Relaxed) < COLLECT {
+            let i = next.fetch_add(1, Relaxed);
+            if i >= count {
+                break;
+            }
+            let hits = search_one(i);
+            found.fetch_add(hits.len(), Relaxed);
+            done.push((i, hits));
+        }
+        done
+    };
+    let mut done: Vec<(usize, Vec<Hit>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads.clamp(1, count.max(1))).map(|_| scope.spawn(worker)).collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     });
-    cap(parts.into_iter().flatten().collect())
+    done.sort_unstable_by_key(|&(i, _)| i);
+    done.into_iter().flat_map(|(_, hits)| hits).collect()
 }
 
 /// Keeps the first MAX_HITS matches; true if any were dropped.
@@ -242,6 +261,39 @@ mod tests {
         assert_eq!(count(MAX_HITS), (MAX_HITS, false), "exactly the limit isn't \"2000+\"");
         assert_eq!(count(MAX_HITS + 1), (MAX_HITS, true));
         assert_eq!(count(MAX_HITS + 50), (MAX_HITS, true));
+    }
+
+    #[test]
+    fn threads_keep_order_and_the_cut_off() {
+        let hit = |item: usize, k: usize| Hit {
+            group: String::new(),
+            topic: item as i32,
+            start: (k, 0, 0),
+            last: (k, 0, 0),
+            snippet: String::new(),
+            snippet_match: (0, 0),
+        };
+        let key = |hits: &[Hit]| hits.iter().map(|h| (h.topic, h.start.0)).collect::<Vec<_>>();
+        // (items, matches in item i): few matches, exactly MAX_HITS, and far more than MAX_HITS.
+        for (case, count) in [40, 40, 50].into_iter().enumerate() {
+            let matches = |i: usize| [i % 3, MAX_HITS / 40, 100 + i % 7][case];
+            let one = |i: usize| (0..matches(i)).map(|k| hit(i, k)).collect::<Vec<_>>();
+            let (expected, expected_more) = cap((0..count).flat_map(one).collect());
+            for threads in [1, 3, 8] {
+                let started = AtomicUsize::new(0);
+                let (hits, more) = cap(in_order(count, threads, |i| {
+                    started.fetch_add(1, Relaxed);
+                    // Finish out of order.
+                    std::thread::sleep(std::time::Duration::from_micros(((i * 37) % 11) as u64 * 100));
+                    one(i)
+                }));
+                assert_eq!(key(&hits), key(&expected), "{threads} threads");
+                assert_eq!(more, expected_more);
+                if expected_more {
+                    assert!(started.load(Relaxed) < count, "stops once enough matches are found");
+                }
+            }
+        }
     }
 
     #[test]
