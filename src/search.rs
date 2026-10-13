@@ -1,0 +1,254 @@
+//! Finding text in chapters. Each paragraph is searched as its words joined by single spaces,
+//! with page markers left out, so a phrase interrupted by a marker ("unfair <vi> to") or a line
+//! break still matches. Words are split exactly as `layout` splits them, so a match's position
+//! (paragraph, word, character) lines up with the words on screen for highlighting.
+
+use crate::layout::page_marker_ranges;
+use crate::title::{Paragraph, Title};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub match_case: bool,
+    pub whole_word: bool,
+}
+
+/// A character in a chapter's text: (paragraph, word, character within the word, counted with
+/// page markers removed).
+pub type CharPos = (usize, usize, usize);
+
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub group: String,
+    pub topic: i32,
+    /// First and last characters of the match.
+    pub start: CharPos,
+    pub last: CharPos,
+    /// The match with some text either side, and the match's character range within it.
+    pub snippet: String,
+    pub snippet_match: (usize, usize),
+}
+
+/// Searches keep at most this many matches.
+pub const MAX_HITS: usize = 2000;
+/// One more match than is kept is collected, to tell "exactly MAX_HITS" from "more".
+const COLLECT: usize = MAX_HITS + 1;
+
+/// A paragraph as searched: its words (page markers removed) joined by single spaces, and the
+/// (word, character) each character came from.
+struct Searchable {
+    chars: Vec<char>,
+    pos: Vec<(usize, usize)>,
+}
+
+fn searchable(para: &Paragraph) -> Searchable {
+    // Split into words the way layout does: on spaces, tabs and line breaks. A non-breaking
+    // space is part of its word.
+    let mut words: Vec<Vec<char>> = Vec::new();
+    let mut cur = Vec::new();
+    for span in &para.spans {
+        for ch in span.text.chars() {
+            match ch {
+                ' ' | '\t' | '\n' => {
+                    if !cur.is_empty() {
+                        words.push(std::mem::take(&mut cur));
+                    }
+                }
+                '\u{A0}' => cur.push(' '),
+                c => cur.push(c),
+            }
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+
+    let mut s = Searchable { chars: Vec::new(), pos: Vec::new() };
+    for (wi, word) in words.iter().enumerate() {
+        let markers = page_marker_ranges(word);
+        let kept: Vec<char> =
+            word.iter().enumerate().filter(|(i, _)| !markers.iter().any(|&(a, b)| (a..b).contains(i))).map(|(_, &c)| c).collect();
+        if kept.is_empty() {
+            continue; // a page marker on its own
+        }
+        if let Some(&(prev_word, prev_off)) = s.pos.last() {
+            s.chars.push(' ');
+            s.pos.push((prev_word, prev_off + 1));
+        }
+        for (off, c) in kept.into_iter().enumerate() {
+            s.chars.push(c);
+            s.pos.push((wi, off));
+        }
+    }
+    s
+}
+
+fn fold(c: char, match_case: bool) -> char {
+    if match_case {
+        c
+    } else {
+        c.to_lowercase().next().unwrap_or(c)
+    }
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The query as matched: words separated by single spaces, case-folded unless matching case.
+fn needle(query: &str, opts: Options) -> Vec<char> {
+    query.split_whitespace().collect::<Vec<_>>().join(" ").chars().map(|c| fold(c, opts.match_case)).collect()
+}
+
+/// Start indexes of non-overlapping matches of `needle` in `hay`.
+fn find_all(hay: &[char], needle: &[char], whole_word: bool) -> Vec<usize> {
+    let mut out = Vec::new();
+    if needle.is_empty() || needle.len() > hay.len() {
+        return out;
+    }
+    let mut i = 0;
+    while i + needle.len() <= hay.len() {
+        let end = i + needle.len();
+        let bounded = !whole_word
+            || ((i == 0 || !is_word_char(hay[i - 1]) || !is_word_char(needle[0]))
+                && (end == hay.len() || !is_word_char(hay[end]) || !is_word_char(needle[needle.len() - 1])));
+        if hay[i..end] == *needle && bounded {
+            out.push(i);
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The match at chars[start..end] with up to ~40 characters before and ~80 after, cut at spaces.
+fn snippet(chars: &[char], start: usize, end: usize) -> (String, (usize, usize)) {
+    let mut from = start.saturating_sub(40);
+    if from > 0 {
+        from = chars[from..start].iter().position(|&c| c == ' ').map_or(from, |p| from + p + 1);
+    }
+    let mut to = (end + 80).min(chars.len());
+    if to < chars.len() {
+        to = chars[end..to].iter().rposition(|&c| c == ' ').map_or(to, |p| end + p);
+    }
+    let lead = if from > 0 { "…" } else { "" };
+    let tail = if to < chars.len() { "…" } else { "" };
+    let text: String = chars[from..to].iter().collect();
+    let offset = lead.chars().count() + (start - from);
+    (format!("{lead}{text}{tail}"), (offset, offset + (end - start)))
+}
+
+/// Matches in one paragraph list (a chapter's text), appended to `hits` up to COLLECT.
+fn search_paragraphs(paragraphs: &[Paragraph], group: &str, topic: i32, needle: &[char], opts: Options, hits: &mut Vec<Hit>) {
+    for (pi, para) in paragraphs.iter().enumerate() {
+        let s = searchable(para);
+        let hay: Vec<char> = s.chars.iter().map(|&c| fold(c, opts.match_case)).collect();
+        for start in find_all(&hay, needle, opts.whole_word) {
+            if hits.len() >= COLLECT {
+                return;
+            }
+            let last = start + needle.len() - 1;
+            let (snippet, snippet_match) = snippet(&s.chars, start, last + 1);
+            hits.push(Hit {
+                group: group.to_string(),
+                topic,
+                start: (pi, s.pos[start].0, s.pos[start].1),
+                last: (pi, s.pos[last].0, s.pos[last].1),
+                snippet,
+                snippet_match,
+            });
+        }
+    }
+}
+
+/// Searches the given chapters, keeping their order. Chapters are decoded and searched on all
+/// CPU cores in contiguous chunks, so a whole-library search stays quick. Returns the matches and
+/// whether there were more than MAX_HITS (only the first MAX_HITS are returned).
+pub fn search(title: &Title, targets: &[(String, i32)], query: &str, opts: Options) -> (Vec<Hit>, bool) {
+    let needle = needle(query, opts);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(targets.len().max(1));
+    let chunk = targets.len().div_ceil(threads).max(1);
+    let parts: Vec<Vec<Hit>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = targets
+            .chunks(chunk)
+            .map(|part| {
+                let needle = &needle;
+                scope.spawn(move || {
+                    let mut hits = Vec::new();
+                    for (group, topic) in part {
+                        search_paragraphs(&title.text(*topic), group, *topic, needle, opts, &mut hits);
+                        if hits.len() >= COLLECT {
+                            break;
+                        }
+                    }
+                    hits
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    cap(parts.into_iter().flatten().collect())
+}
+
+/// Keeps the first MAX_HITS matches; true if any were dropped.
+fn cap(mut hits: Vec<Hit>) -> (Vec<Hit>, bool) {
+    let truncated = hits.len() > MAX_HITS;
+    hits.truncate(MAX_HITS);
+    (hits, truncated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::title::Span;
+
+    fn para(text: &str) -> Paragraph {
+        Paragraph { spans: vec![Span { text: text.into(), font: 0, link: false }], ..Paragraph::default() }
+    }
+
+    fn find(text: &str, query: &str, opts: Options) -> Vec<Hit> {
+        let mut hits = Vec::new();
+        search_paragraphs(&[para(text)], "B", 1, &needle(query, opts), opts, &mut hits);
+        hits
+    }
+
+    #[test]
+    fn positions_are_words_and_characters() {
+        let hits = find("I was unfair <vi>  to the ideals", "unfair to", Options::default());
+        assert_eq!(hits.len(), 1, "matches across the page marker");
+        // Words: I(0) was(1) unfair(2) <vi>(3) to(4): the marker's word index is still counted.
+        assert_eq!((hits[0].start, hits[0].last), ((0, 2, 0), (0, 4, 1)));
+        let hits = find("<nonfict_99>Americans are", "americans", Options::default());
+        assert_eq!(hits[0].start, (0, 0, 0), "offsets skip a glued marker");
+    }
+
+    #[test]
+    fn options() {
+        let text = "Free men. Freedom is freely given; free!";
+        assert_eq!(find(text, "free", Options::default()).len(), 4);
+        assert_eq!(find(text, "free", Options { match_case: true, whole_word: false }).len(), 2);
+        assert_eq!(find(text, "free", Options { match_case: false, whole_word: true }).len(), 2);
+        assert_eq!(find(text, "Free", Options { match_case: true, whole_word: true }).len(), 1);
+        assert_eq!(find("a   lot  of", "lot of", Options::default()).len(), 1, "spacing is normalised");
+    }
+
+    #[test]
+    fn more_only_when_matches_were_dropped() {
+        let count = |n: usize| {
+            let (hits, truncated) = cap(find(&"a ".repeat(n), "a", Options::default()));
+            (hits.len(), truncated)
+        };
+        assert_eq!(count(MAX_HITS - 1), (MAX_HITS - 1, false));
+        assert_eq!(count(MAX_HITS), (MAX_HITS, false), "exactly the limit isn't \"2000+\"");
+        assert_eq!(count(MAX_HITS + 1), (MAX_HITS, true));
+        assert_eq!(count(MAX_HITS + 50), (MAX_HITS, true));
+    }
+
+    #[test]
+    fn snippets_mark_the_match() {
+        let hits = find("one two three four five", "three", Options::default());
+        let h = &hits[0];
+        let marked: String = h.snippet.chars().skip(h.snippet_match.0).take(h.snippet_match.1 - h.snippet_match.0).collect();
+        assert_eq!(marked, "three");
+    }
+}

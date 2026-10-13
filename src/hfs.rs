@@ -1,0 +1,178 @@
+//! Reader for the WinHelp / Multimedia Viewer 1.4 "HFS" container (the format used by .hlp,
+//! .mvb and the Objectivism Research CD-ROM's OBJ.aaa).
+//!
+//! Layout (all little-endian):
+//! - HFS header: u32 magic 0x00035F3F, i32 directory_start, i32 first_free_block, i32 entire_file_size
+//! - internal file: i32 reserved_space, i32 used_space, u8 flags, then used_space bytes of data
+//! - directory: an internal file holding a B-tree (magic 0x293B) whose keys are NUL-terminated
+//!   file names and whose values are i32 file offsets.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+
+#[derive(Debug)]
+pub struct Error(pub String);
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Error(e.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub fn err<T>(msg: impl Into<String>) -> Result<T> {
+    Err(Error(msg.into()))
+}
+
+pub fn u16_at(b: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
+pub fn i16_at(b: &[u8], o: usize) -> i16 {
+    u16_at(b, o) as i16
+}
+pub fn u32_at(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+pub fn i32_at(b: &[u8], o: usize) -> i32 {
+    u32_at(b, o) as i32
+}
+
+const BTREE_HEADER_SIZE: usize = 38;
+
+pub struct HelpFile {
+    file: File,
+    file_size: u64,
+    directory: BTreeMap<String, u32>,
+}
+
+impl HelpFile {
+    pub fn open(path: &Path) -> Result<Self> {
+        let file = File::open(path).map_err(|e| Error(format!("cannot open {}: {e}", path.display())))?;
+        let file_size = file.metadata()?.len();
+        let mut hf = HelpFile { file, file_size, directory: BTreeMap::new() };
+
+        let hdr = hf.read_at(0, 16)?;
+        if u32_at(&hdr, 0) != 0x0003_5F3F {
+            return err("not a WinHelp/MediaView file (bad magic)");
+        }
+        // entire_file_size (offset 12) is the original size; copies with the padding stripped are
+        // shorter, which is fine as long as the files being read lie before the cut.
+        hf.directory = hf.read_btree(u32_at(&hdr, 4), |data, p| {
+            if *p + 4 > data.len() {
+                return err("truncated directory entry");
+            }
+            let v = u32_at(data, *p);
+            *p += 4;
+            Ok(v)
+        })?;
+        Ok(hf)
+    }
+
+    /// Internal file name -> offset of its file header.
+    pub fn directory(&self) -> &BTreeMap<String, u32> {
+        &self.directory
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.directory.contains_key(name)
+    }
+
+    fn offset_of(&self, name: &str) -> Result<u32> {
+        match self.directory.get(name) {
+            Some(&o) => Ok(o),
+            None => err(format!("no internal file named {name}")),
+        }
+    }
+
+    /// Reads an internal file's full payload.
+    pub fn read(&mut self, name: &str) -> Result<Vec<u8>> {
+        let off = self.offset_of(name)?;
+        let fh = self.read_at(u64::from(off), 9)?;
+        self.read_at(u64::from(off) + 9, u64::from(u32_at(&fh, 4)))
+    }
+
+    /// Generic B-tree reader for internal files that are B-trees (the directory, |CONTEXT,
+    /// |TTLBTREE...). `read_value` consumes one leaf value from a page starting at `*p`.
+    pub fn read_btree<V>(
+        &mut self,
+        file_offset: u32,
+        mut read_value: impl FnMut(&[u8], &mut usize) -> Result<V>,
+    ) -> Result<BTreeMap<String, V>> {
+        let fh = self.read_at(u64::from(file_offset), 9)?;
+        let data = self.read_at(u64::from(file_offset) + 9, u64::from(u32_at(&fh, 4)))?;
+        if data.len() < BTREE_HEADER_SIZE {
+            return err("B-tree too small");
+        }
+        if u16_at(&data, 0) != 0x293B {
+            return err("bad B-tree magic");
+        }
+        let page_size = usize::from(u16_at(&data, 4));
+        if page_size < 8 {
+            return err("bad B-tree page size");
+        }
+        let root_page = i16_at(&data, 26);
+        let n_levels = i16_at(&data, 32);
+
+        let page = |n: i16| -> Result<&[u8]> {
+            let start = BTREE_HEADER_SIZE + usize::try_from(n).map_err(|_| Error("bad B-tree page".into()))? * page_size;
+            if start + page_size > data.len() {
+                return err("B-tree page out of range");
+            }
+            Ok(&data[start..start + page_size])
+        };
+
+        // Descend from the root to the leftmost leaf: an index page's PreviousPage field
+        // (offset 4) is its leftmost child.
+        let mut cur = root_page;
+        for _ in 1..n_levels {
+            cur = i16_at(page(cur)?, 4);
+        }
+
+        // Walk the leaf chain. Leaf page header: u16 unused, i16 n_entries, i16 prev, i16 next.
+        // A damaged file could link the chain in a loop, so no more pages than exist are read.
+        let mut out = BTreeMap::new();
+        let mut pages_left = (data.len() - BTREE_HEADER_SIZE) / page_size;
+        while cur != -1 {
+            if pages_left == 0 {
+                return err("B-tree leaf pages link in a loop");
+            }
+            pages_left -= 1;
+            let pg = page(cur)?;
+            let n = i16_at(pg, 2);
+            let mut e = 8;
+            for _ in 0..n {
+                let Some(len) = pg[e..].iter().position(|&b| b == 0) else {
+                    return err("unterminated B-tree key");
+                };
+                let key = String::from_utf8_lossy(&pg[e..e + len]).into_owned();
+                e += len + 1;
+                let value = read_value(pg, &mut e)?;
+                out.insert(key, value);
+            }
+            cur = i16_at(pg, 6);
+        }
+        Ok(out)
+    }
+
+    fn read_at(&mut self, off: u64, len: u64) -> Result<Vec<u8>> {
+        if off + len > self.file_size {
+            return err("read past end of file");
+        }
+        let mut b = vec![0u8; len as usize];
+        self.file.seek(SeekFrom::Start(off))?;
+        self.file.read_exact(&mut b)?;
+        Ok(b)
+    }
+}

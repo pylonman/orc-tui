@@ -1,0 +1,54 @@
+//! ORC-TUI - an unofficial, third-party terminal reader for the data files of the Objectivism
+//! Research CD-ROM (ORC), and for other WinHelp / MediaView 1.4 titles.
+//!
+//! ORC-TUI is not affiliated with or endorsed by the publishers of the Objectivism Research CD-ROM.
+//! It does not include any of the CD's content and does not replace the product: it needs the data
+//! files (OBJ.aaa and CNT.IDX) from an original copy of the CD.
+//!
+//! Run `orc-tui` with no arguments; everything happens in the app. It finds the data files by
+//! itself (the folder chosen last time, the current folder, the program's folder and, on Windows,
+//! the folder the CD's setup installed to) or asks for their folder. `orc-tui --help` prints a
+//! short summary.
+//!
+//! Settings and bookmarks are saved in the platform's config folder (see `settings.rs`). Works on
+//! both the original OBJ.aaa (with its 432 MB SPACEFILE.XYZ padding) and copies with the padding
+//! stripped off the end.
+
+mod bookmarks;
+mod hfs;
+mod layout;
+mod library;
+mod search;
+mod settings;
+mod theme;
+mod title;
+mod tui;
+
+use std::process::ExitCode;
+
+fn help() {
+    println!("ORC-TUI {} - unofficial third-party reader for Objectivism Research CD-ROM data files", env!("CARGO_PKG_VERSION"));
+    println!("Not affiliated with or endorsed by the publishers of the CD-ROM. Requires the data files");
+    println!("(OBJ.aaa and CNT.IDX) from an original copy of the CD; it does not replace the product.");
+}
+
+fn main() -> ExitCode {
+    match std::env::args_os().nth(1).map(|a| a.to_string_lossy().into_owned()) {
+        None => {}
+        Some(a) if a == "-h" || a == "--help" => {
+            help();
+            return ExitCode::SUCCESS;
+        }
+        Some(a) => {
+            eprintln!("orc-tui: unexpected argument '{a}'; it takes no arguments (see --help)");
+            return ExitCode::from(2);
+        }
+    }
+    match tui::run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}

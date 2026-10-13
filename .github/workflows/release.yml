@@ -1,0 +1,91 @@
+# Builds release binaries and attaches them to a GitHub release when it is published. The release's
+# tag must be "v" plus the version in Cargo.toml (e.g. v0.9.0). Running the workflow by hand
+# (Actions > Release > Run workflow) builds the same files as workflow artifacts instead, without
+# touching any release.
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-musl
+          - name: windows-x86_64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
+          - name: macos-universal
+            os: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Read version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          if [ "${{ github.event_name }}" = release ] && [ "${{ github.event.release.tag_name }}" != "v$version" ]; then
+            echo "::error::Release tag ${{ github.event.release.tag_name }} doesn't match Cargo.toml version $version (expected v$version)"
+            exit 1
+          fi
+
+      - name: Install Rust
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          for t in ${{ matrix.targets }}; do rustup target add "$t"; done
+
+      - name: Install musl tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build
+        run: for t in ${{ matrix.targets }}; do cargo build --release --locked --target "$t"; done
+
+      - name: Package
+        run: |
+          stem="orc-tui-$VERSION-${{ matrix.name }}"
+          mkdir -p "pkg/$stem"
+          cp README.md "pkg/$stem/"
+          case "${{ matrix.name }}" in
+            linux-*)
+              cp target/x86_64-unknown-linux-musl/release/orc-tui "pkg/$stem/"
+              tar -C pkg -czf "$stem.tar.gz" "$stem"
+              echo "ASSET=$stem.tar.gz" >> "$GITHUB_ENV" ;;
+            macos-*)
+              lipo -create -output "pkg/$stem/orc-tui" \
+                target/aarch64-apple-darwin/release/orc-tui target/x86_64-apple-darwin/release/orc-tui
+              lipo -info "pkg/$stem/orc-tui"
+              tar -C pkg -czf "$stem.tar.gz" "$stem"
+              echo "ASSET=$stem.tar.gz" >> "$GITHUB_ENV" ;;
+            windows-*)
+              cp target/x86_64-pc-windows-msvc/release/orc-tui.exe "pkg/$stem/"
+              (cd pkg && 7z a -tzip "../$stem.zip" "$stem")
+              echo "ASSET=$stem.zip" >> "$GITHUB_ENV" ;;
+          esac
+
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "$ASSET" --clobber
+
+      - name: Keep as workflow artifact
+        if: github.event_name != 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ASSET }}

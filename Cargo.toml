@@ -1,0 +1,17 @@
+[package]
+name = "orc-tui"
+version = "0.9.0"
+edition = "2021"
+description = "Unofficial third-party terminal reader for Objectivism Research CD-ROM data files (WinHelp / MediaView 1.4 titles); requires the original CD's files"
+
+[dependencies]
+ratatui = "0.29"
+
+[profile.release]
+lto = true
+# Smaller binary (about 21%) with no measurable speed cost. Panics abort instead of unwinding
+# (ratatui's panic hook still restores the terminal first), and symbols are stripped, so use a
+# debug build for readable backtraces.
+codegen-units = 1
+panic = "abort"
+strip = true
