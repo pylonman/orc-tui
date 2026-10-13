@@ -1,6 +1,6 @@
 [package]
 name = "orc-tui"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2021"
 description = "Unofficial third-party terminal reader for Objectivism Research CD-ROM data files (WinHelp / MediaView 1.4 titles); requires the original CD's files"
 
