@@ -304,6 +304,11 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                 placed += n;
             };
             for f in &w.frags {
+                if f.page_marker {
+                    // A marker inside a word ("wordA<an_12>wordB") takes up columns but isn't
+                    // counted, so the text after it starts a new position, after the marker.
+                    cur.words.extend(pos.take());
+                }
                 // Almost every fragment fits as it is; skip the character copy below for those.
                 let len = columns(&f.text);
                 if cur_width + len <= width {
@@ -441,6 +446,45 @@ mod tests {
         let lines = layout(&Title::empty(), &[para("Chapter", Align::Center, 720)], 21, false);
         assert_eq!(text_of(&lines[0]), format!("{}Chapter", " ".repeat(7)));
         assert_eq!(lines[0].words[0].col, 7);
+    }
+
+    #[test]
+    fn word_positions_cover_the_words_on_screen() {
+        // Search highlights a match by painting the columns its WordPos entries give, so each
+        // must cover exactly that word's characters as drawn, page markers left out.
+        let texts = [
+            "I was unfair <vi> to the ideals",
+            "the <nonfict_99>Americans are worker—<vor_252> rights.<>",
+            "wordA<an_12>wordB and x<vi>y<an_3>z then <>",
+            "Faith—instinct—<an_12>intuition—revelation—feeling—taste—urge end",
+        ];
+        for text in texts {
+            // The words as search numbers them, page markers removed.
+            let visible: Vec<Vec<char>> = text
+                .split_whitespace()
+                .map(|w| {
+                    let chars: Vec<char> = w.chars().collect();
+                    let markers = page_marker_ranges(&chars);
+                    chars.iter().enumerate().filter(|(i, _)| !markers.iter().any(|&(a, b)| (a..b).contains(i))).map(|(_, &c)| c).collect()
+                })
+                .collect();
+            for (align, hide, width) in [(Align::Left, false, 30), (Align::Center, false, 40), (Align::Left, true, 30), (Align::Left, false, 16)] {
+                let lines = layout(&Title::empty(), &[para(text, align, 360)], width, hide);
+                let mut covered = vec![0; visible.len()];
+                for l in &lines {
+                    let screen: Vec<char> = text_of(l).chars().collect();
+                    for wp in &l.words {
+                        let (col, off, len) = (usize::from(wp.col), usize::from(wp.offset), usize::from(wp.len));
+                        let drawn: String = screen.get(col..col + len).unwrap_or_default().iter().collect();
+                        let word: String = visible[wp.anchor.1][off..off + len].iter().collect();
+                        assert_eq!(drawn, word, "{text:?} at width {width}, hide {hide}: {:?}", text_of(l));
+                        covered[wp.anchor.1] += len;
+                    }
+                }
+                let expected: Vec<usize> = visible.iter().map(Vec::len).collect();
+                assert_eq!(covered, expected, "{text:?}: every visible character has a position");
+            }
+        }
     }
 
     #[test]
