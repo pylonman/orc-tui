@@ -2391,7 +2391,8 @@ mod find_tests {
 
     #[test]
     fn expands_the_home_folder() {
-        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let home = std::path::PathBuf::from(std::env::var_os(var).unwrap_or_default());
         assert_eq!(expand_home("~/ORC"), home.join("ORC"));
         assert_eq!(expand_home("~"), home);
         assert_eq!(expand_home("/mnt/cdrom"), std::path::PathBuf::from("/mnt/cdrom"));
