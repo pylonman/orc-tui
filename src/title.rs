@@ -109,7 +109,9 @@ pub fn cp1252_to_string(bytes: &[u8]) -> String {
 /// Zeck LZ77, as used for topic blocks and the phrase table. Flag bytes are read LSB first; a
 /// set bit is a 2-byte back-reference (12-bit distance - 1, 4-bit length - 3).
 fn lz77(src: &[u8], limit: usize) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::new();
+    // Reserve the whole output up front. Every 17 input bytes (a flag byte and eight
+    // back-references) expand to at most 144, so a corrupt `limit` can't reserve more than 9x.
+    let mut out: Vec<u8> = Vec::with_capacity(limit.min(src.len().saturating_mul(9)));
     let mut i = 0;
     while i < src.len() && out.len() < limit {
         let flags = src[i];

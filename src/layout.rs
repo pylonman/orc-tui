@@ -304,6 +304,14 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                 placed += n;
             };
             for f in &w.frags {
+                // Almost every fragment fits as it is; skip the character copy below for those.
+                let len = columns(&f.text);
+                if cur_width + len <= width {
+                    note(&mut pos, cur_width, len, f.page_marker);
+                    cur_width += len;
+                    cur.push(f.clone());
+                    continue;
+                }
                 // Hard-split words longer than the line. Each new line starts at the indent, which
                 // is at most half the width, so every pass places at least one character.
                 let mut rest: Vec<char> = f.text.chars().collect();
