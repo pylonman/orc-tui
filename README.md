@@ -44,3 +44,8 @@ against real data.
 
 Publishing a GitHub release whose tag is `v` plus the version in `Cargo.toml` (for example
 `v0.9.0`) builds Linux, Windows and macOS binaries and attaches them to the release.
+
+## License
+
+ORC-TUI's source code is released under the [MIT License](LICENSE). The license covers this
+program only, not the Objectivism Research CD-ROM or its data files.
