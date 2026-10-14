@@ -19,6 +19,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -355,11 +356,13 @@ struct TextInput {
     text: String,
     /// Cursor position, in characters.
     cursor: usize,
+    /// First character shown when the text is wider than the box; set while drawing.
+    scroll: Cell<usize>,
 }
 
 impl TextInput {
     fn new(text: &str) -> TextInput {
-        TextInput { text: text.to_string(), cursor: text.chars().count() }
+        TextInput { text: text.to_string(), cursor: text.chars().count(), scroll: Cell::new(0) }
     }
 
     /// Byte index of character `i` (the text's length when past the end).
@@ -413,12 +416,23 @@ impl TextInput {
         true
     }
 
+    /// The first character to show in `room` columns. The view stays put while the cursor moves
+    /// inside it and scrolls only when the cursor would leave it. The character under the cursor
+    /// is always shown; at the end of the text the cursor sits in the column after it.
+    fn view_start(&self, room: usize) -> usize {
+        let len = self.len();
+        let min = (self.cursor + usize::from(self.cursor < len)).saturating_sub(room);
+        let start = self.scroll.get().min(self.cursor).min(len.saturating_sub(room)).max(min);
+        self.scroll.set(start);
+        start
+    }
+
     /// Draws `label` and the text on one row, scrolled sideways so the cursor stays in view, and
     /// places the terminal cursor.
     fn render(&self, f: &mut Frame, area: Rect, label: &str, label_style: Style, style: Style) {
         let label_width = label.chars().count();
         let room = usize::from(area.width).saturating_sub(label_width + 2).max(1);
-        let start = self.cursor.saturating_sub(room);
+        let start = self.view_start(room);
         let shown: String = self.text.chars().skip(start).take(room).collect();
         let line = Line::from(vec![Span::styled(label.to_string(), label_style), Span::styled(shown, style)]);
         f.render_widget(Paragraph::new(line), area);
@@ -2478,6 +2492,37 @@ mod find_tests {
         p.cursor = 0;
         p.delete();
         assert_eq!(p.text, "afé");
+    }
+
+    #[test]
+    fn scrolls_only_at_the_edges() {
+        // The CD's Windows install folder is wider than the data-folder popup's 66 columns.
+        let mut p = TextInput::new(r"C:\Program Files (x86)\Oliver Computing\The Objectivism Research CDROM");
+        let room = 66;
+        assert_eq!(p.view_start(room), 4, "the end of the text is shown, with the cursor after it");
+        // Moving left keeps the view, so the end of the text stays visible.
+        for cursor in (4..70).rev() {
+            p.cursor = cursor;
+            assert_eq!(p.view_start(room), 4);
+        }
+        p.cursor = 3;
+        assert_eq!(p.view_start(room), 3, "scrolls once the cursor reaches the left edge");
+        p.cursor = 0;
+        assert_eq!(p.view_start(room), 0);
+        // Moving right keeps the view until the character under the cursor would be hidden.
+        p.cursor = 65;
+        assert_eq!(p.view_start(room), 0);
+        p.cursor = 66;
+        assert_eq!(p.view_start(room), 1);
+        p.cursor = 70;
+        assert_eq!(p.view_start(room), 4);
+        // Deleting text pulls the view back so the box stays full.
+        p.text.truncate(60);
+        p.cursor = 60;
+        assert_eq!(p.view_start(room), 0);
+        // Short text never scrolls.
+        let p = TextInput::new("/mnt/cdrom");
+        assert_eq!(p.view_start(room), 0);
     }
 }
 
