@@ -59,7 +59,7 @@ jobs:
         run: |
           stem="orc-tui-$VERSION-${{ matrix.name }}"
           mkdir -p "pkg/$stem"
-          cp README.md "pkg/$stem/"
+          cp README.md LICENSE "pkg/$stem/"
           case "${{ matrix.name }}" in
             linux-*)
               cp target/x86_64-unknown-linux-musl/release/orc-tui "pkg/$stem/"
