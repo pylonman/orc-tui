@@ -10,7 +10,7 @@ use crate::theme::{self, ColorMode, Theme};
 use crate::title::{Paragraph as TextParagraph, Title, Topic};
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    MouseButton, MouseEventKind,
+    MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -1314,6 +1314,24 @@ impl<'a> Browser<'a> {
 
     /// A left click on screen row `y`. In the library and chapter list it highlights the row
     /// clicked, and a click on the highlighted row opens it like Enter. Elsewhere it does nothing.
+    /// A mouse event. Scrolling and clicks clear the footer message, as a key press does;
+    /// plain movement (reported constantly) leaves it.
+    fn on_mouse(&mut self, m: MouseEvent) {
+        if matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown | MouseEventKind::Down(_)) {
+            self.status = None;
+        }
+        match m.kind {
+            MouseEventKind::ScrollUp => self.move_by(-3),
+            MouseEventKind::ScrollDown => self.move_by(3),
+            MouseEventKind::Down(MouseButton::Left) => self.click(m.row),
+            // Right click backs out, exactly like Esc (which never quits the app).
+            MouseEventKind::Down(MouseButton::Right) => {
+                self.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            }
+            _ => {}
+        }
+    }
+
     fn click(&mut self, y: u16) {
         if self.overlay.is_some() {
             return;
@@ -2070,16 +2088,7 @@ fn browse(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<O
                     return Ok(None);
                 }
             }
-            Event::Mouse(m) => match m.kind {
-                MouseEventKind::ScrollUp => browser.move_by(-3),
-                MouseEventKind::ScrollDown => browser.move_by(3),
-                MouseEventKind::Down(MouseButton::Left) => browser.click(m.row),
-                // Right click backs out, exactly like Esc (which never quits the app).
-                MouseEventKind::Down(MouseButton::Right) => {
-                    browser.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-                }
-                _ => {}
-            },
+            Event::Mouse(m) => browser.on_mouse(m),
             _ => {}
         }
         if let Some(next) = browser.reload.take() {
@@ -2335,6 +2344,29 @@ mod mouse_tests {
         b.overlay = Some(Overlay::Options { sel: 0 });
         b.click(top + 1);
         assert_eq!(b.row_sel, 0);
+    }
+
+    #[test]
+    fn scrolling_and_clicks_clear_the_footer_message() {
+        let title = Title::empty();
+        let library = vec![folder("A", vec![]), folder("B", vec![]), folder("C", vec![])];
+        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), library, Settings::default());
+        b.body_top = 2;
+        b.body_height = 10;
+        let mouse = |kind, row| MouseEvent { kind, column: 5, row, modifiers: KeyModifiers::NONE };
+        let message = || Some(("Bookmark added".to_string(), false));
+
+        b.status = message();
+        b.on_mouse(mouse(MouseEventKind::Moved, 3));
+        assert!(b.status.is_some(), "moving the mouse leaves it");
+        b.on_mouse(mouse(MouseEventKind::ScrollDown, 3));
+        assert!(b.status.is_none(), "the wheel clears it");
+        assert_eq!(b.row_sel, 2);
+
+        b.status = message();
+        b.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), b.body_top));
+        assert_eq!(b.row_sel, 0);
+        assert!(b.status.is_none(), "a click that only highlights clears it");
     }
 }
 
