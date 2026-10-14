@@ -186,8 +186,21 @@ fn remember_data_folder(loc: &TitleLocation) -> io::Result<()> {
 }
 
 /// Folders searched for the data at startup: the one chosen last time, then the usual places.
+/// Each folder appears once, though e.g. the current and the program's folder are often the same.
 fn data_search_folders(settings: &Settings) -> impl Iterator<Item = PathBuf> {
-    settings.get("data_folder").map(PathBuf::from).into_iter().chain(library::default_search_folders())
+    let mut seen = Vec::new();
+    settings
+        .get("data_folder")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(library::default_search_folders())
+        .filter(move |p| {
+            let new = !seen.contains(p);
+            if new {
+                seen.push(p.clone());
+            }
+            new
+        })
 }
 
 /// Shortens a path under the home directory to "~/...".
@@ -2186,7 +2199,18 @@ fn locate_screen(terminal: &mut DefaultTerminal) -> io::Result<Option<(Title, Ti
 
 #[cfg(test)]
 mod tests {
-    use super::{line_of, wrap_plain};
+    use super::{data_search_folders, line_of, wrap_plain, Settings};
+
+    #[test]
+    fn searches_each_folder_once() {
+        // The saved folder is also the current one, as when it was found there last time.
+        let cwd = std::env::current_dir().unwrap();
+        let mut settings = Settings::default();
+        settings.set("data_folder", &cwd.to_string_lossy());
+        let folders: Vec<_> = data_search_folders(&settings).collect();
+        assert_eq!(folders[0], cwd);
+        assert_eq!(folders.iter().filter(|&f| *f == cwd).count(), 1);
+    }
 
     #[test]
     fn finds_the_line_holding_a_word() {
