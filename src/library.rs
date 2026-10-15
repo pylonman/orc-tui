@@ -1,8 +1,8 @@
-//! Locating a title on disk and reading its contents index (CNT.IDX).
+//! Locating the Objectivism Research CD-ROM's data files (OBJ.aaa and CNT.IDX) on disk and
+//! reading the contents index, CNT.IDX.
 
 use crate::title::{cp1252_to_string, Title};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// One entry of the contents tree: a folder ('+') or a book backed by a group ('G').
@@ -20,11 +20,11 @@ pub struct LibraryEntry {
 pub struct TitleLocation {
     /// e.g. D:\OBJ.aaa
     pub title: PathBuf,
-    /// CNT.IDX, when the title has one.
-    pub index: Option<PathBuf>,
+    /// CNT.IDX, in the same folder.
+    pub index: PathBuf,
 }
 
-/// Finds a file in `dir` ignoring case (the CD's index says "Obj.aaa" for "OBJ.aaa").
+/// Finds a file in `dir` ignoring case (a copy of the CD may have "obj.aaa" or "cnt.idx").
 pub fn find_no_case(dir: &Path, name: &str) -> Option<PathBuf> {
     let exact = dir.join(name);
     if exact.exists() {
@@ -44,37 +44,15 @@ fn read_lines(path: &Path) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn is_title_file(p: &Path) -> bool {
-    let mut magic = [0u8; 4];
-    fs::File::open(p).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && magic == [0x3F, 0x5F, 0x03, 0x00]
-}
-
-/// Resolves a title from a folder or file. A folder is searched the way ui_mv32.exe does it:
-/// the first line of its CNT.IDX names the title file.
+/// Finds OBJ.aaa and CNT.IDX, which must both be in the folder. A file path stands for the
+/// folder it is in, so typing the path of OBJ.aaa itself also works.
 pub fn locate_title(folder_or_file: &Path) -> Option<TitleLocation> {
-    if folder_or_file.is_file() {
-        let dir = match folder_or_file.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
-        };
-        return Some(TitleLocation { title: folder_or_file.to_path_buf(), index: find_no_case(dir, "CNT.IDX") });
-    }
-    if !folder_or_file.is_dir() {
-        return None;
-    }
-    if let Some(idx) = find_no_case(folder_or_file, "CNT.IDX") {
-        if let Some(first) = read_lines(&idx).first() {
-            let name = String::from_utf8_lossy(first).into_owned();
-            if let Some(title) = find_no_case(folder_or_file, &name) {
-                return Some(TitleLocation { title, index: Some(idx) });
-            }
-        }
-    }
-    // No index: take the first file that is a WinHelp/MediaView container.
-    fs::read_dir(folder_or_file).ok()?.flatten().map(|e| e.path()).find_map(|p| {
-        let ext = p.extension()?.to_string_lossy().to_ascii_lowercase();
-        ((ext == "aaa" || ext == "mvb") && is_title_file(&p)).then_some(TitleLocation { title: p, index: None })
-    })
+    let folder = match folder_or_file.parent() {
+        _ if !folder_or_file.is_file() => folder_or_file,
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    Some(TitleLocation { title: find_no_case(folder, "OBJ.aaa")?, index: find_no_case(folder, "CNT.IDX")? })
 }
 
 /// The folder the CD's setup installs to by default, under Program Files (x86).
@@ -158,54 +136,38 @@ fn insert(roots: &mut Vec<LibraryEntry>, e: LibraryEntry) {
     roots.push(e);
 }
 
-/// Reads CNT.IDX into a tree. Without an index, every group in the title becomes a book.
+/// Reads CNT.IDX into a tree.
 pub fn load_library(loc: &TitleLocation, title: &Title) -> Vec<LibraryEntry> {
     let mut roots = Vec::new();
-    if let Some(index) = &loc.index {
-        // Line 1: title file. Then records: "@", id, type, group, 3 unused, label, 4 numbers.
-        // A line starting with "!" ends the list.
-        let lines = read_lines(index);
-        let text = |i: usize| String::from_utf8_lossy(&lines[i]).into_owned();
-        let mut i = 1;
-        while i < lines.len() {
-            if lines[i].first() == Some(&b'!') {
-                if i > 1 {
-                    break;
-                }
-                i += 1; // the "!" right after the title line is a header marker
-                continue;
+    // Line 1: the data file's name (Obj.aaa). Then records: "@", id, type, group, 3 unused,
+    // label, 4 numbers. A line starting with "!" ends the list.
+    let lines = read_lines(&loc.index);
+    let text = |i: usize| String::from_utf8_lossy(&lines[i]).into_owned();
+    let mut i = 1;
+    while i < lines.len() {
+        if lines[i].first() == Some(&b'!') {
+            if i > 1 {
+                break;
             }
-            if lines[i] != b"@" || i + 7 >= lines.len() {
-                i += 1;
-                continue;
-            }
-            let e = LibraryEntry {
-                id: text(i + 1),
-                kind: lines[i + 2].first().map_or('+', |&c| char::from(c)),
-                group: text(i + 3),
-                label: cp1252_to_string(&lines[i + 7]),
-                children: Vec::new(),
-            };
-            // Skip index entries with no group in the title.
-            if e.kind == '+' || title.group(&e.group).is_some() {
-                insert(&mut roots, e);
-            }
-            i += 12;
+            i += 1; // the "!" right after the first line is a header marker
+            continue;
         }
-    }
-    if roots.is_empty() {
-        let children = title
-            .groups()
-            .iter()
-            .map(|g| LibraryEntry {
-                id: format!("0.{}", g.name),
-                kind: 'G',
-                group: g.name.clone(),
-                label: g.name.clone(),
-                children: Vec::new(),
-            })
-            .collect();
-        roots.push(LibraryEntry { id: "0".into(), kind: '+', group: String::new(), label: "Books".into(), children });
+        if lines[i] != b"@" || i + 7 >= lines.len() {
+            i += 1;
+            continue;
+        }
+        let e = LibraryEntry {
+            id: text(i + 1),
+            kind: lines[i + 2].first().map_or('+', |&c| char::from(c)),
+            group: text(i + 3),
+            label: cp1252_to_string(&lines[i + 7]),
+            children: Vec::new(),
+        };
+        // Skip index entries with no group in OBJ.aaa.
+        if e.kind == '+' || title.group(&e.group).is_some() {
+            insert(&mut roots, e);
+        }
+        i += 12;
     }
     roots
 }
@@ -213,6 +175,24 @@ pub fn load_library(loc: &TitleLocation, title: &Title) -> Vec<LibraryEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn needs_both_obj_aaa_and_cnt_idx() {
+        let dir = std::env::temp_dir().join(format!("orc-tui-locate-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("obj.aaa"), "").unwrap();
+        assert!(locate_title(&dir).is_none());
+        fs::write(dir.join("Cnt.Idx"), "").unwrap();
+        // Names compare without case: on Windows and macOS the exact "OBJ.aaa" is found too.
+        let found = |p: &Path, name: &str| {
+            p.parent() == Some(dir.as_path()) && p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(name))
+        };
+        let loc = locate_title(&dir).unwrap();
+        assert!(found(&loc.title, "OBJ.aaa") && found(&loc.index, "CNT.IDX"));
+        // The path of a file in the folder stands for the folder.
+        assert!(found(&locate_title(&dir.join("obj.aaa")).unwrap().title, "OBJ.aaa"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn reads_install_paths_from_reg_output() {

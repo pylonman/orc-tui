@@ -1,8 +1,8 @@
-//! Reader for the WinHelp / Multimedia Viewer 1.4 "HFS" container (the format used by .hlp,
-//! .mvb and the Objectivism Research CD-ROM's OBJ.aaa).
+//! Reader for the container that is the Objectivism Research CD-ROM's OBJ.aaa: a directory of
+//! named internal files (|SYSTEM, |TOPIC, |Phrases, |FONT, the books' .GRP files...).
 //!
 //! Layout (all little-endian):
-//! - HFS header: u32 magic 0x00035F3F, i32 directory_start, i32 first_free_block, i32 entire_file_size
+//! - header: u32 magic 0x00035F3F, i32 directory_start, i32 first_free_block, i32 entire_file_size
 //! - internal file: i32 reserved_space, i32 used_space, u8 flags, then used_space bytes of data
 //! - directory: an internal file holding a B-tree (magic 0x293B) whose keys are NUL-terminated
 //!   file names and whose values are i32 file offsets.
@@ -51,25 +51,25 @@ pub fn i32_at(b: &[u8], o: usize) -> i32 {
 
 const BTREE_HEADER_SIZE: usize = 38;
 
-pub struct HelpFile {
+pub struct DataFile {
     file: File,
     file_size: u64,
     directory: BTreeMap<String, u32>,
 }
 
-impl HelpFile {
+impl DataFile {
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::open(path).map_err(|e| Error(format!("cannot open {}: {e}", path.display())))?;
         let file_size = file.metadata()?.len();
-        let mut hf = HelpFile { file, file_size, directory: BTreeMap::new() };
+        let mut df = DataFile { file, file_size, directory: BTreeMap::new() };
 
-        let hdr = hf.read_at(0, 16)?;
+        let hdr = df.read_at(0, 16)?;
         if u32_at(&hdr, 0) != 0x0003_5F3F {
-            return err("not a WinHelp/MediaView file (bad magic)");
+            return err("not the Objectivism Research CD-ROM's OBJ.aaa");
         }
         // entire_file_size (offset 12) is the original size; copies with the padding stripped are
         // shorter, which is fine as long as the files being read lie before the cut.
-        hf.directory = hf.read_btree(u32_at(&hdr, 4), |data, p| {
+        df.directory = df.read_btree(u32_at(&hdr, 4), |data, p| {
             if *p + 4 > data.len() {
                 return err("truncated directory entry");
             }
@@ -77,16 +77,12 @@ impl HelpFile {
             *p += 4;
             Ok(v)
         })?;
-        Ok(hf)
+        Ok(df)
     }
 
     /// Internal file name -> offset of its file header.
     pub fn directory(&self) -> &BTreeMap<String, u32> {
         &self.directory
-    }
-
-    pub fn contains(&self, name: &str) -> bool {
-        self.directory.contains_key(name)
     }
 
     fn offset_of(&self, name: &str) -> Result<u32> {
@@ -103,9 +99,9 @@ impl HelpFile {
         self.read_at(u64::from(off) + 9, u64::from(u32_at(&fh, 4)))
     }
 
-    /// Generic B-tree reader for internal files that are B-trees (the directory, |CONTEXT,
-    /// |TTLBTREE...). `read_value` consumes one leaf value from a page starting at `*p`.
-    pub fn read_btree<V>(
+    /// Reads an internal file that is a B-tree (the directory). `read_value` consumes one leaf
+    /// value from a page starting at `*p`.
+    fn read_btree<V>(
         &mut self,
         file_offset: u32,
         mut read_value: impl FnMut(&[u8], &mut usize) -> Result<V>,

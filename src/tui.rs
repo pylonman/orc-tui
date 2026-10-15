@@ -166,7 +166,7 @@ fn expand_home(input: &str) -> PathBuf {
     }
 }
 
-/// Opens the data at a folder (or title file) typed by the user.
+/// Opens OBJ.aaa and CNT.IDX in a folder typed by the user.
 fn open_data(input: &str) -> Result<(Title, TitleLocation), String> {
     if input.trim().is_empty() {
         return Err("Type the folder that contains OBJ.aaa and CNT.IDX".into());
@@ -510,7 +510,7 @@ struct AnchorCache {
 
 struct Browser<'a> {
     title: &'a Title,
-    /// The title file being read, for the About dialog.
+    /// OBJ.aaa, for the About dialog.
     title_path: String,
     /// The folder the data was opened from, shown and edited in the options menu.
     data_folder: String,

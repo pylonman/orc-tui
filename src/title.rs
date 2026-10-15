@@ -1,9 +1,8 @@
-//! Decodes the content of a WinHelp 3.1 / Multimedia Viewer 1.4 title: topic titles, paragraph
-//! text with formatting, fonts and groups (books). Format notes are from decoding OBJ.aaa
-//! (MediaView 1.4, |SYSTEM minor version 27) and match the published WinHelp 3.1 layout except
-//! where noted.
+//! Decodes the content of the Objectivism Research CD-ROM's OBJ.aaa: topic titles, paragraph text
+//! with formatting, fonts and groups (books). Format notes are from decoding OBJ.aaa (|SYSTEM
+//! minor version 27) and cover only what it contains.
 
-use crate::hfs::{err, i16_at, i32_at, u16_at, u32_at, Error, HelpFile, Result};
+use crate::container::{err, i16_at, i32_at, u16_at, u32_at, DataFile, Error, Result};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -59,7 +58,7 @@ pub struct Topic {
     pub title: String,
 }
 
-/// A MediaView group: the set of topics making up one book.
+/// A group in OBJ.aaa: the set of topics making up one book.
 #[derive(Clone)]
 pub struct Group {
     pub name: String,
@@ -272,12 +271,12 @@ impl Title {
     }
 
     pub fn open(path: &Path) -> Result<Title> {
-        let mut file = HelpFile::open(path)?;
+        let mut file = DataFile::open(path)?;
         let mut t = Title::empty();
-        let (compressed, block_size) = Title::load_system(&mut file)?;
+        Title::check_system(&mut file)?;
         t.load_phrases(&mut file)?;
         t.load_fonts(&mut file)?;
-        t.load_topics(&mut file, compressed, block_size)?;
+        t.load_topics(&mut file)?;
         t.load_groups(&mut file)?;
         Ok(t)
     }
@@ -288,58 +287,40 @@ impl Title {
     pub fn font(&self, index: u16) -> FontInfo {
         self.fonts.get(usize::from(index)).copied().unwrap_or_default()
     }
-    /// All groups in the title, in directory order.
-    pub fn groups(&self) -> &[Group] {
-        &self.groups
-    }
     /// Looks up <NAME>.GRP. Group names are case-insensitive.
     pub fn group(&self, name: &str) -> Option<&Group> {
         self.groups.iter().find(|g| g.name.eq_ignore_ascii_case(name))
     }
 
-    /// Returns (compressed, block size).
-    fn load_system(file: &mut HelpFile) -> Result<(bool, usize)> {
+    /// OBJ.aaa's |SYSTEM header: magic 0x036C, minor version 27 and flags 4 (topic blocks of
+    /// 4 KB, LZ77-compressed).
+    fn check_system(file: &mut DataFile) -> Result<()> {
         let sys = file.read("|SYSTEM")?;
-        if sys.len() < 12 || u16_at(&sys, 0) != 0x036C {
-            return err("bad |SYSTEM header");
+        if sys.len() < 12 || u16_at(&sys, 0) != 0x036C || u16_at(&sys, 2) != 27 || u16_at(&sys, 10) != 4 {
+            return err("not the Objectivism Research CD-ROM's OBJ.aaa");
         }
-        let minor = u16_at(&sys, 2);
-        let flags = u16_at(&sys, 10);
-        if minor <= 16 {
-            return err("WinHelp 3.0 titles are not supported");
-        }
-        let compressed = flags & 0x0C != 0;
-        let block_size = if flags & 0x08 != 0 { 2048 } else { 4096 };
-        Ok((compressed, block_size))
+        Ok(())
     }
 
-    fn load_phrases(&mut self, file: &mut HelpFile) -> Result<()> {
-        if !file.contains("|Phrases") {
-            return Ok(());
-        }
+    fn load_phrases(&mut self, file: &mut DataFile) -> Result<()> {
         let ph = file.read("|Phrases")?;
         if ph.len() < 10 {
-            return Ok(());
+            return err("bad |Phrases");
         }
-        // WinHelp 3.1: u16 count, u16 0x0100, u32 decompressed size, offsets.
-        // MediaView 1.4: u16 ?, u16 count, u16 0x0100, u32 decompressed size, padding, offsets.
-        let count_at = if u16_at(&ph, 2) == 0x0100 { 0 } else { 2 };
-        let count = usize::from(u16_at(&ph, count_at));
-        let declared = u32_at(&ph, count_at + 4) as usize;
+        // u16 ?, u16 count, u16 0x0100, u32 decompressed size, padding, offsets, then the
+        // LZ77-compressed phrases.
+        let count = usize::from(u16_at(&ph, 2));
+        let declared = u32_at(&ph, 6) as usize;
         // The offset table starts where the first offset equals the table's own size.
         let table_size = (count + 1) * 2;
-        let table = (count_at + 4..ph.len().min(128) - 1)
+        let table = (6..ph.len().min(128) - 1)
             .step_by(2)
             .find(|&s| usize::from(u16_at(&ph, s)) == table_size);
         let Some(table) = table.filter(|&t| t + table_size <= ph.len()) else {
             return err("cannot locate phrase table");
         };
 
-        let data_at = table + table_size;
-        let mut data = ph[data_at..].to_vec();
-        if data.len() != declared {
-            data = lz77(&ph[data_at..], declared);
-        }
+        let data = lz77(&ph[table + table_size..], declared);
         let base = usize::from(u16_at(&ph, table));
         for k in 0..count {
             let a = usize::from(u16_at(&ph, table + 2 * k)).wrapping_sub(base);
@@ -352,71 +333,51 @@ impl Title {
         Ok(())
     }
 
-    fn load_fonts(&mut self, file: &mut HelpFile) -> Result<()> {
-        if !file.contains("|FONT") {
-            return Ok(());
-        }
+    fn load_fonts(&mut self, file: &mut DataFile) -> Result<()> {
+        // 42-byte font descriptors start at the offset in bytes 6..8.
+        const DESC_SIZE: usize = 42;
         let f = file.read("|FONT")?;
         if f.len() < 12 {
-            return Ok(());
+            return err("bad |FONT");
         }
         let n_desc = usize::from(u16_at(&f, 2));
-        let name_off = usize::from(u16_at(&f, 4));
         let desc_off = usize::from(u16_at(&f, 6));
-        if n_desc == 0 {
-            return Ok(());
+        if desc_off + n_desc * DESC_SIZE > f.len() {
+            return err("bad |FONT");
         }
-        // In newer layouts the style table follows the descriptors.
-        let desc_end = if name_off >= 12 { usize::from(u16_at(&f, 10)) } else { f.len() };
-        let size = desc_end.saturating_sub(desc_off) / n_desc;
-
-        self.fonts = vec![FontInfo::default(); n_desc];
-        for (i, fi) in self.fonts.iter_mut().enumerate() {
-            let o = desc_off + i * size;
-            if o + size > f.len() {
-                break;
-            }
-            if size == 42 {
-                // MediaView font descriptor
-                fi.r = f[o + 6];
-                fi.g = f[o + 7];
-                fi.b = f[o + 8];
-                fi.bold = i16_at(&f, o + 28) >= 600;
-                fi.italic = f[o + 32] != 0;
-                fi.underline = f[o + 33] != 0 || f[o + 35] != 0;
-            } else if size == 11 {
-                // WinHelp 3.1 descriptor
-                fi.bold = f[o] & 1 != 0;
-                fi.italic = f[o] & 2 != 0;
-                fi.underline = f[o] & 4 != 0;
-                fi.r = f[o + 5];
-                fi.g = f[o + 6];
-                fi.b = f[o + 7];
-            }
-        }
+        self.fonts = (0..n_desc)
+            .map(|i| {
+                let o = desc_off + i * DESC_SIZE;
+                FontInfo {
+                    bold: i16_at(&f, o + 28) >= 600,
+                    italic: f[o + 32] != 0,
+                    underline: f[o + 33] != 0 || f[o + 35] != 0,
+                    r: f[o + 6],
+                    g: f[o + 7],
+                    b: f[o + 8],
+                }
+            })
+            .collect();
         Ok(())
     }
 
-    fn load_topics(&mut self, file: &mut HelpFile, compressed: bool, block_size: usize) -> Result<()> {
+    fn load_topics(&mut self, file: &mut DataFile) -> Result<()> {
+        const BLOCK_SIZE: usize = 4096;
+        // What each block decompresses to, counting its 12-byte header.
+        const SPAN: usize = 0x4000;
         let topic = file.read("|TOPIC")?;
-        // Each block: 12-byte header, then (LZ77-compressed) data. Positions in the title are
-        // TOPICPOS = block * span + offset, where offset counts the 12 header bytes.
-        let span = if compressed { 0x4000 } else { block_size };
+        // Each block: 12-byte header, then LZ77-compressed data. Positions in OBJ.aaa are
+        // TOPICPOS = block * SPAN + offset, where offset counts the 12 header bytes.
         let mut block_start = Vec::new();
         let mut at = 0;
         while at < topic.len() {
-            let len = block_size.min(topic.len() - at);
+            let len = BLOCK_SIZE.min(topic.len() - at);
             if len <= 12 {
                 break;
             }
             block_start.push(self.stream.len());
-            let data = &topic[at + 12..at + len];
-            if compressed {
-                self.stream.extend(lz77(data, span - 12));
-            } else {
-                self.stream.extend_from_slice(data);
-            }
-            at += block_size;
+            self.stream.extend(lz77(&topic[at + 12..at + len], SPAN - 12));
+            at += BLOCK_SIZE;
         }
         if block_start.is_empty() {
             return err("empty |TOPIC");
@@ -424,7 +385,7 @@ impl Title {
 
         let linear = |pos: i32| -> Result<usize> {
             let pos = usize::try_from(pos).map_err(|_| Error("bad topic position".into()))?;
-            let (block, off) = (pos / span, pos % span);
+            let (block, off) = (pos / SPAN, pos % SPAN);
             if block >= block_start.len() || off < 12 {
                 return err("bad topic position");
             }
@@ -473,7 +434,7 @@ impl Title {
         Ok(())
     }
 
-    fn load_groups(&mut self, file: &mut HelpFile) -> Result<()> {
+    fn load_groups(&mut self, file: &mut DataFile) -> Result<()> {
         let names: Vec<String> = file
             .directory()
             .keys()
@@ -600,8 +561,6 @@ impl Decoder<'_> {
             self.append(&s);
             match c.u8()? {
                 0xFF => return Ok(()),
-                0x20 => c.skip(4)?, // {vfld n}
-                0x21 => c.skip(2)?, // {dtype n}
                 0x80 => self.font = c.w16()?,
                 0x81 => self.push("\n"),
                 0x82 => {
@@ -614,32 +573,10 @@ impl Decoder<'_> {
                     }
                 }
                 0x83 => self.push("    "), // tab
-                0x86..=0x88 => {
-                    // embedded picture
-                    let kind = c.u8()?;
-                    let size = c.clong()?;
-                    if kind == 0x22 {
-                        c.cword()?;
-                    }
-                    c.skip(usize::try_from(size).map_err(|_| Error("bad picture size".into()))?)?;
-                    self.push("[picture]");
-                }
                 0x89 => self.link = false, // end of hotspot
-                0x8B => self.push("\u{A0}"),
                 0x8C => self.push("-"),
-                0xC8 | 0xCC => {
-                    // macro
-                    let n = c.s16()?;
-                    c.skip(usize::try_from(n).map_err(|_| Error("bad macro".into()))?)?;
-                }
-                0xE0..=0xE3 | 0xE6 | 0xE7 => {
-                    c.skip(4)?; // jump/popup target
-                    self.link = true;
-                }
-                0xEA | 0xEB | 0xEE | 0xEF => {
-                    // jump to another file/window
-                    let n = c.s16()?;
-                    c.skip(usize::try_from(n).map_err(|_| Error("bad jump".into()))?)?;
+                0xE3 => {
+                    c.skip(4)?; // jump target
                     self.link = true;
                 }
                 _ => return err("unknown formatting command"),

@@ -3,7 +3,7 @@ name = "orc-tui"
 version = "0.9.2"
 edition = "2021"
 license = "MIT"
-description = "Unofficial third-party terminal reader for Objectivism Research CD-ROM data files (WinHelp / MediaView 1.4 titles); requires the original CD's files"
+description = "Unofficial third-party terminal reader for the Objectivism Research CD-ROM's data files (OBJ.aaa and CNT.IDX); requires the original CD's files"
 
 [dependencies]
 ratatui = "0.29"
