@@ -181,8 +181,8 @@ const SPECS: &[Spec] = &[
         red: hex(0xb3261e), blue: hex(0x1f5fbf),
     },
     Spec {
-        // White pages, navy headings and green jumps, like WinHelp in 2002.
-        name: "WinHelp Classic",
+        // White pages, navy headings and green jumps.
+        name: "Classic",
         bg: hex(0xffffff), fg: hex(0x000000), header: hex(0x000080), folder: hex(0x000080), item: hex(0x008000),
         muted: hex(0x808080), link: hex(0x008000), sel_bg: hex(0x000080), sel_fg: hex(0xffffff),
         red: hex(0xc00000), blue: hex(0x0000c0),

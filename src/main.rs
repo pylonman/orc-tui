@@ -1,5 +1,5 @@
 //! ORC-TUI - an unofficial, third-party terminal reader for the data files of the Objectivism
-//! Research CD-ROM (ORC), and for other WinHelp / MediaView 1.4 titles.
+//! Research CD-ROM (ORC). It opens only the CD's OBJ.aaa and CNT.IDX.
 //!
 //! ORC-TUI is not affiliated with or endorsed by the publishers of the Objectivism Research CD-ROM.
 //! It does not include any of the CD's content and does not replace the product: it needs the data
@@ -15,7 +15,7 @@
 //! stripped off the end.
 
 mod bookmarks;
-mod hfs;
+mod container;
 mod layout;
 mod library;
 mod search;
