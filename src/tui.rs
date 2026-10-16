@@ -352,6 +352,18 @@ struct FindPrompt {
     message: Option<String>,
 }
 
+/// True if a character key types its character rather than being a shortcut. Windows reports
+/// AltGr, which types characters such as \ and @ on many non-US keyboards, as Ctrl+Alt.
+fn types_char(k: &KeyEvent) -> bool {
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = k.modifiers.contains(KeyModifiers::ALT);
+    if cfg!(windows) {
+        ctrl == alt
+    } else {
+        !ctrl && !alt
+    }
+}
+
 /// A one-line text box with a cursor, used by the find prompt and the data-folder prompts.
 #[derive(Default)]
 struct TextInput {
@@ -403,7 +415,6 @@ impl TextInput {
     /// Returns false for other keys.
     fn edit(&mut self, k: &KeyEvent) -> bool {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = k.modifiers.contains(KeyModifiers::ALT);
         match k.code {
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Right => self.cursor = (self.cursor + 1).min(self.len()),
@@ -412,7 +423,7 @@ impl TextInput {
             KeyCode::Backspace => self.backspace(),
             KeyCode::Delete => self.delete(),
             KeyCode::Char('u') if ctrl => *self = TextInput::default(),
-            KeyCode::Char(c) if !ctrl && !alt => self.insert(c),
+            KeyCode::Char(c) if types_char(k) => self.insert(c),
             _ => return false,
         }
         true
@@ -1738,7 +1749,7 @@ impl<'a> Browser<'a> {
                 }
                 p.sel = if k.code == KeyCode::Tab { (p.sel + 1).min(last) } else { p.sel.saturating_sub(1) };
             }
-            KeyCode::Char(c) if alt => match c.to_ascii_lowercase() {
+            KeyCode::Char(c) if alt && !types_char(&k) => match c.to_ascii_lowercase() {
                 'c' => p.opts.match_case = !p.opts.match_case,
                 'w' => p.opts.whole_word = !p.opts.whole_word,
                 'a' => {
@@ -2521,6 +2532,7 @@ mod title_bar_tests {
 #[cfg(test)]
 mod find_tests {
     use super::{expand_home, TextInput};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
     fn expands_the_home_folder() {
@@ -2530,6 +2542,19 @@ mod find_tests {
         assert_eq!(expand_home("~"), home);
         assert_eq!(expand_home("/mnt/cdrom"), std::path::PathBuf::from("/mnt/cdrom"));
         assert_eq!(expand_home("~user/x"), std::path::PathBuf::from("~user/x"));
+    }
+
+    #[test]
+    fn altgr_types_on_windows() {
+        let mut p = TextInput::default();
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        p.edit(&KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        p.edit(&KeyEvent::new(KeyCode::Char(':'), KeyModifiers::SHIFT));
+        p.edit(&KeyEvent::new(KeyCode::Char('\\'), altgr));
+        p.edit(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+        p.edit(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        // Windows reports AltGr as Ctrl+Alt; elsewhere the terminal sends the character plainly.
+        assert_eq!(p.text, if cfg!(windows) { "C:\\" } else { "C:" });
     }
 
     #[test]
