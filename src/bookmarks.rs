@@ -105,6 +105,7 @@ mod tests {
         let list = vec![
             Bookmark { book: "ATLASSHRUGGED".into(), topic: 19, anchor: (12, 34), excerpt: "It began with a \"few\" lights.".into() },
             Bookmark { book: "ANTHEM".into(), topic: 3, anchor: (0, 0), excerpt: String::new() },
+            Bookmark { book: "TF".into(), topic: 55, anchor: (7, 1), excerpt: "line one\nexcerpt = \"not a field\"".into() },
         ];
         assert_eq!(parse(&format(&list)), list);
     }
