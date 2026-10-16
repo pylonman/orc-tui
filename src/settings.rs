@@ -61,16 +61,49 @@ pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// Reads a value written by `quote`; a value without quotes is taken as it is.
 pub fn unquote(v: &str) -> String {
     let v = v.trim();
-    match v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        Some(inner) => inner.replace("\\\"", "\"").replace("\\\\", "\\"),
-        None => v.to_string(),
+    let Some(inner) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else { return v.to_string() };
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some(e @ ('"' | '\\')) => out.push(e),
+            Some(e) => {
+                out.push('\\');
+                out.push(e);
+            }
+            None => out.push('\\'),
+        }
     }
+    out
 }
 
+/// Writes a value as a TOML basic string. Line breaks are escaped so a value always stays on its
+/// own `key = "value"` line.
 pub fn quote(v: &str) -> String {
-    format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut out = String::with_capacity(v.len() + 2);
+    out.push('"');
+    for c in v.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 impl Settings {
@@ -112,5 +145,25 @@ impl Settings {
         }
         write_atomic(&path, &text)?;
         Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_round_trip() {
+        for s in ["", "plain", "a \"b\" c", "C:\\ORC\\", "\\\"", "\\n is not a newline", "two\nlines\r\n\tend", "ends with \\"] {
+            let q = quote(s);
+            assert!(!q.contains('\n') && !q.contains('\r'), "{q:?}");
+            assert_eq!(unquote(&q), s);
+        }
+    }
+
+    #[test]
+    fn unquote_reads_unquoted_and_unknown_escapes() {
+        assert_eq!(unquote("  Wide "), "Wide");
+        assert_eq!(unquote("\"a\\qb\""), "a\\qb");
     }
 }
