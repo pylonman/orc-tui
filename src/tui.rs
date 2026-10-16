@@ -216,6 +216,18 @@ fn display_path(p: &Path) -> String {
     }
 }
 
+/// `text` cut to `room` characters, ending in "…" if it was cut. For a path, the start (the
+/// drive or home folder) tells more about where it is than its last folder, and the full path
+/// is shown when the entry is opened.
+fn cut_end(text: &str, room: usize) -> String {
+    if text.chars().count() <= room {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(room.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
 /// Index of the line that contains `target`, given each line's anchor (the first word on it):
 /// the first line starting with that word, else the last line starting before it. Anchors only
 /// increase down the text (a hard-split long word starts two lines).
@@ -886,14 +898,7 @@ impl<'a> Browser<'a> {
                 Opt::Ruler => format!(" [{}] Visual ruler", check(self.ruler)),
                 Opt::HidePageMarkers => format!(" [{}] Hide page markers", check(self.hide_page_markers)),
                 Opt::DataFolder => {
-                    // The end of the path is the informative part; trim from the left.
-                    let room = width.saturating_sub(16).max(1);
-                    let path: Vec<char> = self.data_folder.chars().collect();
-                    let shown = if path.len() > room {
-                        format!("…{}", path[path.len() + 1 - room..].iter().collect::<String>())
-                    } else {
-                        self.data_folder.clone()
-                    };
+                    let shown = cut_end(&self.data_folder, width.saturating_sub(16).max(1));
                     spread(" Data folder", &format!("{shown} › "))
                 }
                 Opt::About => spread(" About ORC-TUI", "› "),
@@ -2272,7 +2277,17 @@ fn locate_screen(terminal: &mut DefaultTerminal) -> io::Result<Option<(Title, Ti
 
 #[cfg(test)]
 mod tests {
-    use super::{data_search_folders, line_of, wrap_plain, Settings};
+    use super::{cut_end, data_search_folders, line_of, wrap_plain, Settings};
+
+    #[test]
+    fn cuts_long_paths_at_the_end() {
+        let path = r"C:\Program Files (x86)\Oliver Computing\The Objectivism Research CDROM";
+        assert_eq!(cut_end(path, 28), r"C:\Program Files (x86)\Oliv…");
+        assert_eq!(cut_end(path, 28).chars().count(), 28);
+        assert_eq!(cut_end("~/ORC", 28), "~/ORC");
+        assert_eq!(cut_end("~/ORC", 5), "~/ORC");
+        assert_eq!(cut_end("~/ORC", 4), "~/O…");
+    }
 
     #[test]
     fn searches_each_folder_once() {
