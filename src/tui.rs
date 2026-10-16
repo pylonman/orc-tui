@@ -23,7 +23,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const APP_NAME: &str = "ORC-TUI";
 /// Width of the explanatory text on the locate-your-data screen.
@@ -172,15 +172,17 @@ fn open_data(input: &str) -> Result<(Title, TitleLocation), String> {
         return Err("Type the folder that contains OBJ.aaa and CNT.IDX".into());
     }
     let path = expand_home(input);
+    // In full, so the folder remembered still points here when started from another folder.
+    let path = std::path::absolute(&path).unwrap_or(path);
     let loc = library::locate_title(&path)
         .ok_or_else(|| format!("No OBJ.aaa / CNT.IDX found in {}", display_path(&path)))?;
     let title = Title::open(&loc.title).map_err(|e| format!("Couldn't read {}: {e}", display_path(&loc.title)))?;
     Ok((title, loc))
 }
 
-/// Remembers the folder data was opened from, so it is found first next time.
-fn remember_data_folder(loc: &TitleLocation) -> io::Result<()> {
-    let mut settings = Settings::load();
+/// Remembers the folder data was opened from in `settings` (and saves them), so it is found first
+/// next time.
+fn remember_data_folder(settings: &mut Settings, loc: &TitleLocation) -> io::Result<()> {
     let folder = loc.title.parent().unwrap_or(&loc.title);
     settings.set("data_folder", &folder.to_string_lossy());
     settings.save().map(|_| ())
@@ -350,6 +352,18 @@ struct FindPrompt {
     message: Option<String>,
 }
 
+/// True if a character key types its character rather than being a shortcut. Windows reports
+/// AltGr, which types characters such as \ and @ on many non-US keyboards, as Ctrl+Alt.
+fn types_char(k: &KeyEvent) -> bool {
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = k.modifiers.contains(KeyModifiers::ALT);
+    if cfg!(windows) {
+        ctrl == alt
+    } else {
+        !ctrl && !alt
+    }
+}
+
 /// A one-line text box with a cursor, used by the find prompt and the data-folder prompts.
 #[derive(Default)]
 struct TextInput {
@@ -401,7 +415,6 @@ impl TextInput {
     /// Returns false for other keys.
     fn edit(&mut self, k: &KeyEvent) -> bool {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = k.modifiers.contains(KeyModifiers::ALT);
         match k.code {
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Right => self.cursor = (self.cursor + 1).min(self.len()),
@@ -410,7 +423,7 @@ impl TextInput {
             KeyCode::Backspace => self.backspace(),
             KeyCode::Delete => self.delete(),
             KeyCode::Char('u') if ctrl => *self = TextInput::default(),
-            KeyCode::Char(c) if !ctrl && !alt => self.insert(c),
+            KeyCode::Char(c) if types_char(k) => self.insert(c),
             _ => return false,
         }
         true
@@ -1511,10 +1524,39 @@ impl<'a> Browser<'a> {
         self.chapter_sel = index;
         self.pending_anchor = Some(anchor);
         // Highlight the book in the library so Esc lands on it.
-        if let Some(i) = self.rows.iter().position(|r| r.kind != '+' && r.group.eq_ignore_ascii_case(group)) {
+        if let Some(i) = self.book_row(group) {
             self.row_sel = i;
         }
         true
+    }
+
+    /// The library row of a book, first opening any collapsed folders it is in.
+    fn book_row(&mut self, group: &str) -> Option<usize> {
+        /// Pushes onto `path` the folders holding the book, outermost first; false if not found.
+        fn folders(entries: &[LibraryEntry], group: &str, path: &mut Vec<String>) -> bool {
+            entries.iter().any(|e| {
+                if e.kind != '+' {
+                    return e.group.eq_ignore_ascii_case(group);
+                }
+                path.push(e.id.clone());
+                if folders(&e.children, group, path) {
+                    return true;
+                }
+                path.pop();
+                false
+            })
+        }
+        let mut path = Vec::new();
+        if folders(&self.library, group, &mut path) {
+            let mut opened = false;
+            for id in &path {
+                opened |= self.collapsed.remove(id);
+            }
+            if opened {
+                self.rebuild_rows();
+            }
+        }
+        self.rows.iter().position(|r| r.kind != '+' && r.group.eq_ignore_ascii_case(group))
     }
 
     /// Bookmarks of the open chapter whose line is on screen: (index in the list, screen row).
@@ -1707,7 +1749,7 @@ impl<'a> Browser<'a> {
                 }
                 p.sel = if k.code == KeyCode::Tab { (p.sel + 1).min(last) } else { p.sel.saturating_sub(1) };
             }
-            KeyCode::Char(c) if alt => match c.to_ascii_lowercase() {
+            KeyCode::Char(c) if alt && !types_char(&k) => match c.to_ascii_lowercase() {
                 'c' => p.opts.match_case = !p.opts.match_case,
                 'w' => p.opts.whole_word = !p.opts.whole_word,
                 'a' => {
@@ -1937,8 +1979,10 @@ impl<'a> Browser<'a> {
             KeyCode::Esc => self.overlay = Some(Overlay::Options { sel: option_index(Opt::DataFolder) }),
             KeyCode::Enter => match open_data(&self.data_input.text) {
                 Ok(data) => {
-                    if let Err(e) = remember_data_folder(&data.1) {
-                        self.status = Some((format!("Couldn't save settings: {e}"), true));
+                    // This browser is dropped on the switch, so write down the reading place now.
+                    self.save_place();
+                    if let Err(e) = remember_data_folder(&mut self.settings, &data.1) {
+                        self.status = Some((format!("Opened, but couldn't remember the folder: {e}"), true));
                     }
                     self.reload = Some(data);
                 }
@@ -2091,7 +2135,8 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
         }
         match browse(terminal, &mut browser)? {
             Some(next) => {
-                status = Some((format!("Opened {}", display_path(&next.1.title)), false));
+                let opened = (format!("Opened {}", display_path(&next.1.title)), false);
+                status = Some(browser.status.take().unwrap_or(opened));
                 data = Some(next);
             }
             None => return Ok(()),
@@ -2101,14 +2146,28 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
 
 /// The browser's event loop. Returns other data to switch to, or None to quit.
 fn browse(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<Option<(Title, TitleLocation)>> {
+    // When the last event that wasn't plain mouse movement came in.
+    let mut last_event = Instant::now();
+    let mut redraw = true;
     loop {
-        terminal.draw(|f| browser.render(f))?;
+        if redraw {
+            terminal.draw(|f| browser.render(f))?;
+        }
         // Once the reading place has stayed put for a moment, save it.
-        if browser.place_unsaved() && !event::poll(SAVE_PLACE_AFTER)? {
+        if browser.place_unsaved() && !event::poll(SAVE_PLACE_AFTER.saturating_sub(last_event.elapsed()))? {
             browser.save_place();
             continue;
         }
-        match event::read()? {
+        let event = event::read()?;
+        // Mouse movement is reported constantly but changes nothing, so it neither redraws nor
+        // delays saving the place.
+        if matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved) {
+            redraw = false;
+            continue;
+        }
+        redraw = true;
+        last_event = Instant::now();
+        match event {
             // Windows also reports key releases; only act on presses.
             Event::Key(k) if k.kind == KeyEventKind::Press => {
                 if browser.on_key(k) {
@@ -2127,7 +2186,7 @@ fn browse(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<O
 /// Shown when the data can't be found: asks for its folder until it opens (remembering the
 /// choice) or the user quits with Esc.
 fn locate_screen(terminal: &mut DefaultTerminal) -> io::Result<Option<(Title, TitleLocation)>> {
-    let settings = Settings::load();
+    let mut settings = Settings::load();
     let (themes, current) = load_themes(&settings);
     let theme = &themes[current];
     let searched: Vec<String> = data_search_folders(&settings).map(|p| display_path(&p)).collect();
@@ -2197,7 +2256,7 @@ fn locate_screen(terminal: &mut DefaultTerminal) -> io::Result<Option<(Title, Ti
                 _ if ctrl_c => return Ok(None),
                 KeyCode::Enter => match open_data(&input.text) {
                     Ok(data) => {
-                        let _ = remember_data_folder(&data.1);
+                        let _ = remember_data_folder(&mut settings, &data.1);
                         return Ok(Some(data));
                     }
                     Err(msg) => message = Some(msg),
@@ -2385,6 +2444,21 @@ mod mouse_tests {
     }
 
     #[test]
+    fn a_book_in_collapsed_folders_gets_its_row_back() {
+        let title = Title::empty();
+        let book = LibraryEntry { id: "A.1.1".into(), kind: '1', group: "ATLAS".into(), label: "Atlas".into(), children: vec![] };
+        let library = vec![folder("A", vec![folder("A.1", vec![book])]), folder("B", vec![])];
+        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), library, Settings::default());
+        b.collapsed.extend(["A".to_string(), "A.1".to_string(), "B".to_string()]);
+        b.rebuild_rows();
+        assert_eq!(b.rows.len(), 2);
+        let i = b.book_row("atlas").expect("the book's row");
+        assert_eq!(b.rows[i].id, "A.1.1");
+        assert!(b.collapsed.contains("B"), "other folders stay as they were");
+        assert_eq!(b.book_row("NOPE"), None);
+    }
+
+    #[test]
     fn scrolling_and_clicks_clear_the_footer_message() {
         let title = Title::empty();
         let library = vec![folder("A", vec![]), folder("B", vec![]), folder("C", vec![])];
@@ -2458,6 +2532,7 @@ mod title_bar_tests {
 #[cfg(test)]
 mod find_tests {
     use super::{expand_home, TextInput};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
     fn expands_the_home_folder() {
@@ -2467,6 +2542,19 @@ mod find_tests {
         assert_eq!(expand_home("~"), home);
         assert_eq!(expand_home("/mnt/cdrom"), std::path::PathBuf::from("/mnt/cdrom"));
         assert_eq!(expand_home("~user/x"), std::path::PathBuf::from("~user/x"));
+    }
+
+    #[test]
+    fn altgr_types_on_windows() {
+        let mut p = TextInput::default();
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        p.edit(&KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        p.edit(&KeyEvent::new(KeyCode::Char(':'), KeyModifiers::SHIFT));
+        p.edit(&KeyEvent::new(KeyCode::Char('\\'), altgr));
+        p.edit(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+        p.edit(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        // Windows reports AltGr as Ctrl+Alt; elsewhere the terminal sends the character plainly.
+        assert_eq!(p.text, if cfg!(windows) { "C:\\" } else { "C:" });
     }
 
     #[test]
@@ -2536,6 +2624,29 @@ mod tests_with_data {
 
     fn key(c: KeyCode) -> KeyEvent {
         KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    #[test]
+    #[ignore]
+    fn opening_data_from_options_saves_the_place_first() {
+        let folder = PathBuf::from(std::env::var_os("ORC_DATA").expect("set ORC_DATA to the folder holding OBJ.aaa"));
+        let loc = library::locate_title(&folder).expect("ORC data in ORC_DATA");
+        let title = Title::open(&loc.title).expect("readable title");
+        let mut b = Browser::new(&title, &loc.title, library::load_library(&loc, &title), Settings::default());
+        let mut term = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+        // Open a chapter and scroll, then switch data before the place has been saved.
+        for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter, KeyCode::PageDown] {
+            b.on_key(key(c));
+            term.draw(|f| b.render(f)).expect("draw");
+        }
+        assert!(b.view == View::Reader);
+        assert!(b.place_unsaved());
+        b.overlay = Some(Overlay::DataFolder);
+        b.data_input = TextInput::new(&folder.to_string_lossy());
+        b.on_key(key(KeyCode::Enter));
+        assert!(b.reload.is_some());
+        assert!(!b.place_unsaved());
+        assert_eq!(b.settings.get("data_folder").map(PathBuf::from), loc.title.parent().map(Path::to_path_buf));
     }
 
     #[test]
