@@ -307,8 +307,8 @@ enum Overlay {
     Themes { original: usize, top: usize, from_options: bool },
     /// The About dialog, scrolled by `scroll` lines; `from_options` returns to the options menu.
     About { scroll: usize, from_options: bool },
-    /// The bookmarks list, with the highlighted entry and the first visible one.
-    Bookmarks { sel: usize, top: usize },
+    /// The bookmarks list (state in `Browser::bookmark_tree`).
+    Bookmarks,
     /// The find prompt (state in `Browser::find`).
     Find,
     /// The list of matches from the last search (state in `Browser::search`).
@@ -464,9 +464,189 @@ struct SearchResults {
     truncated: bool,
     /// The match last jumped to.
     current: usize,
-    /// Highlighted and first visible entries of the results list.
+    /// The results list, grouped by book and chapter.
+    tree: Tree,
+}
+
+/// A row of a list grouped by book, then chapter: the bookmarks and the find results. Entries
+/// are numbered in the order the list shows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TreeRow {
+    /// A book: its first entry and how many it holds.
+    Book { first: usize, count: usize },
+    /// A chapter of the book above: its first entry and how many it holds.
+    Chapter { first: usize, count: usize },
+    /// An entry.
+    Item(usize),
+}
+
+impl TreeRow {
+    fn depth(self) -> usize {
+        match self {
+            TreeRow::Book { .. } => 0,
+            TreeRow::Chapter { .. } => 1,
+            TreeRow::Item(_) => 2,
+        }
+    }
+}
+
+/// Where an entry's text starts in a grouped list, under its chapter's name.
+const TREE_ITEM_INDENT: usize = 5;
+
+/// What a key did in a grouped list.
+#[derive(Debug, PartialEq, Eq)]
+enum TreeKey {
+    /// Moved or opened or closed something, or nothing.
+    Stay,
+    /// Go to this entry.
+    Go(usize),
+    /// ← on a closed book: leave the list.
+    Leave,
+}
+
+/// Which books and chapters of a grouped list are open, and its highlighted and first visible
+/// rows. Everything starts closed. A list's entries are given as (book, chapter) keys in the
+/// order shown, with each book's and each chapter's entries together.
+#[derive(Default)]
+struct Tree {
+    /// Open books by group name, and open chapters by topic number.
+    books: HashSet<String>,
+    chapters: HashSet<i32>,
     sel: usize,
     top: usize,
+}
+
+impl Tree {
+    /// The rows shown: every book, the chapters of open books and the entries of open chapters.
+    fn rows(&self, keys: &[(&str, i32)]) -> Vec<TreeRow> {
+        let mut rows = Vec::new();
+        let mut i = 0;
+        while i < keys.len() {
+            let book = keys[i].0;
+            let end = i + keys[i..].iter().take_while(|k| k.0 == book).count();
+            rows.push(TreeRow::Book { first: i, count: end - i });
+            let mut j = i;
+            while self.books.contains(book) && j < end {
+                let topic = keys[j].1;
+                let chapter_end = j + keys[j..end].iter().take_while(|k| k.1 == topic).count();
+                rows.push(TreeRow::Chapter { first: j, count: chapter_end - j });
+                if self.chapters.contains(&topic) {
+                    rows.extend((j..chapter_end).map(TreeRow::Item));
+                }
+                j = chapter_end;
+            }
+            i = end;
+        }
+        rows
+    }
+
+    /// True for an open book or chapter.
+    fn is_open(&self, keys: &[(&str, i32)], row: TreeRow) -> bool {
+        match row {
+            TreeRow::Book { first, .. } => self.books.contains(keys[first].0),
+            TreeRow::Chapter { first, .. } => self.chapters.contains(&keys[first].1),
+            TreeRow::Item(_) => false,
+        }
+    }
+
+    fn set_open(&mut self, keys: &[(&str, i32)], row: TreeRow, open: bool) {
+        match row {
+            TreeRow::Book { first, .. } if open => _ = self.books.insert(keys[first].0.to_string()),
+            TreeRow::Book { first, .. } => _ = self.books.remove(keys[first].0),
+            TreeRow::Chapter { first, .. } if open => _ = self.chapters.insert(keys[first].1),
+            TreeRow::Chapter { first, .. } => _ = self.chapters.remove(&keys[first].1),
+            TreeRow::Item(_) => {}
+        }
+    }
+
+    /// Opens the only book, and then its chapter if it has only one, so a list from a single
+    /// book or chapter doesn't start folded away.
+    fn open_single(&mut self, keys: &[(&str, i32)]) {
+        let Some(&(book, topic)) = keys.first() else { return };
+        if keys.iter().all(|k| k.0 == book) {
+            self.books.insert(book.to_string());
+            if keys.iter().all(|k| k.1 == topic) {
+                self.chapters.insert(topic);
+            }
+        }
+    }
+
+    /// Opens the book and chapter of entry `i` and highlights it.
+    fn reveal(&mut self, keys: &[(&str, i32)], i: usize) {
+        let Some(&(book, topic)) = keys.get(i) else { return };
+        self.books.insert(book.to_string());
+        self.chapters.insert(topic);
+        if let Some(row) = self.rows(keys).iter().position(|&r| r == TreeRow::Item(i)) {
+            self.sel = row;
+        }
+    }
+
+    /// The entry highlighted, if the highlight is on one.
+    fn selected_item(&self, keys: &[(&str, i32)]) -> Option<usize> {
+        match self.rows(keys).get(self.sel) {
+            Some(&TreeRow::Item(i)) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// Keys that work like the library's: → opens a book or chapter, ← closes it, or on an entry
+    /// or a closed chapter goes up to what holds it, and on a closed book leaves the list. Enter
+    /// opens or closes; on an entry, → and Enter go to it.
+    fn on_key(&mut self, keys: &[(&str, i32)], left: bool, right: bool, enter: bool) -> TreeKey {
+        let rows = self.rows(keys);
+        self.sel = self.sel.min(rows.len().saturating_sub(1));
+        let Some(&row) = rows.get(self.sel) else { return if left { TreeKey::Leave } else { TreeKey::Stay } };
+        let open = self.is_open(keys, row);
+        match row {
+            TreeRow::Item(i) if right || enter => return TreeKey::Go(i),
+            TreeRow::Book { .. } | TreeRow::Chapter { .. } if (left || enter) && open => self.set_open(keys, row, false),
+            TreeRow::Book { .. } | TreeRow::Chapter { .. } if (right || enter) && !open => self.set_open(keys, row, true),
+            _ if left => match rows[..self.sel].iter().rposition(|r| r.depth() < row.depth()) {
+                Some(parent) => self.sel = parent,
+                None => return TreeKey::Leave,
+            },
+            _ => {}
+        }
+        TreeKey::Stay
+    }
+}
+
+/// Each book's place in the library, by upper-case group name.
+fn library_order(entries: &[LibraryEntry]) -> HashMap<String, usize> {
+    fn walk(entries: &[LibraryEntry], order: &mut HashMap<String, usize>) {
+        for e in entries {
+            if e.kind != '+' {
+                let n = order.len();
+                order.entry(e.group.to_ascii_uppercase()).or_insert(n);
+            }
+            walk(&e.children, order);
+        }
+    }
+    let mut order = HashMap::new();
+    walk(entries, &mut order);
+    order
+}
+
+/// The bookmarks (indexes into `bookmarks`) in the order the list shows them: by book in library
+/// order, then chapter, then place in the chapter.
+fn bookmark_order(library: &[LibraryEntry], bookmarks: &[Bookmark]) -> Vec<usize> {
+    let books = library_order(library);
+    let mut order: Vec<usize> = (0..bookmarks.len()).collect();
+    order.sort_by_cached_key(|&i| {
+        let b = &bookmarks[i];
+        (books.get(&b.book.to_ascii_uppercase()).copied().unwrap_or(usize::MAX), b.book.clone(), b.topic, b.anchor)
+    });
+    order
+}
+
+/// The (book, chapter) keys of the bookmarks in `order`.
+fn bookmark_keys<'b>(bookmarks: &'b [Bookmark], order: &[usize]) -> Vec<(&'b str, i32)> {
+    order.iter().map(|&i| (bookmarks[i].book.as_str(), bookmarks[i].topic)).collect()
+}
+
+/// The (book, chapter) keys of search matches, which come in book order.
+fn hit_keys(hits: &[Hit]) -> Vec<(&str, i32)> {
+    hits.iter().map(|h| (h.group.as_str(), h.topic)).collect()
 }
 
 /// Lines of text kept above a match when jumping to it.
@@ -535,6 +715,8 @@ struct Browser<'a> {
     library: Vec<LibraryEntry>,
     /// Newest first.
     bookmarks: Vec<Bookmark>,
+    /// The bookmarks list, grouped by book and chapter.
+    bookmark_tree: Tree,
     find: FindPrompt,
     search: Option<SearchResults>,
     /// Lines to scroll back from the pending position, so a match isn't on the very top line.
@@ -604,6 +786,7 @@ impl<'a> Browser<'a> {
             data_message: None,
             reload: None,
             bookmarks: bookmarks::load(),
+            bookmark_tree: Tree::default(),
             find: FindPrompt::default(),
             search: None,
             pending_context: 0,
@@ -736,7 +919,7 @@ impl<'a> Browser<'a> {
                 dim_background(f.buffer_mut(), &theme);
                 self.render_about(f, area, &theme);
             }
-            Some(Overlay::Bookmarks { .. }) => {
+            Some(Overlay::Bookmarks) => {
                 dim_background(f.buffer_mut(), &theme);
                 self.render_bookmarks(f, area, &theme);
             }
@@ -1027,7 +1210,8 @@ impl<'a> Browser<'a> {
             }
             Some(Overlay::Results) => {
                 if let Some(s) = &mut self.search {
-                    s.sel = step(s.sel, delta, s.hits.len());
+                    let rows = s.tree.rows(&hit_keys(&s.hits)).len();
+                    s.tree.sel = step(s.tree.sel, delta, rows);
                 }
                 return;
             }
@@ -1036,8 +1220,10 @@ impl<'a> Browser<'a> {
                 *scroll = (*scroll as i64 + delta).max(0) as usize;
                 return;
             }
-            Some(Overlay::Bookmarks { sel, .. }) => {
-                *sel = step(*sel, delta, self.bookmarks.len());
+            Some(Overlay::Bookmarks) => {
+                let order = bookmark_order(&self.library, &self.bookmarks);
+                let rows = self.bookmark_tree.rows(&bookmark_keys(&self.bookmarks, &order)).len();
+                self.bookmark_tree.sel = step(self.bookmark_tree.sel, delta, rows);
                 return;
             }
             None => {}
@@ -1189,32 +1375,54 @@ impl<'a> Browser<'a> {
                 _ if close => self.close_about(),
                 _ => {}
             },
-            Some(Overlay::Bookmarks { sel, .. }) => match k.code {
-                KeyCode::PageUp | KeyCode::Char('z' | 'Z') => self.move_by(-5),
-                KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => self.move_by(5),
-                KeyCode::Home | KeyCode::Char('g') => self.move_by(-1_000_000),
-                KeyCode::End | KeyCode::Char('G') => self.move_by(1_000_000),
-                KeyCode::Enter => self.open_bookmark(sel),
-                // Not x, which pages down.
-                KeyCode::Delete | KeyCode::Char('r' | 'R') => self.remove_bookmark(sel),
-                KeyCode::Char('b' | 'B') => self.overlay = None,
-                _ if close => self.overlay = None,
-                _ => {}
-            },
-            Some(Overlay::Results) => match k.code {
-                KeyCode::PageUp | KeyCode::Char('z' | 'Z') => self.move_by(-5),
-                KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => self.move_by(5),
-                KeyCode::Home | KeyCode::Char('g') => self.move_by(-1_000_000),
-                KeyCode::End | KeyCode::Char('G') => self.move_by(1_000_000),
-                KeyCode::Enter => {
-                    let sel = self.search.as_ref().map_or(0, |s| s.sel);
-                    self.overlay = None;
-                    self.go_to_hit(sel);
+            Some(Overlay::Bookmarks) => {
+                let order = bookmark_order(&self.library, &self.bookmarks);
+                let keys = bookmark_keys(&self.bookmarks, &order);
+                let enter = k.code == KeyCode::Enter;
+                match k.code {
+                    KeyCode::PageUp | KeyCode::Char('z' | 'Z') => self.move_by(-5),
+                    KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => self.move_by(5),
+                    KeyCode::Home | KeyCode::Char('g') => self.move_by(-1_000_000),
+                    KeyCode::End | KeyCode::Char('G') => self.move_by(1_000_000),
+                    // Not x, which pages down.
+                    KeyCode::Delete | KeyCode::Char('r' | 'R') => {
+                        if let Some(i) = self.bookmark_tree.selected_item(&keys) {
+                            self.remove_bookmark(order[i]);
+                        }
+                    }
+                    KeyCode::Char('b' | 'B') => self.overlay = None,
+                    _ if left || right || enter => match self.bookmark_tree.on_key(&keys, left, right, enter) {
+                        TreeKey::Go(i) => self.open_bookmark(order[i]),
+                        TreeKey::Leave => self.overlay = None,
+                        TreeKey::Stay => {}
+                    },
+                    _ if close => self.overlay = None,
+                    _ => {}
                 }
-                // Back to the prompt to refine the search.
-                _ if close => self.overlay = Some(Overlay::Find),
-                _ => {}
-            },
+            }
+            Some(Overlay::Results) => {
+                let enter = k.code == KeyCode::Enter;
+                match k.code {
+                    KeyCode::PageUp | KeyCode::Char('z' | 'Z') => self.move_by(-5),
+                    KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => self.move_by(5),
+                    KeyCode::Home | KeyCode::Char('g') => self.move_by(-1_000_000),
+                    KeyCode::End | KeyCode::Char('G') => self.move_by(1_000_000),
+                    _ if left || right || enter => {
+                        let Some(s) = &mut self.search else { return };
+                        match s.tree.on_key(&hit_keys(&s.hits), left, right, enter) {
+                            TreeKey::Go(i) => {
+                                self.overlay = None;
+                                self.go_to_hit(i);
+                            }
+                            // Back to the prompt to refine the search, as with Esc.
+                            TreeKey::Leave => self.overlay = Some(Overlay::Find),
+                            TreeKey::Stay => {}
+                        }
+                    }
+                    _ if close => self.overlay = Some(Overlay::Find),
+                    _ => {}
+                }
+            }
             // The prompts with text boxes are handled above.
             Some(Overlay::Find | Overlay::DataFolder) | None => {}
         }
@@ -1279,7 +1487,7 @@ impl<'a> Browser<'a> {
         if ch('f') || ch('F') {
             match &mut self.search {
                 Some(s) if self.view == View::Reader && s.scope != FindScope::Chapter => {
-                    s.sel = s.current;
+                    s.tree.reveal(&hit_keys(&s.hits), s.current);
                     self.overlay = Some(Overlay::Results);
                 }
                 _ => self.open_find(),
@@ -1301,7 +1509,7 @@ impl<'a> Browser<'a> {
             if self.view == View::Reader {
                 self.toggle_bookmark();
             } else {
-                self.overlay = Some(Overlay::Bookmarks { sel: 0, top: 0 });
+                self.open_bookmarks();
             }
             return false;
         }
@@ -1626,12 +1834,17 @@ impl<'a> Browser<'a> {
             return;
         }
         self.bookmarks.remove(index);
-        if let Some(Overlay::Bookmarks { sel, .. }) = &mut self.overlay {
-            *sel = (*sel).min(self.bookmarks.len().saturating_sub(1));
-        }
         if let Err(e) = bookmarks::save(&self.bookmarks) {
             self.status = Some((format!("Couldn't save bookmarks: {e}"), true));
         }
+    }
+
+    /// Opens the bookmarks list with its books closed (unless there is only one).
+    fn open_bookmarks(&mut self) {
+        let order = bookmark_order(&self.library, &self.bookmarks);
+        self.bookmark_tree = Tree::default();
+        self.bookmark_tree.open_single(&bookmark_keys(&self.bookmarks, &order));
+        self.overlay = Some(Overlay::Bookmarks);
     }
 
     fn open_bookmark(&mut self, index: usize) {
@@ -1654,21 +1867,6 @@ impl<'a> Browser<'a> {
             reader_lines(title, &title.text(b.topic), width, hide, double).into_iter().map(|l| l.anchor).collect()
         });
         line_of(anchors.iter().copied(), b.anchor) + 1
-    }
-
-    /// (heading, "line N") describing a bookmark in the list, for a reader `width` columns wide.
-    fn describe_bookmark(&mut self, b: &Bookmark, width: usize) -> (String, String) {
-        let chapter = match self.title.group(&b.book) {
-            Some(g) if b.topic >= g.first && b.topic <= g.last => self.title.topic(b.topic).map(chapter_label),
-            _ => None,
-        };
-        match chapter {
-            Some(c) => {
-                let line = self.bookmark_line_number(b, width);
-                (format!("{} — {}", self.label_for(&b.book), c), format!("line {line}"))
-            }
-            None => (format!("{} (not in this title)", b.book), String::new()),
-        }
     }
 
     /// Opens the find prompt for the current screen: the library searches ticked books, the
@@ -1793,7 +1991,9 @@ impl<'a> Browser<'a> {
         } else {
             0
         };
-        self.search = Some(SearchResults { scope, query: p.query.text.trim().to_string(), hits, truncated, current: 0, sel: 0, top: 0 });
+        let mut tree = Tree::default();
+        tree.open_single(&hit_keys(&hits));
+        self.search = Some(SearchResults { scope, query: p.query.text.trim().to_string(), hits, truncated, current: 0, tree });
         if scope == FindScope::Chapter {
             self.overlay = None;
             self.go_to_hit(first);
@@ -1808,7 +2008,6 @@ impl<'a> Browser<'a> {
         let Some(s) = &mut self.search else { return };
         let Some(h) = s.hits.get(i).cloned() else { return };
         s.current = i;
-        s.sel = i;
         let progress = format!("Match {} of {}{}", i + 1, s.hits.len(), if s.truncated { "+" } else { "" });
         let then = if s.scope == FindScope::Chapter { "Esc ends search" } else { "f results" };
         let anchor = (h.start.0, h.start.1);
@@ -1935,41 +2134,62 @@ impl<'a> Browser<'a> {
         let n = s.hits.len();
         let count = if n == 1 { "1 match".to_string() } else { format!("{n}{} matches", if s.truncated { "+" } else { "" }) };
         let title = format!("{count} for \"{}\"", s.query);
+        let keys = hit_keys(&s.hits);
+        let rows = s.tree.rows(&keys);
         let width = usize::from(area.width).saturating_sub(4).clamp(50, 90);
-        let inner = Self::popup(f, area, theme, &title, "Enter go · Esc back to search", width, n * 2 + 2);
-        let text_width = usize::from(inner.width).saturating_sub(6);
-        let visible = (usize::from(inner.height) / 2).max(1);
-        let (sel, mut top) = (s.sel, s.top);
+        let hint = "→ open · ← close · Enter go · Esc back to search";
+        let inner = Self::popup(f, area, theme, &title, hint, width, rows.len() + 2);
+        let text_width = usize::from(inner.width).saturating_sub(TREE_ITEM_INDENT + 1);
+        let visible = usize::from(inner.height).max(1);
+        let sel = s.tree.sel.min(rows.len().saturating_sub(1));
+        let mut top = s.tree.top;
         follow(sel, visible, &mut top);
-        // Headings need &self, so gather what's on screen before drawing.
-        let shown: Vec<(usize, String, String, (usize, usize))> = (top..n)
-            .take(visible)
-            .map(|i| {
-                let h = &s.hits[i];
-                let chapter = self.title.topic(h.topic).map(chapter_label).unwrap_or_default();
-                (i, format!("{} — {chapter}", self.label_for(&h.group)), h.snippet.clone(), h.snippet_match)
-            })
-            .collect();
-        for (k, (i, heading, snippet, (m0, m1))) in shown.into_iter().enumerate() {
-            let base = if i == sel { theme.popup.patch(theme.selected) } else { theme.popup };
-            let heading: String = heading.chars().take(text_width + 2).collect();
-            f.render_widget(Paragraph::new(format!("  {heading}")).style(base), row_rect(inner, 2 * k));
+        for (k, &row) in rows.iter().enumerate().skip(top).take(visible) {
+            let base = if k == sel { theme.popup.patch(theme.selected) } else { theme.popup };
+            let TreeRow::Item(i) = row else {
+                let text = self.tree_group_text(&keys, &s.tree, row, usize::from(inner.width));
+                f.render_widget(Paragraph::new(text).style(base), row_rect(inner, k - top));
+                continue;
+            };
+            let h = &s.hits[i];
+            let (m0, m1) = h.snippet_match;
             // Keep the match in view when the snippet is wider than the list.
-            let chars: Vec<char> = snippet.chars().collect();
+            let chars: Vec<char> = h.snippet.chars().collect();
             let cut = if m1 + 10 > text_width { (m1 + 10 - text_width).min(m0) } else { 0 };
             let lead = if cut > 0 { "…" } else { "" };
             let part = |a: usize, b: usize| chars[a.min(chars.len())..b.min(chars.len())].iter().collect::<String>();
-            let muted = if i == sel { base } else { base.patch(theme.footer) };
+            let muted = if k == sel { base } else { base.patch(theme.footer) };
             let line = Line::from(vec![
-                Span::styled(format!("    {lead}{}", part(cut, m0)), muted),
+                Span::styled(format!("{}{lead}{}", " ".repeat(TREE_ITEM_INDENT), part(cut, m0)), muted),
                 Span::styled(part(m0, m1), base.add_modifier(Modifier::REVERSED | Modifier::BOLD)),
                 Span::styled(part(m1, chars.len()), muted),
             ]);
-            f.render_widget(Paragraph::new(line), row_rect(inner, 2 * k + 1));
+            f.render_widget(Paragraph::new(line).style(base), row_rect(inner, k - top));
         }
         if let Some(s) = &mut self.search {
-            s.top = top;
+            s.tree.sel = sel;
+            s.tree.top = top;
         }
+    }
+
+    /// The text of a book or chapter row in a grouped list, `width` columns wide: ▸ (closed) or
+    /// ▾ (open), its name, and at the right how many entries it holds.
+    fn tree_group_text(&self, keys: &[(&str, i32)], tree: &Tree, row: TreeRow, width: usize) -> String {
+        let (name, count) = match row {
+            TreeRow::Book { first, count } => (self.label_for(keys[first].0), count),
+            TreeRow::Chapter { first, count } => {
+                let topic = keys[first].1;
+                (self.title.topic(topic).map(chapter_label).unwrap_or_else(|| format!("Topic {topic}")), count)
+            }
+            TreeRow::Item(_) => return String::new(),
+        };
+        let mark = if tree.is_open(keys, row) { "▾" } else { "▸" };
+        let lead = format!("{}{mark} ", " ".repeat(1 + 2 * row.depth()));
+        let count = format!("{count}  ");
+        let room = width.saturating_sub(lead.chars().count() + count.len() + 1);
+        let name: String = name.chars().take(room).collect();
+        let pad = width.saturating_sub(lead.chars().count() + name.chars().count() + count.len());
+        format!("{lead}{name}{}{count}", " ".repeat(pad))
     }
 
     /// Keys in the data-folder prompt: Enter opens the folder (the app then switches to it), Esc
@@ -2010,48 +2230,53 @@ impl<'a> Browser<'a> {
         let width = usize::from(area.width).saturating_sub(4).clamp(40, 80);
         let n = self.bookmarks.len();
         let title = if n == 0 { "Bookmarks".to_string() } else { format!("Bookmarks ({n})") };
-        let rows = if n == 0 { 3 } else { n * 2 };
-        let hint = if n == 0 { "Esc close" } else { "Enter go · Del/r remove · Esc close" };
-        let inner = Self::popup(f, area, theme, &title, hint, width, rows + 2);
+        // Owned, as line numbers below need &mut self.
+        let order = bookmark_order(&self.library, &self.bookmarks);
+        let owned: Vec<(String, i32)> = order.iter().map(|&i| (self.bookmarks[i].book.clone(), self.bookmarks[i].topic)).collect();
+        let keys: Vec<(&str, i32)> = owned.iter().map(|(b, t)| (b.as_str(), *t)).collect();
+        let rows = self.bookmark_tree.rows(&keys);
+        let height = if n == 0 { 3 } else { rows.len() };
+        let hint = if n == 0 { "Esc close" } else { "→ open · ← close · Enter go · Del/r remove · Esc close" };
+        let inner = Self::popup(f, area, theme, &title, hint, width, height + 2);
         if n == 0 {
             let msg = "  No bookmarks yet. Press b while reading to add one.";
             f.render_widget(Paragraph::new(msg).style(theme.popup.patch(theme.footer)), row_rect(inner, 1));
             return;
         }
-        // Each entry takes two rows: the place, then an excerpt of the bookmarked line.
-        let visible = (usize::from(inner.height) / 2).max(1);
-        let text_width = usize::from(inner.width).saturating_sub(4);
+        let visible = usize::from(inner.height).max(1);
+        let text_width = usize::from(inner.width).saturating_sub(TREE_ITEM_INDENT + 2);
         // Line numbers as the reader would show them at this terminal width.
         let reader_width = self.reader_width(area.width);
-        let marks = self.bookmarks.clone();
-        let entries: Vec<(String, String, String)> = marks
-            .iter()
-            .map(|b| {
-                let (heading, line) = self.describe_bookmark(b, reader_width);
-                (heading, line, b.excerpt.clone())
-            })
-            .collect();
-        let Some(Overlay::Bookmarks { sel, top }) = self.overlay.as_mut() else { return };
-        follow(*sel, visible, top);
-        for (k, i) in (*top..n).take(visible).enumerate() {
-            let (heading, pct, excerpt) = &entries[i];
-            let base = if i == *sel { theme.popup.patch(theme.selected) } else { theme.popup };
-            let room = text_width.saturating_sub(pct.chars().count() + 2);
-            let heading: String = heading.chars().take(room).collect();
-            let pad = text_width.saturating_sub(heading.chars().count() + pct.chars().count());
-            let line1 = format!("  {heading}{}{pct}  ", " ".repeat(pad));
+        let sel = self.bookmark_tree.sel.min(rows.len().saturating_sub(1));
+        let mut top = self.bookmark_tree.top;
+        follow(sel, visible, &mut top);
+        self.bookmark_tree.sel = sel;
+        self.bookmark_tree.top = top;
+        for (k, &row) in rows.iter().enumerate().skip(top).take(visible) {
+            let base = if k == sel { theme.popup.patch(theme.selected) } else { theme.popup };
+            let TreeRow::Item(i) = row else {
+                let text = self.tree_group_text(&keys, &self.bookmark_tree, row, usize::from(inner.width));
+                f.render_widget(Paragraph::new(text).style(base), row_rect(inner, k - top));
+                continue;
+            };
+            let b = self.bookmarks[order[i]].clone();
+            let line = match self.title.topic(b.topic) {
+                Some(_) => format!("line {}", self.bookmark_line_number(&b, reader_width)),
+                None => String::new(),
+            };
             // Cut long excerpts at a word-ish boundary with an ellipsis.
-            let room = text_width.saturating_sub(4);
-            let excerpt = if excerpt.chars().count() > room {
-                let cut: String = excerpt.chars().take(room.saturating_sub(1)).collect();
+            let room = text_width.saturating_sub(line.chars().count() + 4);
+            let excerpt = if b.excerpt.chars().count() > room {
+                let cut: String = b.excerpt.chars().take(room.saturating_sub(1)).collect();
                 format!("{}…", cut.trim_end().trim_end_matches('…'))
             } else {
-                excerpt.clone()
+                b.excerpt.clone()
             };
-            let line2 = if excerpt.is_empty() { String::new() } else { format!("    “{excerpt}”") };
-            f.render_widget(Paragraph::new(line1).style(base), row_rect(inner, 2 * k));
-            let muted = if i == *sel { base } else { base.patch(theme.footer) };
-            f.render_widget(Paragraph::new(line2).style(muted), row_rect(inner, 2 * k + 1));
+            let excerpt = if excerpt.is_empty() { String::new() } else { format!("“{excerpt}”") };
+            let pad = text_width.saturating_sub(excerpt.chars().count() + line.chars().count());
+            let text = format!("{}{excerpt}{}{line}  ", " ".repeat(TREE_ITEM_INDENT), " ".repeat(pad));
+            let muted = if k == sel { base } else { base.patch(theme.footer) };
+            f.render_widget(Paragraph::new(text).style(muted), row_rect(inner, k - top));
         }
     }
 
@@ -2396,15 +2621,99 @@ mod paging_tests {
         press(&mut b, KeyCode::PageUp);
         assert_eq!(scroll(&b), 0);
 
-        // In the bookmarks list x pages rather than deleting; r and Del remove.
+        // In the bookmarks list x pages rather than deleting; r and Del remove. The only book
+        // starts open: rows are the book and its three chapters.
         b.bookmarks = (0..3).map(|i| Bookmark { book: "B".into(), topic: i, anchor: (0, 0), excerpt: String::new() }).collect();
-        b.overlay = Some(Overlay::Bookmarks { sel: 0, top: 0 });
+        b.open_bookmarks();
         press(&mut b, KeyCode::Char('x'));
         assert_eq!(b.bookmarks.len(), 3);
-        assert!(matches!(b.overlay, Some(Overlay::Bookmarks { sel: 2, .. })));
+        assert_eq!(b.bookmark_tree.sel, 3);
         press(&mut b, KeyCode::Char('r'));
+        assert_eq!(b.bookmarks.len(), 3, "a chapter row isn't removed");
+        // Open the last chapter and remove its bookmark, then the one in the chapter above.
+        press(&mut b, KeyCode::Right);
+        press(&mut b, KeyCode::Down);
+        press(&mut b, KeyCode::Char('r'));
+        assert_eq!(b.bookmarks.iter().map(|m| m.topic).collect::<Vec<_>>(), [0, 1]);
+        press(&mut b, KeyCode::Right);
+        press(&mut b, KeyCode::Down);
         press(&mut b, KeyCode::Delete);
         assert_eq!(b.bookmarks.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    const KEYS: [(&str, i32); 5] = [("A", 1), ("A", 1), ("A", 2), ("B", 7), ("B", 7)];
+
+    #[test]
+    fn opens_and_closes_like_the_library() {
+        use TreeRow::*;
+        let mut t = Tree::default();
+        let (left, right, enter) = ((true, false, false), (false, true, false), (false, false, true));
+        let key = |t: &mut Tree, (l, r, e)| t.on_key(&KEYS, l, r, e);
+        assert_eq!(t.rows(&KEYS), [Book { first: 0, count: 3 }, Book { first: 3, count: 2 }], "books start closed");
+
+        assert_eq!(key(&mut t, right), TreeKey::Stay);
+        assert_eq!(t.rows(&KEYS)[1..3], [Chapter { first: 0, count: 2 }, Chapter { first: 2, count: 1 }]);
+        assert_eq!(key(&mut t, right), TreeKey::Stay, "→ on an open book does nothing");
+        assert_eq!(t.rows(&KEYS).len(), 4);
+        t.sel = 1;
+        key(&mut t, right);
+        assert_eq!(t.rows(&KEYS)[2..4], [Item(0), Item(1)]);
+        t.sel = 3;
+        assert_eq!(key(&mut t, right), TreeKey::Go(1), "→ on an entry goes to it");
+        assert_eq!(key(&mut t, enter), TreeKey::Go(1));
+
+        // ← climbs: entry → its chapter → closes it → its book → closes it → leaves.
+        key(&mut t, left);
+        assert_eq!(t.sel, 1);
+        key(&mut t, left);
+        assert!(t.chapters.is_empty());
+        assert_eq!(t.sel, 1);
+        key(&mut t, left);
+        assert_eq!(t.sel, 0);
+        key(&mut t, left);
+        assert!(t.books.is_empty());
+        assert_eq!(key(&mut t, left), TreeKey::Leave);
+
+        // Enter opens and closes.
+        t.sel = 1;
+        key(&mut t, enter);
+        assert!(t.books.contains("B"));
+        key(&mut t, enter);
+        assert!(t.books.is_empty());
+    }
+
+    #[test]
+    fn reveals_an_entry_and_opens_a_lone_book() {
+        let mut t = Tree::default();
+        t.reveal(&KEYS, 4);
+        assert_eq!(t.rows(&KEYS)[t.sel], TreeRow::Item(4));
+        assert_eq!(t.selected_item(&KEYS), Some(4));
+
+        let mut t = Tree::default();
+        t.open_single(&KEYS);
+        assert!(t.books.is_empty(), "two books stay closed");
+        t.open_single(&KEYS[..3]);
+        assert!(t.books.contains("A") && t.chapters.is_empty(), "one book opens, but not one of two chapters");
+        t.open_single(&KEYS[3..]);
+        assert!(t.chapters.contains(&7), "a lone chapter opens too");
+    }
+
+    #[test]
+    fn bookmarks_are_listed_in_library_order() {
+        let book = |id: &str, group: &str| LibraryEntry { id: id.into(), kind: '1', group: group.into(), label: group.into(), children: vec![] };
+        let library = vec![
+            LibraryEntry { id: "1".into(), kind: '+', group: String::new(), label: "F".into(), children: vec![book("1.1", "WE"), book("1.2", "AS")] },
+            book("2", "TF"),
+        ];
+        let mark = |book: &str, topic, anchor| Bookmark { book: book.into(), topic, anchor, excerpt: String::new() };
+        // Newest first, as stored.
+        let marks = [mark("TF", 9, (0, 0)), mark("AS", 5, (3, 0)), mark("WE", 2, (0, 0)), mark("AS", 5, (1, 4)), mark("AS", 4, (9, 9))];
+        assert_eq!(bookmark_order(&library, &marks), [2, 4, 3, 1, 0]);
     }
 }
 
@@ -2518,8 +2827,7 @@ mod title_bar_tests {
             hits: Vec::new(),
             truncated: false,
             current: 0,
-            sel: 0,
-            top: 0,
+            tree: Tree::default(),
         });
         b.status = Some(("Match 1 of 1".into(), false));
         b.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -2656,8 +2964,25 @@ mod tests_with_data {
         let loc = library::locate_title(&folder).expect("ORC data in ORC_DATA");
         let title = Title::open(&loc.title).expect("readable title");
         let mut b = Browser::new(&title, &loc.title, library::load_library(&loc, &title), Settings::default());
-        b.bookmarks.clear();
+        // Bookmarks in two chapters each of two books, for the grouped list.
+        fn books(entries: &[LibraryEntry], out: &mut Vec<String>) {
+            for e in entries {
+                if e.kind != '+' {
+                    out.push(e.group.clone());
+                }
+                books(&e.children, out);
+            }
+        }
+        let mut groups = Vec::new();
+        books(&b.library, &mut groups);
+        b.bookmarks = groups
+            .iter()
+            .filter_map(|g| title.group(g).map(|r| (g, r.first)))
+            .take(2)
+            .flat_map(|(g, first)| (first..first + 2).map(|t| Bookmark { book: g.clone(), topic: t, anchor: (0, 0), excerpt: "Excerpt".into() }))
+            .collect();
         let (end, enter) = (key(KeyCode::End), key(KeyCode::Enter));
+        let (right, down) = (key(KeyCode::Right), key(KeyCode::Down));
         let reader = vec![end, enter, enter];
         let screens: Vec<(&str, Vec<KeyEvent>)> = vec![
             ("library", vec![]),
@@ -2666,8 +2991,10 @@ mod tests_with_data {
             ("themes", vec![key(KeyCode::Char('t'))]),
             ("about", vec![key(KeyCode::Char('i'))]),
             ("bookmarks", vec![key(KeyCode::Char('b'))]),
+            ("bookmarks opened", vec![key(KeyCode::Char('b')), right, down, right, down]),
             ("find", vec![key(KeyCode::Char('f'))]),
             ("results", vec![key(KeyCode::Char('f')), key(KeyCode::Char('x')), enter]),
+            ("results opened", vec![key(KeyCode::Char('f')), key(KeyCode::Char('x')), enter, right, down, right, down]),
             ("chapters", vec![end, enter]),
             ("reader", reader.clone()),
             ("reader match", [reader, vec![key(KeyCode::Char('f')), key(KeyCode::Char('e')), enter]].concat()),
@@ -2681,6 +3008,8 @@ mod tests_with_data {
                 b.overlay = None;
                 b.view = View::Library;
                 b.search = None;
+                // The query box keeps its text between finds; start each with an empty one.
+                b.find.query = TextInput::default();
                 b.row_sel = 0;
                 let mut term = Terminal::new(TestBackend::new(w, h)).expect("test terminal");
                 for k in std::iter::once(None).chain(keys.iter().map(Some)) {
