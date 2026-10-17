@@ -745,6 +745,15 @@ struct AnchorCache {
     chapters: HashMap<i32, Vec<Option<Anchor>>>,
 }
 
+/// Mouse buttons held down, for clicking one while holding the other.
+#[derive(Default)]
+struct MouseButtons {
+    left: bool,
+    right: bool,
+    /// The other button was clicked while one was held, so letting go does nothing.
+    chorded: bool,
+}
+
 struct Browser<'a> {
     title: &'a Title,
     /// OBJ.aaa, for the About dialog.
@@ -769,6 +778,7 @@ struct Browser<'a> {
     body_height: usize,
     /// Screen row of the body's first line, for mouse clicks.
     body_top: u16,
+    mouse: MouseButtons,
 
     rows: Vec<Row>,
     collapsed: HashSet<String>,
@@ -838,6 +848,7 @@ impl<'a> Browser<'a> {
             view: View::Library,
             body_height: 20,
             body_top: 2,
+            mouse: MouseButtons::default(),
             rows: Vec::new(),
             collapsed: HashSet::new(),
             row_sel: 0,
@@ -1596,26 +1607,49 @@ impl<'a> Browser<'a> {
         false
     }
 
-    /// A left click on screen row `y`. In the library and chapter list it highlights the row
-    /// clicked, and a click on the highlighted row opens it like Enter. Elsewhere it does nothing.
     /// A mouse event. Scrolling and clicks clear the footer message, as a key press does;
     /// plain movement (reported constantly) leaves it.
+    ///
+    /// Clicks act when the button is let go, so a click can start a chord instead: holding the
+    /// left button and clicking the right pages down, holding the right and clicking the left
+    /// pages up, as many times as clicked. The held button then does nothing when let go.
     fn on_mouse(&mut self, m: MouseEvent) {
         if matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown | MouseEventKind::Down(_)) {
             self.status = None;
         }
+        let page = |b: &mut Self, code| {
+            b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+            b.mouse.chorded = true;
+        };
         match m.kind {
             MouseEventKind::ScrollUp => self.move_by(-3),
             MouseEventKind::ScrollDown => self.move_by(3),
-            MouseEventKind::Down(MouseButton::Left) => self.click(m.row),
-            // Right click backs out, exactly like Esc (which never quits the app).
-            MouseEventKind::Down(MouseButton::Right) => {
-                self.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            MouseEventKind::Down(MouseButton::Left) if self.mouse.right => page(self, KeyCode::PageUp),
+            MouseEventKind::Down(MouseButton::Right) if self.mouse.left => page(self, KeyCode::PageDown),
+            MouseEventKind::Down(MouseButton::Left) => self.mouse.left = true,
+            MouseEventKind::Down(MouseButton::Right) => self.mouse.right = true,
+            MouseEventKind::Up(MouseButton::Left) => {
+                if std::mem::take(&mut self.mouse.left) && !self.mouse.chorded {
+                    self.click(m.row);
+                }
             }
+            // Right click backs out, exactly like Esc (which never quits the app).
+            MouseEventKind::Up(MouseButton::Right) => {
+                if std::mem::take(&mut self.mouse.right) && !self.mouse.chorded {
+                    self.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+                }
+            }
+            // Movement with no button down: a release outside the window may have been missed.
+            MouseEventKind::Moved => self.mouse = MouseButtons::default(),
             _ => {}
+        }
+        if !self.mouse.left && !self.mouse.right {
+            self.mouse.chorded = false;
         }
     }
 
+    /// A left click on screen row `y`. In the library and chapter list it highlights the row
+    /// clicked, and a click on the highlighted row opens it like Enter. Elsewhere it does nothing.
     fn click(&mut self, y: u16) {
         if self.overlay.is_some() {
             return;
@@ -2436,11 +2470,14 @@ fn browse(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<O
             continue;
         }
         let event = event::read()?;
-        // Mouse movement is reported constantly but changes nothing, so it neither redraws nor
-        // delays saving the place.
-        if matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved) {
-            redraw = false;
-            continue;
+        // Mouse movement is reported constantly but changes nothing on screen, so it neither
+        // redraws nor delays saving the place.
+        if let Event::Mouse(m) = event {
+            if m.kind == MouseEventKind::Moved {
+                browser.on_mouse(m);
+                redraw = false;
+                continue;
+            }
         }
         redraw = true;
         last_event = Instant::now();
@@ -2862,8 +2899,60 @@ mod mouse_tests {
 
         b.status = message();
         b.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), b.body_top));
-        assert_eq!(b.row_sel, 0);
         assert!(b.status.is_none(), "a click that only highlights clears it");
+        assert_eq!(b.row_sel, 2, "a click acts when let go");
+        b.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), b.body_top));
+        assert_eq!(b.row_sel, 0);
+    }
+
+    #[test]
+    fn clicking_one_button_while_holding_the_other_pages() {
+        let title = Title::empty();
+        let library: Vec<_> = (0..40).map(|i| folder(&i.to_string(), vec![])).collect();
+        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), library, Settings::default());
+        b.body_top = 2;
+        b.body_height = 10;
+        let send = |b: &mut Browser, kind| b.on_mouse(MouseEvent { kind, column: 5, row: 4, modifiers: KeyModifiers::NONE });
+        use MouseButton::{Left, Right};
+        use MouseEventKind::{Down, Moved, Up};
+
+        // Hold left, click right twice: two pages down, and letting go of left doesn't click.
+        send(&mut b, Down(Left));
+        for _ in 0..2 {
+            send(&mut b, Down(Right));
+            send(&mut b, Up(Right));
+        }
+        assert_eq!(b.row_sel, 18);
+        send(&mut b, Up(Left));
+        assert_eq!(b.row_sel, 18, "no click on letting go");
+
+        // Hold right, click left: a page up, and letting go of right isn't Esc.
+        b.view = View::Chapters;
+        send(&mut b, Down(Right));
+        send(&mut b, Down(Left));
+        send(&mut b, Up(Left));
+        send(&mut b, Up(Right));
+        assert!(b.view == View::Chapters, "no Esc on letting go");
+        b.view = View::Library;
+        send(&mut b, Down(Right));
+        send(&mut b, Down(Left));
+        send(&mut b, Up(Left));
+        send(&mut b, Up(Right));
+        assert_eq!(b.row_sel, 9);
+
+        // A plain right click is still Esc, when let go.
+        b.view = View::Chapters;
+        send(&mut b, Down(Right));
+        assert!(b.view == View::Chapters);
+        send(&mut b, Up(Right));
+        assert!(b.view == View::Library);
+
+        // A release missed outside the window is forgotten once the mouse moves with no button.
+        send(&mut b, Down(Left));
+        send(&mut b, Moved);
+        send(&mut b, Down(Right));
+        send(&mut b, Up(Right));
+        assert_eq!(b.row_sel, 9, "a right click after that isn't a chord");
     }
 }
 
