@@ -1047,7 +1047,7 @@ impl<'a> Browser<'a> {
     }
 
     fn render_reader(&mut self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) {
-        self.scroll = self.scroll.min(self.lines.len().saturating_sub(self.body_height));
+        self.scroll = self.scroll.min(self.max_scroll());
         let width = (width as u16).min(body.width);
         let column = Rect::new(body.x + (body.width - width) / 2, body.y, width, body.height);
         for (k, line) in self.lines.iter().skip(self.scroll).take(self.body_height).enumerate() {
@@ -1269,8 +1269,7 @@ impl<'a> Browser<'a> {
             View::Library => self.row_sel = step(self.row_sel, delta, self.rows.len()),
             View::Chapters => self.chapter_sel = step(self.chapter_sel, delta, self.chapters.len()),
             View::Reader => {
-                let max_top = self.lines.len().saturating_sub(self.body_height);
-                self.scroll = (self.scroll as i64 + delta).clamp(0, max_top as i64) as usize;
+                self.scroll = (self.scroll as i64 + delta).clamp(0, self.max_scroll() as i64) as usize;
             }
         }
     }
@@ -1688,6 +1687,12 @@ impl<'a> Browser<'a> {
         let after = self.lines.iter().skip(line).find_map(|l| l.anchor);
         let before = || self.lines.iter().take(line).rev().find_map(|l| l.anchor);
         after.or_else(before).unwrap_or((0, 0))
+    }
+
+    /// The furthest the reader scrolls: until the last line is the top one, so a place near the
+    /// end of a chapter (a bookmark, a match, the saved place) can be shown at the top too.
+    fn max_scroll(&self) -> usize {
+        self.lines.len().saturating_sub(1)
     }
 
     /// The line of the open chapter containing `anchor`.
@@ -3030,6 +3035,37 @@ mod tests_with_data {
 
     #[test]
     #[ignore]
+    fn places_at_the_end_of_a_chapter_show_at_the_top() {
+        let folder = PathBuf::from(std::env::var_os("ORC_DATA").expect("set ORC_DATA to the folder holding OBJ.aaa"));
+        let loc = library::locate_title(&folder).expect("ORC data in ORC_DATA");
+        let title = Title::open(&loc.title).expect("readable title");
+        let mut b = Browser::new(&title, &loc.title, library::load_library(&loc, &title), Settings::default());
+        let mut term = Terminal::new(TestBackend::new(110, 40)).expect("test terminal");
+        let groups: Vec<String> = library_order(&b.library).into_keys().collect();
+        let mut chapters = 0;
+        for g in &groups {
+            let Some(range) = title.group(g) else { continue };
+            for topic in (range.first..=range.last).filter(|&t| title.topic(t).is_some()) {
+                let lines = reader_lines(&title, &title.text(topic), 100, false, false);
+                let Some(last) = lines.iter().rev().find_map(|l| l.anchor) else { continue };
+                // A place on the last line opens with that line at the top, and stays the
+                // reading place rather than moving up to the top of the last screenful.
+                assert!(b.go_to(g, topic, last));
+                term.draw(|f| b.render(f)).expect("draw");
+                assert_eq!(b.scroll, b.line_of(last), "{g} {topic}");
+                assert_eq!(b.current_anchor(), last, "{g} {topic}");
+                // End scrolls until the last line is the top one: line N/N.
+                b.on_key(key(KeyCode::End));
+                term.draw(|f| b.render(f)).expect("draw");
+                assert_eq!(b.scroll + 1, b.lines.len(), "{g} {topic}");
+                chapters += 1;
+            }
+        }
+        assert!(chapters >= 687, "{chapters} chapters checked");
+    }
+
+    #[test]
+    #[ignore]
     fn every_screen_draws_in_small_windows() {
         let folder = PathBuf::from(std::env::var_os("ORC_DATA").expect("set ORC_DATA to the folder holding OBJ.aaa"));
         let loc = library::locate_title(&folder).expect("ORC data in ORC_DATA");
@@ -3057,6 +3093,7 @@ mod tests_with_data {
         let (end, enter) = (key(KeyCode::End), key(KeyCode::Enter));
         let (right, down) = (key(KeyCode::Right), key(KeyCode::Down));
         let reader = vec![end, enter, enter];
+        let reader_end = vec![end, enter, enter, end];
         let screens: Vec<(&str, Vec<KeyEvent>)> = vec![
             ("library", vec![]),
             ("options", vec![key(KeyCode::Char('o'))]),
@@ -3070,6 +3107,7 @@ mod tests_with_data {
             ("results opened", vec![key(KeyCode::Char('f')), key(KeyCode::Char('x')), enter, right, down, right, down]),
             ("chapters", vec![end, enter]),
             ("reader", reader.clone()),
+            ("reader at the end", reader_end),
             ("reader match", [reader, vec![key(KeyCode::Char('f')), key(KeyCode::Char('e')), enter]].concat()),
             ("data folder", vec![key(KeyCode::Char('o')), key(KeyCode::Up), key(KeyCode::Up), enter]),
         ];
