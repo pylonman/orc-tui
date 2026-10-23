@@ -2,13 +2,15 @@
 
 use crate::theme::Theme;
 use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay};
+use super::input::{closes, directions};
 use super::locate::display_path;
-use super::widgets::{cut_end, follow, row_rect};
+use super::widgets::{cut_end, follow, row_rect, TextInput};
 
 /// Reading column widths offered in the options menu: (settings value, columns, label).
 /// None means the full terminal width.
@@ -114,7 +116,7 @@ impl Browser<'_> {
     }
 
     /// Closes the picker, keeping the highlighted theme and saving it.
-    pub(super) fn commit_picker(&mut self) {
+    fn commit_picker(&mut self) {
         self.after_picker();
         let name = self.themes[self.theme].name.clone();
         self.settings.set("theme", &name);
@@ -125,11 +127,48 @@ impl Browser<'_> {
     }
 
     /// Closes the picker and restores the theme that was active before it opened.
-    pub(super) fn cancel_picker(&mut self) {
+    fn cancel_picker(&mut self) {
         if let Some(Overlay::Themes { original, .. }) = self.overlay {
             self.theme = original;
         }
         self.after_picker();
+    }
+
+    /// Keys in the theme picker, after moving and paging.
+    pub(super) fn on_picker_key(&mut self, k: &KeyEvent) {
+        match k.code {
+            KeyCode::Enter => self.commit_picker(),
+            KeyCode::Char('t' | 'T') => self.cancel_picker(),
+            _ if closes(k) => self.cancel_picker(),
+            _ => {}
+        }
+    }
+
+    /// Keys in the options menu, with entry `sel` highlighted, after moving up and down.
+    pub(super) fn on_options_key(&mut self, k: &KeyEvent, sel: usize) {
+        let (_, _, left, right) = directions(k);
+        let activate = matches!(k.code, KeyCode::Enter | KeyCode::Char(' '));
+        let step = if left { -1 } else { 1 };
+        // ←/→ change the value on every row that has one, and → opens the others, so ←
+        // never closes the menu: Esc or o does (q and Backspace too).
+        match OPTIONS[sel] {
+            Opt::Theme if activate => self.open_picker(true),
+            Opt::Theme if left || right => self.cycle_theme(step),
+            Opt::TextWidth if activate || left || right => self.cycle_text_width(step),
+            Opt::LineSpacing if activate || left || right => self.toggle_line_spacing(),
+            Opt::Ruler if activate || left || right => self.toggle_ruler(),
+            Opt::HidePageMarkers if activate || left || right => self.toggle_page_markers(),
+            Opt::DataFolder if activate || right => {
+                self.data_input = TextInput::new(&self.data_folder);
+                self.data_message = None;
+                self.overlay = Some(Overlay::DataFolder);
+            }
+            Opt::About if activate || right => self.open_about(true),
+            _ if matches!(k.code, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q' | 'o' | 'O')) => {
+                self.overlay = None;
+            }
+            _ => {}
+        }
     }
 
     /// Saves one setting, reporting a failure in the footer.
@@ -146,7 +185,7 @@ impl Browser<'_> {
         TEXT_WIDTHS[self.text_width].1.map_or(available, |w| w.min(available))
     }
 
-    pub(super) fn toggle_page_markers(&mut self) {
+    fn toggle_page_markers(&mut self) {
         self.hide_page_markers = !self.hide_page_markers;
         self.save_setting("hide_page_markers", if self.hide_page_markers { "true" } else { "false" });
         // Re-wrap the open chapter; relayout keeps the same text at the top.
@@ -154,7 +193,7 @@ impl Browser<'_> {
     }
 
     /// Steps through the themes (wrapping round) from the options menu, and saves the choice.
-    pub(super) fn cycle_theme(&mut self, delta: isize) {
+    fn cycle_theme(&mut self, delta: isize) {
         let n = self.themes.len() as isize;
         self.theme = (self.theme as isize + delta).rem_euclid(n) as usize;
         let name = self.themes[self.theme].name.clone();
@@ -162,19 +201,19 @@ impl Browser<'_> {
     }
 
     /// Steps through the text widths (wrapping round); the reader re-wraps when next drawn.
-    pub(super) fn cycle_text_width(&mut self, delta: isize) {
+    fn cycle_text_width(&mut self, delta: isize) {
         let n = TEXT_WIDTHS.len() as isize;
         self.text_width = (self.text_width as isize + delta).rem_euclid(n) as usize;
         self.save_setting("text_width", TEXT_WIDTHS[self.text_width].0);
     }
 
-    pub(super) fn toggle_line_spacing(&mut self) {
+    fn toggle_line_spacing(&mut self) {
         self.double_spacing = !self.double_spacing;
         self.save_setting("line_spacing", if self.double_spacing { "double" } else { "single" });
         self.layout_width = None;
     }
 
-    pub(super) fn toggle_ruler(&mut self) {
+    fn toggle_ruler(&mut self) {
         self.ruler = !self.ruler;
         self.save_setting("ruler", if self.ruler { "true" } else { "false" });
     }

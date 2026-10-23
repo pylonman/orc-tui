@@ -4,18 +4,34 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, Mo
 use super::{Browser, Overlay, View};
 use super::bookmark_list::{bookmark_keys, bookmark_order};
 use super::find::{hit_keys, FindScope};
-use super::options::{OPTIONS, Opt};
-use super::tree::TreeKey;
-use super::widgets::{step, TextInput};
+use super::options::OPTIONS;
+use super::widgets::step;
 
 /// Arrow keys and WASD, which act alike: (up, down, left, right).
-fn directions(k: &KeyEvent) -> (bool, bool, bool, bool) {
+pub(super) fn directions(k: &KeyEvent) -> (bool, bool, bool, bool) {
     (
         matches!(k.code, KeyCode::Up | KeyCode::Char('w' | 'W')),
         matches!(k.code, KeyCode::Down | KeyCode::Char('s' | 'S')),
         matches!(k.code, KeyCode::Left | KeyCode::Char('a' | 'A')),
         matches!(k.code, KeyCode::Right | KeyCode::Char('d' | 'D')),
     )
+}
+
+/// The paging keys, the same on every screen and list: how far they move with `page` rows to a
+/// page. z/x page too, so the left hand can stay on WASD.
+fn paging(k: &KeyEvent, page: i64) -> Option<i64> {
+    match k.code {
+        KeyCode::PageUp | KeyCode::Char('z' | 'Z') => Some(-page),
+        KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => Some(page),
+        KeyCode::Home | KeyCode::Char('g') => Some(-1_000_000),
+        KeyCode::End | KeyCode::Char('G') => Some(1_000_000),
+        _ => None,
+    }
+}
+
+/// Keys that close a popup: ← (and A), Esc, Backspace and q.
+pub(super) fn closes(k: &KeyEvent) -> bool {
+    directions(k).2 || matches!(k.code, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q'))
 }
 
 /// Mouse buttons held down, for clicking one while holding the other.
@@ -83,119 +99,28 @@ impl Browser<'_> {
         if matches!(self.overlay, Some(Overlay::DataFolder)) {
             return self.on_data_folder_key(k);
         }
-        let (up, down, left, right) = directions(&k);
+        let (up, down, _, _) = directions(&k);
         if up {
             return self.move_by(-1);
         }
         if down {
             return self.move_by(1);
         }
-        let close = left || matches!(k.code, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q'));
+        // The options menu has no paging: Space changes the highlighted setting there.
+        if !matches!(self.overlay, Some(Overlay::Options { .. })) {
+            // The help is long, so it pages a whole window at a time; lists page 5 rows.
+            let page = if matches!(self.overlay, Some(Overlay::Help { .. })) { (self.body_height as i64 - 1).max(1) } else { 5 };
+            if let Some(delta) = paging(&k, page) {
+                return self.move_by(delta);
+            }
+        }
         match self.overlay {
-            Some(Overlay::Themes { .. }) => match k.code {
-                KeyCode::PageUp | KeyCode::Char('z' | 'Z') => self.move_by(-5),
-                KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => self.move_by(5),
-                KeyCode::Home | KeyCode::Char('g') => self.move_by(-1_000_000),
-                KeyCode::End | KeyCode::Char('G') => self.move_by(1_000_000),
-                KeyCode::Enter => self.commit_picker(),
-                KeyCode::Char('t' | 'T') => self.cancel_picker(),
-                _ if close => self.cancel_picker(),
-                _ => {}
-            },
-            Some(Overlay::Options { sel }) => {
-                let activate = matches!(k.code, KeyCode::Enter | KeyCode::Char(' '));
-                let step = if left { -1 } else { 1 };
-                // ←/→ change the value on every row that has one, and → opens the others, so ←
-                // never closes the menu: Esc or o does (q and Backspace too).
-                match OPTIONS[sel] {
-                    Opt::Theme if activate => self.open_picker(true),
-                    Opt::Theme if left || right => self.cycle_theme(step),
-                    Opt::TextWidth if activate || left || right => self.cycle_text_width(step),
-                    Opt::LineSpacing if activate || left || right => self.toggle_line_spacing(),
-                    Opt::Ruler if activate || left || right => self.toggle_ruler(),
-                    Opt::HidePageMarkers if activate || left || right => self.toggle_page_markers(),
-                    Opt::DataFolder if activate || right => {
-                        self.data_input = TextInput::new(&self.data_folder);
-                        self.data_message = None;
-                        self.overlay = Some(Overlay::DataFolder);
-                    }
-                    Opt::About if activate || right => self.open_about(true),
-                    _ if matches!(k.code, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q' | 'o' | 'O')) => {
-                        self.overlay = None;
-                    }
-                    _ => {}
-                }
-            }
-            Some(Overlay::About { .. }) => match k.code {
-                KeyCode::PageUp | KeyCode::Char('z' | 'Z') => self.move_by(-5),
-                KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => self.move_by(5),
-                KeyCode::Home | KeyCode::Char('g') => self.move_by(-1_000_000),
-                KeyCode::End | KeyCode::Char('G') => self.move_by(1_000_000),
-                KeyCode::Enter | KeyCode::Char('i' | 'I') => self.close_about(),
-                _ if close => self.close_about(),
-                _ => {}
-            },
-            // Pages a whole window at a time, since the help is long.
-            Some(Overlay::Help { .. }) => {
-                let page = (self.body_height as i64 - 1).max(1);
-                match k.code {
-                    KeyCode::PageUp | KeyCode::Char('z' | 'Z') => self.move_by(-page),
-                    KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => self.move_by(page),
-                    KeyCode::Home | KeyCode::Char('g') => self.move_by(-1_000_000),
-                    KeyCode::End | KeyCode::Char('G') => self.move_by(1_000_000),
-                    KeyCode::Enter | KeyCode::Char('h' | 'H') => self.overlay = None,
-                    _ if close => self.overlay = None,
-                    _ => {}
-                }
-            }
-            Some(Overlay::Bookmarks) => {
-                let order = bookmark_order(&self.library, &self.bookmarks);
-                let keys = bookmark_keys(&self.bookmarks, &order);
-                let enter = k.code == KeyCode::Enter;
-                match k.code {
-                    KeyCode::PageUp | KeyCode::Char('z' | 'Z') => self.move_by(-5),
-                    KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => self.move_by(5),
-                    KeyCode::Home | KeyCode::Char('g') => self.move_by(-1_000_000),
-                    KeyCode::End | KeyCode::Char('G') => self.move_by(1_000_000),
-                    // Not x, which pages down.
-                    KeyCode::Delete | KeyCode::Char('r' | 'R') => {
-                        if let Some(i) = self.bookmark_tree.selected_item(&keys) {
-                            self.remove_bookmark(order[i]);
-                        }
-                    }
-                    KeyCode::Char('b' | 'B') => self.overlay = None,
-                    _ if left || right || enter => match self.bookmark_tree.on_key(&keys, left, right, enter) {
-                        TreeKey::Go(i) => self.open_bookmark(order[i]),
-                        TreeKey::Leave => self.overlay = None,
-                        TreeKey::Stay => {}
-                    },
-                    _ if close => self.overlay = None,
-                    _ => {}
-                }
-            }
-            Some(Overlay::Results) => {
-                let enter = k.code == KeyCode::Enter;
-                match k.code {
-                    KeyCode::PageUp | KeyCode::Char('z' | 'Z') => self.move_by(-5),
-                    KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => self.move_by(5),
-                    KeyCode::Home | KeyCode::Char('g') => self.move_by(-1_000_000),
-                    KeyCode::End | KeyCode::Char('G') => self.move_by(1_000_000),
-                    _ if left || right || enter => {
-                        let Some(s) = &mut self.search else { return };
-                        match s.tree.on_key(&hit_keys(&s.hits), left, right, enter) {
-                            TreeKey::Go(i) => {
-                                self.overlay = None;
-                                self.go_to_hit(i);
-                            }
-                            // Back to the prompt to refine the search, as with Esc.
-                            TreeKey::Leave => self.overlay = Some(Overlay::Find),
-                            TreeKey::Stay => {}
-                        }
-                    }
-                    _ if close => self.overlay = Some(Overlay::Find),
-                    _ => {}
-                }
-            }
+            Some(Overlay::Themes { .. }) => self.on_picker_key(&k),
+            Some(Overlay::Options { sel }) => self.on_options_key(&k, sel),
+            Some(Overlay::About { .. }) => self.on_about_key(&k),
+            Some(Overlay::Help { .. }) => self.on_help_key(&k),
+            Some(Overlay::Bookmarks) => self.on_bookmarks_key(&k),
+            Some(Overlay::Results) => self.on_results_key(&k),
             // The prompts with text boxes are handled above.
             Some(Overlay::Find | Overlay::DataFolder) | None => {}
         }
@@ -225,13 +150,8 @@ impl Browser<'_> {
         if down {
             return self.moved(1);
         }
-        match k.code {
-            // z/x page too, so the left hand can stay on WASD.
-            KeyCode::PageUp | KeyCode::Char('z' | 'Z') => return self.moved(-page),
-            KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => return self.moved(page),
-            KeyCode::Home | KeyCode::Char('g') => return self.moved(-1_000_000),
-            KeyCode::End | KeyCode::Char('G') => return self.moved(1_000_000),
-            _ => {}
+        if let Some(delta) = paging(&k, page) {
+            return self.moved(delta);
         }
 
         if ch('q') {
@@ -413,6 +333,7 @@ mod tests {
     use crate::library::LibraryEntry;
     use crate::settings::Settings;
     use crate::title::Title;
+    use crate::tui::options::{option_index, Opt};
     use std::path::Path;
 
     #[test]
@@ -456,6 +377,42 @@ mod tests {
         press(&mut b, KeyCode::Down);
         press(&mut b, KeyCode::Char('r'));
         assert_eq!(b.bookmarks.len(), 1);
+    }
+
+    #[test]
+    fn popups_share_the_paging_keys_except_options() {
+        let title = Title::empty();
+        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let press = |b: &mut Browser, code| b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        // Lists page 5 rows; g and G go to the ends.
+        b.theme = 0;
+        b.open_picker(false);
+        press(&mut b, KeyCode::Char('x'));
+        assert_eq!(b.theme, 5.min(b.themes.len() - 1));
+        press(&mut b, KeyCode::Char('G'));
+        assert_eq!(b.theme, b.themes.len() - 1);
+        press(&mut b, KeyCode::Home);
+        assert_eq!(b.theme, 0);
+        press(&mut b, KeyCode::Esc);
+        // The help pages a whole window.
+        b.body_height = 20;
+        press(&mut b, KeyCode::Char('h'));
+        press(&mut b, KeyCode::Char(' '));
+        assert!(matches!(b.overlay, Some(Overlay::Help { scroll: 19 })));
+        press(&mut b, KeyCode::Char('z'));
+        assert!(matches!(b.overlay, Some(Overlay::Help { scroll: 0 })));
+        press(&mut b, KeyCode::Esc);
+        // In Options, Space changes the highlighted setting and the paging keys do nothing.
+        press(&mut b, KeyCode::Char('o'));
+        let ruler = option_index(Opt::Ruler);
+        b.overlay = Some(Overlay::Options { sel: ruler });
+        let before = b.ruler;
+        press(&mut b, KeyCode::Char(' '));
+        assert_eq!(b.ruler, !before);
+        for code in [KeyCode::Char('x'), KeyCode::PageDown, KeyCode::End, KeyCode::Char('g')] {
+            press(&mut b, code);
+            assert!(matches!(b.overlay, Some(Overlay::Options { sel }) if sel == ruler), "{code:?}");
+        }
     }
 
     fn folder(id: &str, children: Vec<LibraryEntry>) -> LibraryEntry {
