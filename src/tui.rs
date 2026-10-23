@@ -29,6 +29,8 @@ const APP_NAME: &str = "ORC-TUI";
 /// Width of the explanatory text on the locate-your-data screen.
 const MAX_PROSE_WIDTH: usize = 76;
 const UNOFFICIAL: &str = "Unofficial reader of The Objectivism Research CD-ROM ";
+/// The tag shown instead in windows too narrow for the whole one.
+const UNOFFICIAL_SHORT: &str = "Unofficial reader ";
 /// The reading place is saved once it has stayed put this long. Closing the terminal window ends
 /// the app at once, so this is the most reading that can be lost.
 const SAVE_PLACE_AFTER: Duration = Duration::from_secs(1);
@@ -61,6 +63,15 @@ const DEFAULT_TEXT_WIDTH: usize = 2;
 
 /// Lays out a chapter for the reader: wrapped to `width`, with a blank row after every line of
 /// text when `double_spacing` is on (so paragraphs, already a blank line apart, get two).
+/// Draws the "unofficial reader" tag at the right of the title bar, whose first `used` columns hold
+/// the title: the whole tag if it fits, else the short one, else nothing.
+fn unofficial_tag(f: &mut Frame, header: Rect, used: usize, theme: &Theme) {
+    let room = usize::from(header.width).saturating_sub(used + 3);
+    if let Some(tag) = [UNOFFICIAL, UNOFFICIAL_SHORT].into_iter().find(|t| t.chars().count() <= room) {
+        f.render_widget(Paragraph::new(tag).alignment(Alignment::Right).style(theme.footer), header);
+    }
+}
+
 fn reader_lines(title: &Title, paragraphs: &[TextParagraph], width: usize, hide_markers: bool, double_spacing: bool) -> Vec<TextLine> {
     let lines = layout(title, paragraphs, width, hide_markers);
     if !double_spacing {
@@ -1039,9 +1050,7 @@ impl<'a> Browser<'a> {
         // The same title bar on every screen; the book and chapter show in the text itself. It makes
         // clear this isn't part of the original product.
         f.render_widget(Paragraph::new(format!(" {APP_NAME}")).style(theme.header), header);
-        if usize::from(header.width) >= APP_NAME.len() + UNOFFICIAL.chars().count() + 4 {
-            f.render_widget(Paragraph::new(UNOFFICIAL).alignment(Alignment::Right).style(theme.footer), header);
-        }
+        unofficial_tag(f, header, APP_NAME.len() + 1, &theme);
         let hints = Rect { width: footer.width.saturating_sub(indicator_width), ..footer };
         match &self.status {
             Some((msg, error)) => {
@@ -2679,9 +2688,7 @@ fn locate_screen(terminal: &mut DefaultTerminal) -> io::Result<Option<(Title, Ti
             .areas(area);
             let rule = "─".repeat(usize::from(area.width));
             f.render_widget(Paragraph::new(format!(" {APP_NAME} · Locate your ORC data")).style(theme.header), header);
-            if usize::from(header.width) >= APP_NAME.len() + 24 + UNOFFICIAL.chars().count() {
-                f.render_widget(Paragraph::new(UNOFFICIAL).alignment(Alignment::Right).style(theme.footer), header);
-            }
+            unofficial_tag(f, header, APP_NAME.len() + 24, theme);
             f.render_widget(Paragraph::new(rule.as_str()).style(theme.rule), rule1);
             f.render_widget(Paragraph::new(rule.as_str()).style(theme.rule), rule2);
             f.render_widget(Paragraph::new(" Enter open  Esc quit").style(theme.footer), footer);
@@ -3135,6 +3142,22 @@ mod title_bar_tests {
         b.book_label = "Anthem".into();
         b.view = View::Chapters;
         assert_eq!(screen_row(&mut b, 0), startup);
+    }
+
+    #[test]
+    fn narrow_windows_show_the_short_tag() {
+        let title = Title::empty();
+        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        for (width, tag) in [(100, Some(UNOFFICIAL)), (62, Some(UNOFFICIAL_SHORT)), (29, Some(UNOFFICIAL_SHORT)), (28, None)] {
+            let mut term = Terminal::new(TestBackend::new(width, 20)).expect("test terminal");
+            term.draw(|f| b.render(f)).expect("draw");
+            let buf = term.backend().buffer();
+            let row: String = (0..width).map(|x| buf[(x, 0)].symbol()).collect();
+            match tag {
+                Some(tag) => assert!(row.ends_with(tag), "{width}: {row:?}"),
+                None => assert!(!row.contains("Unofficial"), "{width}: {row:?}"),
+            }
+        }
     }
 
     #[test]
