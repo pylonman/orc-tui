@@ -5,12 +5,14 @@ use crate::layout::Anchor;
 use crate::library::LibraryEntry;
 use crate::theme::Theme;
 use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use std::collections::HashMap;
 use super::{Browser, Overlay, View};
 use super::browse::{line_of, reader_lines};
-use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeRow};
+use super::input::{closes, directions};
+use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
 use super::widgets::{follow, row_rect};
 
 /// Each book's place in the library, by upper-case group name.
@@ -120,7 +122,7 @@ impl Browser<'_> {
         });
     }
 
-    pub(super) fn remove_bookmark(&mut self, index: usize) {
+    fn remove_bookmark(&mut self, index: usize) {
         if index >= self.bookmarks.len() {
             return;
         }
@@ -138,11 +140,35 @@ impl Browser<'_> {
         self.overlay = Some(Overlay::Bookmarks);
     }
 
-    pub(super) fn open_bookmark(&mut self, index: usize) {
+    fn open_bookmark(&mut self, index: usize) {
         let Some(b) = self.bookmarks.get(index).cloned() else { return };
         self.overlay = None;
         if !self.go_to(&b.book, b.topic, b.anchor) {
             self.status = Some(("That bookmark's book or chapter isn't in this title".into(), true));
+        }
+    }
+
+    /// Keys in the bookmarks list, after moving and paging.
+    pub(super) fn on_bookmarks_key(&mut self, k: &KeyEvent) {
+        let (_, _, left, right) = directions(k);
+        let order = bookmark_order(&self.library, &self.bookmarks);
+        let keys = bookmark_keys(&self.bookmarks, &order);
+        let enter = k.code == KeyCode::Enter;
+        match k.code {
+            // Not x, which pages down.
+            KeyCode::Delete | KeyCode::Char('r' | 'R') => {
+                if let Some(i) = self.bookmark_tree.selected_item(&keys) {
+                    self.remove_bookmark(order[i]);
+                }
+            }
+            KeyCode::Char('b' | 'B') => self.overlay = None,
+            _ if left || right || enter => match self.bookmark_tree.on_key(&keys, left, right, enter) {
+                TreeKey::Go(i) => self.open_bookmark(order[i]),
+                TreeKey::Leave => self.overlay = None,
+                TreeKey::Stay => {}
+            },
+            _ if closes(k) => self.overlay = None,
+            _ => {}
         }
     }
 

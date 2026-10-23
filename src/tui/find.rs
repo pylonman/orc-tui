@@ -12,7 +12,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay, View};
 use super::browse::chapter_label;
-use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeRow};
+use super::input::{closes, directions};
+use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
 use super::widgets::{follow, row_rect, types_char, TextInput};
 
 /// What a find searches, set by the screen it is started from.
@@ -224,7 +225,7 @@ impl Browser<'_> {
 
     /// Shows match `i`: scrolls to it if it's in the open chapter and off screen, otherwise opens
     /// its chapter, keeping a couple of lines above it.
-    pub(super) fn go_to_hit(&mut self, i: usize) {
+    fn go_to_hit(&mut self, i: usize) {
         let Some(s) = &mut self.search else { return };
         let Some(h) = s.hits.get(i).cloned() else { return };
         s.current = i;
@@ -245,6 +246,26 @@ impl Browser<'_> {
             self.pending_context = MATCH_CONTEXT;
         }
         self.status = Some((format!("{progress} · n/N next/prev · {then}"), false));
+    }
+
+    /// Keys in the list of matches, after moving and paging.
+    pub(super) fn on_results_key(&mut self, k: &KeyEvent) {
+        let (_, _, left, right) = directions(k);
+        let enter = k.code == KeyCode::Enter;
+        if left || right || enter {
+            let Some(s) = &mut self.search else { return };
+            match s.tree.on_key(&hit_keys(&s.hits), left, right, enter) {
+                TreeKey::Go(i) => {
+                    self.overlay = None;
+                    self.go_to_hit(i);
+                }
+                // Back to the prompt to refine the search, as with Esc.
+                TreeKey::Leave => self.overlay = Some(Overlay::Find),
+                TreeKey::Stay => {}
+            }
+        } else if closes(k) {
+            self.overlay = Some(Overlay::Find);
+        }
     }
 
     /// The next (1) or previous (-1) match, wrapping around.

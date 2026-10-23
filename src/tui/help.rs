@@ -3,11 +3,13 @@
 use crate::settings;
 use crate::theme::Theme;
 use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay};
+use super::input::closes;
 use super::locate::display_path;
 use super::options::{option_index, Opt};
 use super::widgets::{row_rect, wrap_plain};
@@ -209,8 +211,24 @@ impl Browser<'_> {
     }
 
     /// Closes the About dialog, returning to the options menu if it was opened from there.
-    pub(super) fn close_about(&mut self) {
+    fn close_about(&mut self) {
         let from_options = matches!(self.overlay, Some(Overlay::About { from_options: true, .. }));
         self.overlay = from_options.then_some(Overlay::Options { sel: option_index(Opt::About) });
+    }
+
+    /// Keys in the About window, after scrolling and paging.
+    pub(super) fn on_about_key(&mut self, k: &KeyEvent) {
+        match k.code {
+            KeyCode::Enter | KeyCode::Char('i' | 'I') => self.close_about(),
+            _ if closes(k) => self.close_about(),
+            _ => {}
+        }
+    }
+
+    /// Keys in the help window, after scrolling and paging.
+    pub(super) fn on_help_key(&mut self, k: &KeyEvent) {
+        if matches!(k.code, KeyCode::Enter | KeyCode::Char('h' | 'H')) || closes(k) {
+            self.overlay = None;
+        }
     }
 }
