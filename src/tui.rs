@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 const APP_NAME: &str = "ORC-TUI";
 /// Width of the explanatory text on the locate-your-data screen.
 const MAX_PROSE_WIDTH: usize = 76;
-const UNOFFICIAL: &str = "unofficial third-party reader ";
+const UNOFFICIAL: &str = "Unofficial reader of The Objectivism Research CD-ROM ";
 /// The reading place is saved once it has stayed put this long. Closing the terminal window ends
 /// the app at once, so this is the most reading that can be lost.
 const SAVE_PLACE_AFTER: Duration = Duration::from_secs(1);
@@ -310,6 +310,90 @@ fn option_index(o: Opt) -> usize {
     OPTIONS.iter().position(|&x| x == o).unwrap_or(0)
 }
 
+/// The help window: sections of (keys, what they do), moving around first.
+const HELP: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Moving around",
+        &[
+            ("↑ ↓  W S", "Move up or down a row; scroll a line while reading"),
+            ("PgUp  Z", "Page up"),
+            ("PgDn  X  Space", "Page down"),
+            ("Home  g", "Go to the top"),
+            ("End  G", "Go to the bottom"),
+            ("Esc", "Close a window, or go back"),
+        ],
+    ),
+    (
+        "Library",
+        &[
+            ("→  D", "Open a folder, or a book's chapter list"),
+            ("←  A", "Close a folder, or go to the folder it is in"),
+            ("Enter", "Open a book, or open or close a folder"),
+            ("m", "Return to your last reading place"),
+        ],
+    ),
+    (
+        "Chapter list",
+        &[
+            ("Enter  →  D", "Read the chapter"),
+            ("←  A  Esc", "Back to the library"),
+        ],
+    ),
+    (
+        "Reading",
+        &[
+            ("→  D", "Next chapter"),
+            ("←  A", "Previous chapter; on the first chapter, back to the chapter list"),
+            ("Backspace", "Back to the chapter list"),
+            ("Esc", "Back to the library"),
+        ],
+    ),
+    (
+        "Mouse",
+        &[
+            ("Wheel", "Scroll"),
+            ("Left click", "Highlight a row in a list; click it again to open it"),
+            ("Right click", "Go back, like Esc"),
+            ("Hold left, click right", "Page down"),
+            ("Hold right, click left", "Page up"),
+        ],
+    ),
+    (
+        "Bookmarks",
+        &[
+            ("b", "While reading: add a bookmark, or remove the one on screen"),
+            ("b", "In the library or chapter list: list the bookmarks"),
+            ("Enter  →  D", "In the list: open a book or chapter, or go to the bookmark"),
+            ("←  A", "In the list: close a book or chapter"),
+            ("Del  R", "In the list: remove the bookmark"),
+        ],
+    ),
+    (
+        "Find",
+        &[
+            ("f", "Find in the library, a book, or the chapter you're reading"),
+            ("Tab  Shift+Tab", "In the find window: tick or untick where to search, and move"),
+            ("Alt+C  Alt+W", "Match case; whole words"),
+            ("Alt+A", "Tick all or none"),
+            ("Ctrl+U", "Clear the text box"),
+            ("n  N", "Next or previous match"),
+            ("f", "While reading a match: back to the matches, or refine the search"),
+            ("Esc", "While reading a match: end the search"),
+        ],
+    ),
+    (
+        "Options and more",
+        &[
+            ("o", "Options (theme, text width, line spacing and more)"),
+            ("←  →", "In Options: change the highlighted setting"),
+            ("t", "Choose a theme"),
+            ("i", "About ORC-TUI"),
+            ("h", "This help"),
+            ("q  Ctrl+C", "Quit; your reading place is saved"),
+        ],
+    ),
+];
+
 /// A popup over the current screen.
 enum Overlay {
     /// The options menu, with the highlighted entry.
@@ -319,6 +403,8 @@ enum Overlay {
     Themes { original: usize, top: usize, from_options: bool },
     /// The About dialog, scrolled by `scroll` lines; `from_options` returns to the options menu.
     About { scroll: usize, from_options: bool },
+    /// The keyboard and mouse help, scrolled by `scroll` lines.
+    Help { scroll: usize },
     /// The bookmarks list (state in `Browser::bookmark_tree`).
     Bookmarks,
     /// The find prompt (state in `Browser::find`).
@@ -912,11 +998,11 @@ impl<'a> Browser<'a> {
         let keys = match self.view {
             View::Library => {
                 self.render_library(f, body, &theme);
-                " ↑↓ move  Enter open  m last place  b bookmarks  f find  o options  q quit"
+                " ↑↓ move  Enter open  b bookmarks  f find  o options  h help  q quit"
             }
             View::Chapters => {
                 self.render_chapters(f, body, &theme);
-                " ↑↓ move  Enter read  Esc back  b bookmarks  f find  o options  q quit"
+                " ↑↓ move  Enter read  Esc back  b bookmarks  f find  o options  h help  q quit"
             }
             View::Reader => {
                 let width = self.reader_width(area.width);
@@ -941,11 +1027,11 @@ impl<'a> Browser<'a> {
                 f.render_widget(Paragraph::new(indicator).alignment(Alignment::Right), footer);
                 match &self.search {
                     Some(s) if s.scope != FindScope::Chapter => {
-                        " ↑↓ scroll  n/N next/prev match  f results  Esc end search  o options  q quit"
+                        " ↑↓ scroll  n/N next/prev match  f results  Esc end search  o options  h help  q quit"
                     }
-                    Some(_) => " ↑↓ scroll  n/N next/prev match  f refine  Esc end search  o options  q quit",
+                    Some(_) => " ↑↓ scroll  n/N next/prev match  f refine  Esc end search  o options  h help  q quit",
                     None => {
-                        " ↑↓ scroll  ←→ chapter  b bookmark  f find  Esc library  o options  q quit"
+                        " ↑↓ scroll  ←→ chapter  b bookmark  f find  Esc library  o options  h help  q quit"
                     }
                 }
             }
@@ -973,6 +1059,10 @@ impl<'a> Browser<'a> {
             Some(Overlay::About { .. }) => {
                 dim_background(f.buffer_mut(), &theme);
                 self.render_about(f, area, &theme);
+            }
+            Some(Overlay::Help { .. }) => {
+                dim_background(f.buffer_mut(), &theme);
+                self.render_help(f, area, &theme);
             }
             Some(Overlay::Bookmarks) => {
                 dim_background(f.buffer_mut(), &theme);
@@ -1215,6 +1305,55 @@ impl<'a> Browser<'a> {
         }
     }
 
+    /// Lines of the help window for a text column `width` wide: a heading per section, then each
+    /// shortcut with its keys in a column on the left (or on a line of their own when narrow).
+    fn help_lines(theme: &Theme, width: usize) -> Vec<Line<'static>> {
+        let heading = theme.popup.patch(theme.folder).add_modifier(Modifier::BOLD);
+        let keys_style = theme.popup.patch(theme.header);
+        let key_width = HELP.iter().flat_map(|(_, rows)| rows.iter().map(|(k, _)| k.chars().count())).max().unwrap_or(0) + 2;
+        let side_by_side = width >= key_width + 24;
+        let mut lines = vec![Line::default()];
+        for (i, (section, rows)) in HELP.iter().enumerate() {
+            if i > 0 {
+                lines.push(Line::default());
+            }
+            lines.push(Line::styled(*section, heading));
+            for (keys, what) in rows.iter() {
+                if side_by_side {
+                    for (j, text) in wrap_plain(what, width - key_width).into_iter().enumerate() {
+                        let keys = if j == 0 { *keys } else { "" };
+                        lines.push(Line::from(vec![
+                            Span::styled(format!("{keys:<key_width$}"), keys_style),
+                            Span::styled(text, theme.popup),
+                        ]));
+                    }
+                } else {
+                    lines.push(Line::styled(*keys, keys_style));
+                    lines.extend(wrap_plain(what, width.saturating_sub(2).max(1)).into_iter().map(|t| Line::styled(format!("  {t}"), theme.popup)));
+                }
+            }
+        }
+        lines.push(Line::default());
+        lines
+    }
+
+    fn render_help(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
+        // Like About: 2 border columns plus 2 columns of padding each side.
+        let width = usize::from(area.width).saturating_sub(4).clamp(24, 96);
+        let lines = Self::help_lines(theme, width - 6);
+        let fits = lines.len() + 2 <= usize::from(area.height).saturating_sub(2);
+        let hint = if fits { "Esc close" } else { "↑↓ PgUp PgDn scroll · Esc close" };
+        let inner = Self::popup(f, area, theme, "Keys and mouse", hint, width, lines.len() + 2);
+        let visible = usize::from(inner.height).max(1);
+        let Some(Overlay::Help { scroll }) = self.overlay.as_mut() else { return };
+        *scroll = (*scroll).min(lines.len().saturating_sub(visible));
+        for (k, line) in lines.into_iter().skip(*scroll).take(visible).enumerate() {
+            let mut spans = vec![Span::raw("  ")];
+            spans.extend(line.spans);
+            f.render_widget(Paragraph::new(Line::from(spans)).style(theme.popup), row_rect(inner, k));
+        }
+    }
+
     fn open_about(&mut self, from_options: bool) {
         self.overlay = Some(Overlay::About { scroll: 0, from_options });
     }
@@ -1264,7 +1403,7 @@ impl<'a> Browser<'a> {
                 return;
             }
             // Clamped to the text's length when drawn.
-            Some(Overlay::About { scroll, .. }) => {
+            Some(Overlay::About { scroll, .. } | Overlay::Help { scroll }) => {
                 *scroll = (*scroll as i64 + delta).max(0) as usize;
                 return;
             }
@@ -1422,6 +1561,19 @@ impl<'a> Browser<'a> {
                 _ if close => self.close_about(),
                 _ => {}
             },
+            // Pages a whole window at a time, since the help is long.
+            Some(Overlay::Help { .. }) => {
+                let page = (self.body_height as i64 - 1).max(1);
+                match k.code {
+                    KeyCode::PageUp | KeyCode::Char('z' | 'Z') => self.move_by(-page),
+                    KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => self.move_by(page),
+                    KeyCode::Home | KeyCode::Char('g') => self.move_by(-1_000_000),
+                    KeyCode::End | KeyCode::Char('G') => self.move_by(1_000_000),
+                    KeyCode::Enter | KeyCode::Char('h' | 'H') => self.overlay = None,
+                    _ if close => self.overlay = None,
+                    _ => {}
+                }
+            }
             Some(Overlay::Bookmarks) => {
                 let order = bookmark_order(&self.library, &self.bookmarks);
                 let keys = bookmark_keys(&self.bookmarks, &order);
@@ -1518,6 +1670,10 @@ impl<'a> Browser<'a> {
         }
         if ch('i') || ch('I') {
             self.open_about(false);
+            return false;
+        }
+        if ch('h') || ch('H') {
+            self.overlay = Some(Overlay::Help { scroll: 0 });
             return false;
         }
         // Shortcut straight to the theme picker.
@@ -2982,6 +3138,25 @@ mod title_bar_tests {
     }
 
     #[test]
+    fn h_opens_the_help_and_the_footer_says_so() {
+        let title = Title::empty();
+        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        b.status = None;
+        let footer = screen_row(&mut b, 19);
+        assert!(footer.contains("h help") && !footer.contains("last place"), "{footer}");
+        for close in [KeyCode::Char('h'), KeyCode::Esc, KeyCode::Char('q'), KeyCode::Left] {
+            b.on_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { scroll: 0 })));
+            assert!((0..20).any(|y| screen_row(&mut b, y).contains("Keys and mouse")));
+            // Scrolls without leaving, then closes without quitting.
+            b.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { scroll }) if scroll > 0));
+            assert!(!b.on_key(KeyEvent::new(close, KeyModifiers::NONE)));
+            assert!(b.overlay.is_none(), "{close:?} closes the help");
+        }
+    }
+
+    #[test]
     fn ending_a_search_shows_the_usual_key_hints() {
         let title = Title::empty();
         let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
@@ -3189,6 +3364,8 @@ mod tests_with_data {
             ("options, last entry", vec![key(KeyCode::Char('o')), end]),
             ("themes", vec![key(KeyCode::Char('t'))]),
             ("about", vec![key(KeyCode::Char('i'))]),
+            ("help", vec![key(KeyCode::Char('h'))]),
+            ("help at the end", vec![key(KeyCode::Char('h')), end]),
             ("bookmarks", vec![key(KeyCode::Char('b'))]),
             ("bookmarks opened", vec![key(KeyCode::Char('b')), right, down, right, down]),
             ("find", vec![key(KeyCode::Char('f'))]),

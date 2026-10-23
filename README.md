@@ -19,8 +19,9 @@ program's folder. On Windows it also looks in the CD setup's install folder
 (`Program Files (x86)\Oliver Computing\The Objectivism Research CDROM`, or wherever Windows
 Installer recorded it). If none of these has the data, it asks for the folder and remembers it.
 
-Press `o` for Options (themes, text width, line spacing and more) and `i` for About. Arrow keys or
-WASD move, `z`/`x` page, `f` finds, `b` bookmarks, `Esc` goes back.
+Press `h` for a list of all the keyboard and mouse shortcuts, `o` for Options (themes, text width,
+line spacing and more) and `i` for About. Arrow keys or WASD move, `z`/`x` page, `f` finds, `b`
+bookmarks, `Esc` goes back.
 
 On macOS the downloaded binary isn't signed by a registered developer, so Gatekeeper may block it.
 Run `xattr -d com.apple.quarantine orc-tui` once to allow it.
