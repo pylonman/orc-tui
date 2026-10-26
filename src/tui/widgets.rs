@@ -31,8 +31,6 @@ pub(super) fn too_small(f: &mut Frame, style: Style) -> bool {
     true
 }
 
-/// Lays out a chapter for the reader: wrapped to `width`, with a blank row after every line of
-/// text when `double_spacing` is on (so paragraphs, already a blank line apart, get two).
 /// Draws the "unofficial reader" tag at the right of the title bar, whose first `used` columns hold
 /// the title: the whole tag if it fits, else the short one, else nothing.
 pub(super) fn unofficial_tag(f: &mut Frame, header: Rect, used: usize, theme: &Theme) {
@@ -69,6 +67,18 @@ pub(super) fn cut_end(text: &str, room: usize) -> String {
     let mut cut: String = text.chars().take(room.saturating_sub(1)).collect();
     cut.push('…');
     cut
+}
+
+/// The footer's key hints in `room` columns. Whole hints are dropped from the right until the
+/// rest fit, but never "h help", which lists them all; a window too narrow even then cuts it.
+pub(super) fn fit_hints(hints: &[&str], room: usize) -> String {
+    let mut shown = hints.to_vec();
+    let width = |s: &[&str]| s.iter().map(|h| h.chars().count() + 2).sum::<usize>().saturating_sub(1);
+    while width(&shown) > room {
+        let Some(i) = shown.iter().rposition(|&h| h != "h help") else { break };
+        shown.remove(i);
+    }
+    format!(" {}", shown.join("  "))
 }
 
 /// Keeps `sel` inside the visible window [top, top + height).
@@ -226,6 +236,22 @@ pub(super) fn wrap_plain(text: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footer_hints_drop_whole_hints_but_keep_help() {
+        let hints = ["↑↓ scroll", "←→ chapter", "b bookmark", "f find", "Esc library", "o options", "h help", "q quit"];
+        let all = " ↑↓ scroll  ←→ chapter  b bookmark  f find  Esc library  o options  h help  q quit";
+        assert_eq!(fit_hints(&hints, 82), all);
+        // q quit goes first, then from the right of h help.
+        assert_eq!(fit_hints(&hints, 81), " ↑↓ scroll  ←→ chapter  b bookmark  f find  Esc library  o options  h help");
+        assert_eq!(fit_hints(&hints, 58), " ↑↓ scroll  ←→ chapter  b bookmark  f find  h help");
+        assert_eq!(fit_hints(&hints, 3), " h help");
+        for room in 0..90 {
+            let shown = fit_hints(&hints, room);
+            assert!(shown.contains("h help"));
+            assert!(shown.chars().count() <= room.max(" h help".len()), "{room}: {shown}");
+        }
+    }
 
     #[test]
     fn cuts_long_paths_at_the_end() {

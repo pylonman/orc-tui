@@ -25,22 +25,22 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("Home  g", "Go to the top"),
             ("End  G", "Go to the bottom"),
             ("Esc", "Close a window, or go back"),
+            ("m", "Return to your last reading place"),
         ],
     ),
     (
         "Library",
         &[
             ("→  D", "Open a folder, or a book's chapter list"),
-            ("←  A", "Close a folder, or go to the folder it is in"),
+            ("←  A  Esc  Backspace", "Close a folder, or go to the folder it is in"),
             ("Enter", "Open a book, or open or close a folder"),
-            ("m", "Return to your last reading place"),
         ],
     ),
     (
         "Chapter list",
         &[
             ("Enter  →  D", "Read the chapter"),
-            ("←  A  Esc", "Back to the library"),
+            ("←  A  Esc  Backspace", "Back to the library"),
         ],
     ),
     (
@@ -56,7 +56,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "Mouse",
         &[
             ("Wheel", "Scroll"),
-            ("Left click", "Highlight a row in a list; click it again to open it"),
+            ("Left click", "In the library or chapter list: highlight a row; click it again to open it"),
             ("Right click", "Go back, like Esc"),
             ("Hold left, click right", "Page down"),
             ("Hold right, click left", "Page up"),
@@ -67,8 +67,9 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("b", "While reading: add a bookmark, or remove the one on screen"),
             ("b", "In the library or chapter list: list the bookmarks"),
-            ("Enter  →  D", "In the list: open a book or chapter, or go to the bookmark"),
+            ("→  D", "In the list: open a book or chapter, or go to the bookmark"),
             ("←  A", "In the list: close a book or chapter"),
+            ("Enter", "In the list: open or close a book or chapter, or go to the bookmark"),
             ("Del  R", "In the list: remove the bookmark"),
         ],
     ),
@@ -80,6 +81,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("Alt+C  Alt+W", "Match case; whole words"),
             ("Alt+A", "Tick all or none"),
             ("Ctrl+U", "Clear the text box"),
+            ("→  D", "In the matches: open a book or chapter, or go to the match"),
+            ("←  A", "In the matches: close a book or chapter"),
+            ("Enter", "In the matches: open or close a book or chapter, or go to the match"),
+            ("Esc", "In the matches: back to the find window"),
             ("n  N", "Next or previous match"),
             ("f", "While reading a match: back to the matches, or refine the search"),
             ("Esc", "While reading a match: end the search"),

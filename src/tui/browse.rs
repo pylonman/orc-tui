@@ -14,6 +14,8 @@ use super::{Browser, View};
 use super::bookmark_list::BOOKMARK_MARK;
 use super::widgets::{follow, row_rect};
 
+/// Lays out a chapter for the reader: wrapped to `width`, with a blank row after every line of
+/// text when `double_spacing` is on (so paragraphs, already a blank line apart, get two).
 pub(super) fn reader_lines(title: &Title, paragraphs: &[TextParagraph], width: usize, hide_markers: bool, double_spacing: bool) -> Vec<TextLine> {
     let lines = layout(title, paragraphs, width, hide_markers);
     if !double_spacing {
