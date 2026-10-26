@@ -557,6 +557,19 @@ mod tests {
         assert!(b.status.is_none(), "no \"Search ended\" message");
         assert!(b.view == View::Reader, "the first Esc only ends the search");
     }
+
+    #[test]
+    fn the_find_prompt_names_the_book_it_searches() {
+        let title = Title::empty();
+        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        b.view = View::Chapters;
+        (b.book_group, b.book_label, b.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
+        b.open_find();
+        // Reading another book, then back to the prompt from the first book's matches.
+        (b.book_group, b.book_label, b.view) = ("TF".into(), "The Fountainhead".into(), View::Reader);
+        b.overlay = Some(Overlay::Find);
+        assert!((0..20).any(|y| screen_row(&mut b, y).contains("Find in Anthem")));
+    }
 }
 
 /// Needs the ORC data, so it only runs when asked, given the folder holding OBJ.aaa and CNT.IDX:
