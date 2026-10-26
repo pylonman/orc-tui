@@ -180,9 +180,10 @@ fn search_paragraphs(paragraphs: &[Paragraph], group: &str, topic: i32, needle: 
     }
 }
 
-/// Searches use at most this many threads. A whole-library search took 164 ms on 1 thread, 21 ms
-/// on 8 and 18 ms on 16 (an 8-core CPU with two threads per core), so more threads gain little.
-const MAX_THREADS: usize = 8;
+/// Searches use at most this many threads. A whole-library search for "Galt" took 144 ms on 1
+/// thread, 72 ms on 2, 36 ms on 4 and 18 ms on 8; past 4 the time saved is too small to notice,
+/// and a busy machine keeps more of its cores for other programs.
+const MAX_THREADS: usize = 4;
 
 /// Searches the given chapters, keeping their order. Chapters are decoded and searched on up to
 /// MAX_THREADS cores, so a whole-library search stays quick. Returns the matches and whether there
