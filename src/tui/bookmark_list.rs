@@ -117,7 +117,7 @@ impl Browser<'_> {
         };
         self.bookmarks.insert(0, mark);
         self.status = Some(match bookmarks::save(&self.bookmarks) {
-            Ok(()) => ("Bookmark added; press b in the library to see your bookmarks".into(), false),
+            Ok(()) => ("Bookmark added; b in the library lists them".into(), false),
             Err(e) => (format!("Couldn't save bookmarks: {e}"), true),
         });
     }

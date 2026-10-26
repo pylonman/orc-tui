@@ -37,7 +37,7 @@ use input::MouseButtons;
 use locate::{data_search_folders, display_path, locate_screen};
 use options::{DEFAULT_TEXT_WIDTH, TEXT_WIDTHS};
 use tree::Tree;
-use widgets::{dim_background, too_small, unofficial_tag, TextInput};
+use widgets::{dim_background, fit_hints, too_small, unofficial_tag, TextInput};
 
 const APP_NAME: &str = "ORC-TUI";
 
@@ -243,14 +243,14 @@ impl<'a> Browser<'a> {
 
         // Width taken by the reader's position indicator at the right of the footer.
         let mut indicator_width = 0;
-        let keys = match self.view {
+        let keys: &[&str] = match self.view {
             View::Library => {
                 self.render_library(f, body, &theme);
-                " ↑↓ move  Enter open  b bookmarks  f find  o options  h help  q quit"
+                &["↑↓ move", "Enter open", "b bookmarks", "f find", "o options", "h help", "q quit"]
             }
             View::Chapters => {
                 self.render_chapters(f, body, &theme);
-                " ↑↓ move  Enter read  Esc back  b bookmarks  f find  o options  h help  q quit"
+                &["↑↓ move", "Enter read", "Esc back", "b bookmarks", "f find", "o options", "h help", "q quit"]
             }
             View::Reader => {
                 let width = self.reader_width(area.width);
@@ -275,12 +275,10 @@ impl<'a> Browser<'a> {
                 f.render_widget(Paragraph::new(indicator).alignment(Alignment::Right), footer);
                 match &self.search {
                     Some(s) if s.scope != FindScope::Chapter => {
-                        " ↑↓ scroll  n/N next/prev match  f results  Esc end search  o options  h help  q quit"
+                        &["↑↓ scroll", "n/N next/prev match", "f results", "Esc end search", "o options", "h help", "q quit"]
                     }
-                    Some(_) => " ↑↓ scroll  n/N next/prev match  f refine  Esc end search  o options  h help  q quit",
-                    None => {
-                        " ↑↓ scroll  ←→ chapter  b bookmark  f find  Esc library  o options  h help  q quit"
-                    }
+                    Some(_) => &["↑↓ scroll", "n/N next/prev match", "f refine", "Esc end search", "o options", "h help", "q quit"],
+                    None => &["↑↓ scroll", "←→ chapter", "b bookmark", "f find", "Esc library", "o options", "h help", "q quit"]
                 }
             }
         };
@@ -294,7 +292,7 @@ impl<'a> Browser<'a> {
                 let style = if *error { theme.error } else { theme.footer };
                 f.render_widget(Paragraph::new(format!(" {msg}")).style(style), hints);
             }
-            None => f.render_widget(Paragraph::new(keys).style(theme.footer), hints),
+            None => f.render_widget(Paragraph::new(fit_hints(keys, usize::from(hints.width))).style(theme.footer), hints),
         }
         match self.overlay {
             Some(Overlay::Options { sel }) => {
