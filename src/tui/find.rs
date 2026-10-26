@@ -36,14 +36,17 @@ pub(super) struct FindItem {
     checked: bool,
 }
 
-/// The find prompt. It is kept between searches so the query, options and ticks can be refined.
+/// The find prompt. The query and options are kept between searches. The checklist is kept while
+/// searching again from the same screen, so its ticks can be refined, but it starts again with
+/// everything ticked for another book, or for the library after a search in a book or chapter.
 #[derive(Default)]
 pub(super) struct FindPrompt {
     pub(super) query: TextInput,
     opts: search::Options,
     scope: FindScope,
-    /// The book whose chapters are listed, for FindScope::Book.
+    /// The book whose chapters are listed, for FindScope::Book: its group name and its label.
     book: String,
+    book_label: String,
     pub(super) items: Vec<FindItem>,
     pub(super) sel: usize,
     top: usize,
@@ -130,6 +133,7 @@ impl Browser<'_> {
                     self.find.sel = self.chapter_sel;
                     self.find.top = 0;
                     self.find.book = self.book_group.clone();
+                    self.find.book_label = self.book_label.clone();
                 }
                 self.find.scope = FindScope::Book;
             }
@@ -332,7 +336,9 @@ impl Browser<'_> {
         let rows = 5 + if list { 1 + self.find.items.len() } else { 0 };
         let title = match self.find.scope {
             FindScope::Library => "Find in the library".to_string(),
-            FindScope::Book => format!("Find in {}", self.book_label),
+            // The checklist's book, which isn't the open one when the prompt is reopened from the
+            // matches of a search started in another book.
+            FindScope::Book => format!("Find in {}", self.find.book_label),
             FindScope::Chapter => "Find in this chapter".to_string(),
         };
         let hint = if list { "Enter find · ↑↓ PgUp PgDn Tab tick · Esc cancel" } else { "Enter find · Esc cancel" };
