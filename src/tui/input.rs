@@ -19,7 +19,7 @@ pub(super) fn directions(k: &KeyEvent) -> (bool, bool, bool, bool) {
 
 /// The paging keys, the same on every screen and list: how far they move with `page` rows to a
 /// page. z/x page too, so the left hand can stay on WASD.
-fn paging(k: &KeyEvent, page: i64) -> Option<i64> {
+pub(super) fn paging(k: &KeyEvent, page: i64) -> Option<i64> {
     match k.code {
         KeyCode::PageUp | KeyCode::Char('z' | 'Z') => Some(-page),
         KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => Some(page),

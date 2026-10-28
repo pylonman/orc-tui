@@ -4,7 +4,7 @@ use crate::theme::{self, Theme};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Alignment, Rect};
+use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
@@ -146,35 +146,74 @@ impl TextInput {
         self.cursor += 1;
     }
 
-    /// Deletes the character before the cursor.
-    fn backspace(&mut self) {
-        if self.cursor > 0 {
-            self.cursor -= 1;
-            let at = self.byte_at(self.cursor);
-            self.text.remove(at);
-        }
+    /// Deletes characters `from` to `to` and puts the cursor where they were.
+    fn remove(&mut self, from: usize, to: usize) {
+        let (a, b) = (self.byte_at(from), self.byte_at(to));
+        self.text.replace_range(a..b, "");
+        self.cursor = from;
     }
 
-    /// Deletes the character after the cursor.
-    fn delete(&mut self) {
-        if self.cursor < self.len() {
-            let at = self.byte_at(self.cursor);
-            self.text.remove(at);
+    /// Where the word before the cursor starts. A word is a run of letters and digits, so in a
+    /// path each folder name is a word.
+    fn word_start(&self) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut i = self.cursor;
+        while i > 0 && !chars[i - 1].is_alphanumeric() {
+            i -= 1;
         }
+        while i > 0 && chars[i - 1].is_alphanumeric() {
+            i -= 1;
+        }
+        i
     }
 
-    /// Applies a text-editing key: typing, ←/→, Home/End, Backspace, Delete and Ctrl+U (clear).
-    /// Returns false for other keys.
+    /// Where the word after the cursor ends.
+    fn word_end(&self) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut i = self.cursor;
+        while i < chars.len() && !chars[i].is_alphanumeric() {
+            i += 1;
+        }
+        while i < chars.len() && chars[i].is_alphanumeric() {
+            i += 1;
+        }
+        i
+    }
+
+    /// Applies a text-editing key, returning false for other keys. Besides typing, ←/→,
+    /// Home/End, Backspace and Delete, the usual terminal keys work: Ctrl+A/E start and end,
+    /// Ctrl+B/F and Alt+B/F (or Ctrl+←/→) back and forward a character or word, Ctrl+D delete,
+    /// Ctrl+H backspace, Ctrl+W and Alt+Backspace delete a word back, Alt+D a word forward, and
+    /// Ctrl+U/K delete to the start or the end.
     pub(super) fn edit(&mut self, k: &KeyEvent) -> bool {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let (cursor, len) = (self.cursor, self.len());
         match k.code {
-            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Right => self.cursor = (self.cursor + 1).min(self.len()),
+            KeyCode::Left if ctrl || alt => self.cursor = self.word_start(),
+            KeyCode::Right if ctrl || alt => self.cursor = self.word_end(),
+            KeyCode::Backspace if ctrl || alt => self.remove(self.word_start(), cursor),
+            KeyCode::Char(c) if !types_char(k) && (ctrl != alt) => match (ctrl, c.to_ascii_lowercase()) {
+                (true, 'a') => self.cursor = 0,
+                (true, 'e') => self.cursor = len,
+                (true, 'b') => self.cursor = cursor.saturating_sub(1),
+                (true, 'f') => self.cursor = (cursor + 1).min(len),
+                (true, 'd') => self.remove(cursor, (cursor + 1).min(len)),
+                (true, 'h') => self.remove(cursor.saturating_sub(1), cursor),
+                (true, 'w') => self.remove(self.word_start(), cursor),
+                (true, 'u') => self.remove(0, cursor),
+                (true, 'k') => self.remove(cursor, len),
+                (false, 'b') => self.cursor = self.word_start(),
+                (false, 'f') => self.cursor = self.word_end(),
+                (false, 'd') => self.remove(cursor, self.word_end()),
+                _ => return false,
+            },
+            KeyCode::Left => self.cursor = cursor.saturating_sub(1),
+            KeyCode::Right => self.cursor = (cursor + 1).min(len),
             KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.len(),
-            KeyCode::Backspace => self.backspace(),
-            KeyCode::Delete => self.delete(),
-            KeyCode::Char('u') if ctrl => *self = TextInput::default(),
+            KeyCode::End => self.cursor = len,
+            KeyCode::Backspace => self.remove(cursor.saturating_sub(1), cursor),
+            KeyCode::Delete => self.remove(cursor, (cursor + 1).min(len)),
             KeyCode::Char(c) if types_char(k) => self.insert(c),
             _ => return false,
         }
@@ -195,13 +234,20 @@ impl TextInput {
     /// Draws `label` and the text on one row, scrolled sideways so the cursor stays in view, and
     /// places the terminal cursor.
     pub(super) fn render(&self, f: &mut Frame, area: Rect, label: &str, label_style: Style, style: Style) {
+        let cursor = self.draw(f, area, label, label_style, style);
+        f.set_cursor_position(cursor);
+    }
+
+    /// Draws the text box as `render` does, but leaves the terminal cursor alone, returning
+    /// where it goes; for a box that hasn't got the focus.
+    pub(super) fn draw(&self, f: &mut Frame, area: Rect, label: &str, label_style: Style, style: Style) -> Position {
         let label_width = label.chars().count();
         let room = usize::from(area.width).saturating_sub(label_width + 2).max(1);
         let start = self.view_start(room);
         let shown: String = self.text.chars().skip(start).take(room).collect();
         let line = Line::from(vec![Span::styled(label.to_string(), label_style), Span::styled(shown, style)]);
         f.render_widget(Paragraph::new(line), area);
-        f.set_cursor_position((area.x + (label_width + self.cursor - start) as u16, area.y));
+        Position::new(area.x + (label_width + self.cursor - start) as u16, area.y)
     }
 }
 
@@ -296,16 +342,50 @@ mod tests {
         p.cursor = 3;
         p.insert('n');
         assert_eq!((p.text.as_str(), p.cursor), ("John Galt", 4));
-        p.backspace();
-        p.delete();
+        p.edit(&key(KeyCode::Backspace, KeyModifiers::NONE));
+        p.edit(&key(KeyCode::Delete, KeyModifiers::NONE));
         assert_eq!((p.text.as_str(), p.cursor), ("JohGalt", 3));
         // Multi-byte characters are edited whole.
         let mut p = TextInput::new("café");
-        p.backspace();
+        p.edit(&key(KeyCode::Backspace, KeyModifiers::NONE));
         p.insert('é');
         p.cursor = 0;
-        p.delete();
+        p.edit(&key(KeyCode::Delete, KeyModifiers::NONE));
         assert_eq!(p.text, "afé");
+    }
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn terminal_editing_keys() {
+        let ctrl = |c| key(KeyCode::Char(c), KeyModifiers::CONTROL);
+        let alt = |c| key(KeyCode::Char(c), KeyModifiers::ALT);
+        let mut p = TextInput::new("/home/jason/.wine/drive_c");
+        let mut press = |k: KeyEvent| {
+            assert!(p.edit(&k), "{k:?}");
+            (p.text.clone(), p.cursor)
+        };
+        assert_eq!(press(ctrl('a')).1, 0);
+        assert_eq!(press(alt('f')).1, 5, "end of home");
+        assert_eq!(press(key(KeyCode::Right, KeyModifiers::CONTROL)).1, 11, "end of jason");
+        assert_eq!(press(ctrl('f')).1, 12);
+        assert_eq!(press(ctrl('b')).1, 11);
+        assert_eq!(press(alt('d')), ("/home/jason/drive_c".into(), 11), "deletes /.wine");
+        assert_eq!(press(ctrl('e')).1, 19);
+        assert_eq!(press(ctrl('w')), ("/home/jason/drive_".into(), 18), "_ ends a word");
+        assert_eq!(press(alt('b')).1, 12, "start of drive");
+        assert_eq!(press(ctrl('d')), ("/home/jason/rive_".into(), 12));
+        assert_eq!(press(ctrl('h')), ("/home/jasonrive_".into(), 11));
+        assert_eq!(press(key(KeyCode::Backspace, KeyModifiers::ALT)), ("/home/rive_".into(), 6));
+        assert_eq!(press(ctrl('k')), ("/home/".into(), 6));
+        assert_eq!(press(ctrl('u')), ("".into(), 0));
+        // Other control keys are left to the screen, and typing still works.
+        assert!(!p.edit(&ctrl('x')));
+        assert!(!p.edit(&alt('c')));
+        assert!(p.edit(&key(KeyCode::Char('A'), KeyModifiers::SHIFT)));
+        assert_eq!(p.text, "A");
     }
 
     #[test]

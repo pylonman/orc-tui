@@ -567,6 +567,35 @@ mod tests {
         b.overlay = Some(Overlay::Find);
         assert!((0..20).any(|y| screen_row(&mut b, y).contains("Find in Anthem")));
     }
+
+    #[test]
+    fn tab_moves_the_find_prompt_between_the_text_and_the_checklist() {
+        let title = Title::empty();
+        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        b.view = View::Chapters;
+        (b.book_group, b.book_label, b.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
+        b.open_find();
+        let mut press = |code: KeyCode, modifiers: KeyModifiers| {
+            b.on_key(KeyEvent::new(code, modifiers));
+            (0..20).map(|y| screen_row(&mut b, y)).collect::<Vec<_>>().join("\n")
+        };
+        let plain = KeyModifiers::NONE;
+        // WASD types while the text box has the focus.
+        for c in "wad".chars() {
+            press(KeyCode::Char(c), plain);
+        }
+        press(KeyCode::Tab, plain);
+        // In the checklist, S moves down, Space and A D tick, and nothing is typed.
+        for c in "s ad".chars() {
+            press(KeyCode::Char(c), plain);
+        }
+        let screen = press(KeyCode::Char('w'), plain);
+        assert!(screen.contains("1 of 2 ticked") && screen.contains("Find: wad "), "{screen}");
+        press(KeyCode::BackTab, plain);
+        press(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        let screen = press(KeyCode::Char('x'), plain);
+        assert!(screen.contains("Find: xwad ") && screen.contains("1 of 2 ticked"), "{screen}");
+    }
 }
 
 /// Needs the ORC data, so it only runs when asked, given the folder holding OBJ.aaa and CNT.IDX:
