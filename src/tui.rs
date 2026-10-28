@@ -47,14 +47,14 @@ const SAVE_PLACE_AFTER: Duration = Duration::from_secs(1);
 
 /// The built-in themes and the index of the one chosen in the settings.
 fn load_themes(settings: &Settings) -> (Vec<Theme>, usize) {
-    let mode = match settings.get("colors") {
+    let mode = match settings.get("ui.colors") {
         Some("truecolor" | "24bit") => ColorMode::TrueColor,
         Some("256") => ColorMode::Indexed256,
         _ => ColorMode::detect(),
     };
     let themes = theme::all(mode);
     let current = settings
-        .get("theme")
+        .get("ui.theme")
         .and_then(|name| themes.iter().position(|t| t.name.eq_ignore_ascii_case(name)))
         .unwrap_or(0);
     (themes, current)
@@ -159,13 +159,13 @@ struct Browser<'a> {
 impl<'a> Browser<'a> {
     fn new(title: &'a Title, title_path: &Path, library: Vec<LibraryEntry>, settings: Settings) -> Self {
         let (themes, current) = load_themes(&settings);
-        let hide_page_markers = settings.get("hide_page_markers") == Some("true");
+        let hide_page_markers = settings.get("ui.hide_page_markers") == Some("true");
         let text_width = settings
-            .get("text_width")
+            .get("ui.text_width")
             .and_then(|v| TEXT_WIDTHS.iter().position(|w| w.0 == v))
             .unwrap_or(DEFAULT_TEXT_WIDTH);
-        let double_spacing = settings.get("line_spacing") == Some("double");
-        let ruler = settings.get("ruler") == Some("true");
+        let double_spacing = settings.get("ui.line_spacing") == Some("double");
+        let ruler = settings.get("ui.ruler") == Some("true");
         let mut b = Browser {
             title,
             title_path: display_path(title_path),
@@ -363,24 +363,23 @@ impl<'a> Browser<'a> {
             return;
         }
         let (book, topic, (paragraph, word)) = &place;
-        self.settings.set("last_book", book);
-        self.settings.set("last_topic", &topic.to_string());
-        self.settings.set("last_paragraph", &paragraph.to_string());
-        self.settings.set("last_word", &word.to_string());
-        self.settings.remove("last_position"); // older versions stored a fraction
+        self.settings.set("last_place.book", book);
+        self.settings.set("last_place.topic", &topic.to_string());
+        self.settings.set("last_place.paragraph", &paragraph.to_string());
+        self.settings.set("last_place.word", &word.to_string());
         let _ = self.settings.save();
         self.saved_place = Some(place);
     }
 
     /// The saved place, if it still exists in this title: (group, topic number, position).
     fn saved_place(&self) -> Option<(String, i32, Anchor)> {
-        let group = self.title.group(self.settings.get("last_book")?)?;
-        let topic: i32 = self.settings.get("last_topic")?.parse().ok()?;
+        let group = self.title.group(self.settings.get("last_place.book")?)?;
+        let topic: i32 = self.settings.get("last_place.topic")?.parse().ok()?;
         if topic < group.first || topic > group.last || self.title.topic(topic).is_none() {
             return None;
         }
         let num = |k: &str| self.settings.get(k).and_then(|v| v.parse().ok()).unwrap_or(0);
-        Some((group.name.clone(), topic, (num("last_paragraph"), num("last_word"))))
+        Some((group.name.clone(), topic, (num("last_place.paragraph"), num("last_place.word"))))
     }
 }
 
