@@ -569,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_moves_the_find_prompt_between_the_text_and_the_checklist() {
+    fn tab_moves_the_find_prompt_between_the_text_the_options_and_the_checklist() {
         let title = Title::empty();
         let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
         b.view = View::Chapters;
@@ -584,17 +584,28 @@ mod tests {
         for c in "wad".chars() {
             press(KeyCode::Char(c), plain);
         }
+        // In the options, S moves down to "Whole word only" and Space ticks it.
         press(KeyCode::Tab, plain);
+        press(KeyCode::Char('s'), plain);
+        let screen = press(KeyCode::Char(' '), plain);
+        assert!(screen.contains("[ ] Match case") && screen.contains("[x] Whole word only"), "{screen}");
         // In the checklist, S moves down, Space and A D tick, and nothing is typed.
+        press(KeyCode::Tab, plain);
         for c in "s ad".chars() {
             press(KeyCode::Char(c), plain);
         }
         let screen = press(KeyCode::Char('w'), plain);
         assert!(screen.contains("1 of 2 ticked") && screen.contains("Find: wad "), "{screen}");
-        press(KeyCode::BackTab, plain);
+        assert!(screen.contains("[ ] Match case") && screen.contains("[x] Whole word only"), "{screen}");
+        // Tab goes round to the text box, and Shift+Tab back the other way.
+        press(KeyCode::Tab, plain);
         press(KeyCode::Char('a'), KeyModifiers::CONTROL);
-        let screen = press(KeyCode::Char('x'), plain);
+        press(KeyCode::Char('x'), plain);
+        press(KeyCode::BackTab, plain);
+        press(KeyCode::BackTab, plain);
+        let screen = press(KeyCode::Char('d'), plain);
         assert!(screen.contains("Find: xwad ") && screen.contains("1 of 2 ticked"), "{screen}");
+        assert!(screen.contains("[ ] Whole word only"), "D unticked the highlighted option: {screen}");
     }
 }
 
