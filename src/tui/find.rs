@@ -12,9 +12,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay, View};
 use super::browse::chapter_label;
-use super::input::{closes, directions};
+use super::input::{closes, directions, paging};
 use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
-use super::widgets::{follow, row_rect, types_char, TextInput};
+use super::widgets::{follow, row_rect, step, types_char, TextInput};
 
 /// What a find searches, set by the screen it is started from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,8 +50,27 @@ pub(super) struct FindPrompt {
     pub(super) items: Vec<FindItem>,
     pub(super) sel: usize,
     top: usize,
+    /// The checklist has the keyboard rather than the query; Tab switches between them.
+    list_focus: bool,
     /// "No matches" and the like, shown under the query.
     message: Option<String>,
+}
+
+impl FindPrompt {
+    /// Keys in the checklist.
+    fn on_list_key(&mut self, k: &KeyEvent) {
+        if matches!(k.code, KeyCode::Char(_)) && !types_char(k) {
+            return;
+        }
+        let (up, down, left, right) = directions(k);
+        if left || right || k.code == KeyCode::Char(' ') {
+            if let Some(item) = self.items.get_mut(self.sel) {
+                item.checked = !item.checked;
+            }
+        } else if let Some(delta) = if up { Some(-1) } else if down { Some(1) } else { paging(k, 10) } {
+            self.sel = step(self.sel, delta, self.items.len());
+        }
+    }
 }
 
 /// The last search's matches. While set, they are highlighted in the reader and n/N move
@@ -143,14 +162,15 @@ impl Browser<'_> {
             }
         }
         self.find.message = None;
+        self.find.list_focus = false;
         self.find.query.cursor = self.find.query.len();
         self.overlay = Some(Overlay::Find);
     }
 
-    /// Keys in the find prompt. Typing edits the query; arrows move through the checklist, Tab
-    /// ticks the highlighted entry and moves down (Shift+Tab up), and Alt+letters set options.
+    /// Keys in the find prompt. Enter finds from the query or the checklist, Tab switches between
+    /// them, and Alt+letters set options. In the query, keys edit the text; in the checklist,
+    /// ↑↓ (W S) and the paging keys move and Space, ←→ (A D) tick.
     pub(super) fn on_find_key(&mut self, k: KeyEvent) {
-        let alt = k.modifiers.contains(KeyModifiers::ALT);
         match k.code {
             KeyCode::Esc => {
                 self.overlay = None;
@@ -160,27 +180,18 @@ impl Browser<'_> {
             _ => {}
         }
         let p = &mut self.find;
-        let last = p.items.len().saturating_sub(1);
+        let alt = k.modifiers.contains(KeyModifiers::ALT) && !types_char(&k);
         match k.code {
-            KeyCode::Up => p.sel = p.sel.saturating_sub(1),
-            KeyCode::Down => p.sel = (p.sel + 1).min(last),
-            KeyCode::PageUp => p.sel = p.sel.saturating_sub(10),
-            KeyCode::PageDown => p.sel = (p.sel + 10).min(last),
-            KeyCode::Tab | KeyCode::BackTab => {
-                if let Some(item) = p.items.get_mut(p.sel) {
-                    item.checked = !item.checked;
-                }
-                p.sel = if k.code == KeyCode::Tab { (p.sel + 1).min(last) } else { p.sel.saturating_sub(1) };
-            }
-            KeyCode::Char(c) if alt && !types_char(&k) => match c.to_ascii_lowercase() {
+            KeyCode::Tab | KeyCode::BackTab => p.list_focus = !p.list_focus && !p.items.is_empty(),
+            KeyCode::Char(c) if alt && matches!(c.to_ascii_lowercase(), 'c' | 'w' | 'a') => match c.to_ascii_lowercase() {
                 'c' => p.opts.match_case = !p.opts.match_case,
                 'w' => p.opts.whole_word = !p.opts.whole_word,
-                'a' => {
+                _ => {
                     let all = p.items.iter().all(|i| i.checked);
                     p.items.iter_mut().for_each(|i| i.checked = !all);
                 }
-                _ => {}
             },
+            _ if p.list_focus => p.on_list_key(&k),
             _ => {
                 p.query.edit(&k);
             }
@@ -341,12 +352,23 @@ impl Browser<'_> {
             FindScope::Book => format!("Find in {}", self.find.book_label),
             FindScope::Chapter => "Find in this chapter".to_string(),
         };
-        let hint = if list { "Enter find · ↑↓ PgUp PgDn Tab tick · Esc cancel" } else { "Enter find · Esc cancel" };
+        let hint = match (list, self.find.list_focus) {
+            (false, _) => "Enter find · Esc cancel",
+            (true, false) => "Enter find · Tab checklist · Esc cancel",
+            (true, true) => "Enter find · Space tick · Tab text box · Esc cancel",
+        };
         let inner = Self::popup(f, area, theme, &title, hint, width, rows + 2);
         let muted = theme.popup.patch(theme.footer);
         let p = &mut self.find;
 
-        p.query.render(f, row_rect(inner, 1), "  Find: ", theme.popup.patch(theme.header), theme.popup);
+        // The label is highlighted like the checklist's row while the query has the focus.
+        let row = row_rect(inner, 1);
+        let row = Rect { x: row.x + 1, width: row.width.saturating_sub(1), ..row };
+        let label = theme.popup.patch(if p.list_focus { theme.header } else { theme.selected });
+        let cursor = p.query.draw(f, row, " Find: ", label, theme.popup);
+        if !p.list_focus {
+            f.set_cursor_position(cursor);
+        }
         if let Some(msg) = &p.message {
             f.render_widget(Paragraph::new(format!("        {msg}")).style(theme.popup.patch(theme.error)), row_rect(inner, 2));
         }
@@ -364,13 +386,13 @@ impl Browser<'_> {
         }
 
         let ticked = p.items.iter().filter(|i| i.checked).count();
-        let heading = format!("  Search in: {ticked} of {} ticked   (Tab tick · Alt+A all/none)", p.items.len());
+        let heading = format!("  Search in: {ticked} of {} ticked   (Alt+A all/none)", p.items.len());
         f.render_widget(Paragraph::new(heading).style(muted), row_rect(inner, 5));
         let visible = usize::from(inner.height).saturating_sub(6).max(1);
         follow(p.sel, visible, &mut p.top);
         for (k, i) in (p.top..p.items.len()).take(visible).enumerate() {
             let item = &p.items[i];
-            let style = if i == p.sel { theme.popup.patch(theme.selected) } else { theme.popup };
+            let style = if i == p.sel && p.list_focus { theme.popup.patch(theme.selected) } else { theme.popup };
             let text = format!("  {} {}", check(item.checked), item.label);
             f.render_widget(Paragraph::new(text).style(style), row_rect(inner, 6 + k));
         }
