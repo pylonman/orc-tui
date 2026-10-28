@@ -14,7 +14,7 @@ use super::{Browser, Overlay, View};
 use super::browse::chapter_label;
 use super::input::{closes, directions, paging};
 use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
-use super::widgets::{follow, row_rect, step, types_char, TextInput};
+use super::widgets::{follow, row_rect, step, step_round, types_char, TextInput};
 
 /// What a find searches, set by the screen it is started from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,20 +88,22 @@ impl FindPrompt {
         }
     }
 
-    /// Keys in the options: ↑↓ (W S) move and Space, ←→ (A D) tick.
+    /// Keys in the options: ↑↓ (W S) move, round from one end to the other, and Space, ←→ (A D)
+    /// tick.
     fn on_options_key(&mut self, k: &KeyEvent) {
         if matches!(k.code, KeyCode::Char(_)) && !types_char(k) {
             return;
         }
         let (up, down, left, right) = directions(k);
         if up || down {
-            self.option = step(self.option, if up { -1 } else { 1 }, OPTIONS.len());
+            self.option = step_round(self.option, if up { -1 } else { 1 }, OPTIONS.len());
         } else if left || right || k.code == KeyCode::Char(' ') {
             self.toggle_option(self.option);
         }
     }
 
-    /// Keys in the checklist.
+    /// Keys in the checklist. ↑↓ (W S) come round from one end to the other; the paging keys
+    /// stop at the ends.
     fn on_list_key(&mut self, k: &KeyEvent) {
         if matches!(k.code, KeyCode::Char(_)) && !types_char(k) {
             return;
@@ -111,7 +113,9 @@ impl FindPrompt {
             if let Some(item) = self.items.get_mut(self.sel) {
                 item.checked = !item.checked;
             }
-        } else if let Some(delta) = if up { Some(-1) } else if down { Some(1) } else { paging(k, 10) } {
+        } else if up || down {
+            self.sel = step_round(self.sel, if up { -1 } else { 1 }, self.items.len());
+        } else if let Some(delta) = paging(k, 10) {
             self.sel = step(self.sel, delta, self.items.len());
         }
     }

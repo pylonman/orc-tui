@@ -95,6 +95,11 @@ pub(super) fn step(sel: usize, delta: i64, count: usize) -> usize {
     (sel as i64 + delta).clamp(0, count.saturating_sub(1) as i64) as usize
 }
 
+/// Like `step`, but moving past either end comes round to the other.
+pub(super) fn step_round(sel: usize, delta: i64, count: usize) -> usize {
+    (sel as i64 + delta).rem_euclid(count.max(1) as i64) as usize
+}
+
 /// Row `i` of `area`. Rows past the bottom are empty, so nothing drawn there can spill outside
 /// the area (or the terminal) when the window is short.
 pub(super) fn row_rect(area: Rect, i: usize) -> Rect {
