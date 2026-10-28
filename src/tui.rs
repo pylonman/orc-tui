@@ -597,6 +597,19 @@ mod tests {
         let screen = press(KeyCode::Char('w'), plain);
         assert!(screen.contains("1 of 2 ticked") && screen.contains("Find: wad "), "{screen}");
         assert!(screen.contains("[ ] Match case") && screen.contains("[x] Whole word only"), "{screen}");
+        // Up from the top of the checklist goes round to the bottom, and down from the bottom of the
+        // options round to the top.
+        press(KeyCode::Up, plain);
+        let screen = press(KeyCode::Char(' '), plain);
+        assert!(screen.contains("2 of 2 ticked"), "{screen}");
+        press(KeyCode::Char(' '), plain);
+        press(KeyCode::BackTab, plain);
+        press(KeyCode::Down, plain);
+        let screen = press(KeyCode::Char(' '), plain);
+        assert!(screen.contains("[x] Match case") && screen.contains("[x] Whole word only"), "{screen}");
+        press(KeyCode::Char(' '), plain);
+        press(KeyCode::Down, plain);
+        press(KeyCode::Tab, plain);
         // Tab goes round to the text box, and Shift+Tab back the other way.
         press(KeyCode::Tab, plain);
         press(KeyCode::Char('a'), KeyModifiers::CONTROL);
