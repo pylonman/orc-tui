@@ -119,7 +119,7 @@ impl Browser<'_> {
     fn commit_picker(&mut self) {
         self.after_picker();
         let name = self.themes[self.theme].name.clone();
-        self.settings.set("theme", &name);
+        self.settings.set("ui.theme", &name);
         self.status = Some(match self.settings.save() {
             Ok(path) => (format!("Theme \"{name}\" saved to {}", display_path(&path)), false),
             Err(e) => (format!("Couldn't save settings: {e}"), true),
@@ -187,7 +187,7 @@ impl Browser<'_> {
 
     fn toggle_page_markers(&mut self) {
         self.hide_page_markers = !self.hide_page_markers;
-        self.save_setting("hide_page_markers", if self.hide_page_markers { "true" } else { "false" });
+        self.save_setting("ui.hide_page_markers", if self.hide_page_markers { "true" } else { "false" });
         // Re-wrap the open chapter; relayout keeps the same text at the top.
         self.layout_width = None;
     }
@@ -197,25 +197,25 @@ impl Browser<'_> {
         let n = self.themes.len() as isize;
         self.theme = (self.theme as isize + delta).rem_euclid(n) as usize;
         let name = self.themes[self.theme].name.clone();
-        self.save_setting("theme", &name);
+        self.save_setting("ui.theme", &name);
     }
 
     /// Steps through the text widths (wrapping round); the reader re-wraps when next drawn.
     fn cycle_text_width(&mut self, delta: isize) {
         let n = TEXT_WIDTHS.len() as isize;
         self.text_width = (self.text_width as isize + delta).rem_euclid(n) as usize;
-        self.save_setting("text_width", TEXT_WIDTHS[self.text_width].0);
+        self.save_setting("ui.text_width", TEXT_WIDTHS[self.text_width].0);
     }
 
     fn toggle_line_spacing(&mut self) {
         self.double_spacing = !self.double_spacing;
-        self.save_setting("line_spacing", if self.double_spacing { "double" } else { "single" });
+        self.save_setting("ui.line_spacing", if self.double_spacing { "double" } else { "single" });
         self.layout_width = None;
     }
 
     fn toggle_ruler(&mut self) {
         self.ruler = !self.ruler;
-        self.save_setting("ruler", if self.ruler { "true" } else { "false" });
+        self.save_setting("ui.ruler", if self.ruler { "true" } else { "false" });
     }
 }
 

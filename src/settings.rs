@@ -3,8 +3,9 @@
 //! - macOS: `~/Library/Application Support/orc-tui/settings.toml`
 //! - Windows: `%APPDATA%\orc-tui\settings.toml`
 //!
-//! Only flat `key = "value"` lines are understood; keys this version doesn't use are kept when
-//! the file is rewritten.
+//! Only `[group]` headers and `key = value` lines are understood. Settings are named by group and
+//! key, as in `ui.theme`; `data_folder` comes before any group. Keys this version doesn't use are
+//! kept when the file is rewritten.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,6 +13,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const APP: &str = "orc-tui";
+
+/// The order the settings file is written in: each group, then its keys. Groups and keys not
+/// listed here follow, in alphabetical order.
+const LAYOUT: &[(&str, &[&str])] = &[
+    ("", &["data_folder"]),
+    ("ui", &["theme", "colors", "text_width", "line_spacing", "ruler", "hide_page_markers"]),
+    ("last_place", &["book", "topic", "paragraph", "word"]),
+];
 
 #[derive(Default)]
 pub struct Settings {
@@ -109,15 +118,24 @@ pub fn quote(v: &str) -> String {
 impl Settings {
     /// Loads the settings file; a missing or unreadable file gives empty settings.
     pub fn load() -> Settings {
+        let Some(text) = path().and_then(|p| fs::read_to_string(p).ok()) else { return Settings::default() };
+        Settings::parse(&text)
+    }
+
+    fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
-        let Some(text) = path().and_then(|p| fs::read_to_string(p).ok()) else { return s };
+        let mut group = String::new();
         for line in text.lines() {
             let line = line.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+            if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if let Some((k, v)) = line.split_once('=') {
-                s.values.insert(k.trim().to_string(), unquote(v));
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                group = name.trim().to_string();
+            } else if let Some((k, v)) = line.split_once('=') {
+                let k = k.trim();
+                let key = if group.is_empty() { k.to_string() } else { format!("{group}.{k}") };
+                s.values.insert(key, unquote(v));
             }
         }
         s
@@ -131,20 +149,40 @@ impl Settings {
         self.values.insert(key.to_string(), value.to_string());
     }
 
-    pub fn remove(&mut self, key: &str) {
-        self.values.remove(key);
-    }
-
     /// Writes the settings file (via a temporary file, so a crash can't leave it half-written)
     /// and returns its path.
     pub fn save(&self) -> io::Result<PathBuf> {
         let path = path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config folder found"))?;
-        let mut text = String::from("# orc-tui settings\n");
-        for (k, v) in &self.values {
-            text.push_str(&format!("{k} = {}\n", quote(v)));
-        }
-        write_atomic(&path, &text)?;
+        write_atomic(&path, &self.format())?;
         Ok(path)
+    }
+
+    /// The settings file's text, laid out as in `LAYOUT`. Numbers and true/false are written
+    /// without quotes.
+    fn format(&self) -> String {
+        let mut groups: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+        for (key, v) in &self.values {
+            let (group, k) = key.split_once('.').unwrap_or(("", key));
+            groups.entry(group).or_default().push((k, v));
+        }
+        let rank = |order: &[&str], name: &str| order.iter().position(|&o| o == name).unwrap_or(order.len());
+        let order: Vec<&str> = LAYOUT.iter().map(|&(g, _)| g).collect();
+        let mut groups: Vec<_> = groups.into_iter().collect();
+        groups.sort_by_key(|&(g, _)| (rank(&order, g), g));
+        let mut text = String::from("# orc-tui settings\n");
+        for (group, mut keys) in groups {
+            let known = LAYOUT.iter().find(|&&(g, _)| g == group).map_or(&[][..], |&(_, k)| k);
+            keys.sort_by_key(|&(k, _)| (rank(known, k), k));
+            if !group.is_empty() {
+                text.push_str(&format!("\n[{group}]\n"));
+            }
+            for (k, v) in keys {
+                let number = !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) && (v == "0" || !v.starts_with('0'));
+                let bare = number || v == "true" || v == "false";
+                text.push_str(&format!("{k} = {}\n", if bare { v.to_string() } else { quote(v) }));
+            }
+        }
+        text
     }
 }
 
@@ -159,6 +197,22 @@ mod tests {
             assert!(!q.contains('\n') && !q.contains('\r'), "{q:?}");
             assert_eq!(unquote(&q), s);
         }
+    }
+
+    #[test]
+    fn settings_are_written_in_groups() {
+        let text = "# orc-tui settings\ndata_folder = \"C:\\\\ORC\"\nmystery = \"kept\"\n\n[ui]\nruler = true\ntheme = \"Midnight\"\n\n\
+                    [last_place]\nword = 0\nbook = \"OPAR\"\ntopic = 478\n\n[zzz]\nmore = \"007\"\n";
+        let s = Settings::parse(text);
+        assert_eq!(s.get("data_folder"), Some("C:\\ORC"));
+        assert_eq!(s.get("ui.theme"), Some("Midnight"));
+        assert_eq!(s.get("last_place.topic"), Some("478"));
+        assert_eq!(s.get("theme"), None);
+        assert_eq!(
+            s.format(),
+            "# orc-tui settings\ndata_folder = \"C:\\\\ORC\"\nmystery = \"kept\"\n\n[ui]\ntheme = \"Midnight\"\nruler = true\n\n\
+             [last_place]\nbook = \"OPAR\"\ntopic = 478\nword = 0\n\n[zzz]\nmore = \"007\"\n"
+        );
     }
 
     #[test]
