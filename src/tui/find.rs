@@ -28,6 +28,18 @@ pub(super) enum FindScope {
     Library,
 }
 
+/// The part of the find prompt that has the keyboard; Tab moves on to the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Focus {
+    #[default]
+    Query,
+    Options,
+    Checklist,
+}
+
+/// The find options, in the order they're listed: (label, Alt key).
+const OPTIONS: [(&str, &str); 2] = [("Match case", "Alt+C"), ("Whole word only", "Alt+W")];
+
 /// A book or chapter in the find prompt's checklist.
 pub(super) struct FindItem {
     label: String,
@@ -50,13 +62,45 @@ pub(super) struct FindPrompt {
     pub(super) items: Vec<FindItem>,
     pub(super) sel: usize,
     top: usize,
-    /// The checklist has the keyboard rather than the query; Tab switches between them.
-    list_focus: bool,
+    focus: Focus,
+    /// The highlighted option, an index into OPTIONS.
+    option: usize,
     /// "No matches" and the like, shown under the query.
     message: Option<String>,
 }
 
 impl FindPrompt {
+    /// The next part to have the focus, going forward or back. A chapter find has no checklist.
+    fn next_focus(&self, forward: bool) -> Focus {
+        let order: &[Focus] =
+            if self.items.is_empty() { &[Focus::Query, Focus::Options] } else { &[Focus::Query, Focus::Options, Focus::Checklist] };
+        let n = order.len();
+        let i = order.iter().position(|&f| f == self.focus).unwrap_or(0);
+        order[if forward { (i + 1) % n } else { (i + n - 1) % n }]
+    }
+
+    fn toggle_option(&mut self, i: usize) {
+        let o = &mut self.opts;
+        if i == 0 {
+            o.match_case = !o.match_case;
+        } else {
+            o.whole_word = !o.whole_word;
+        }
+    }
+
+    /// Keys in the options: ↑↓ (W S) move and Space, ←→ (A D) tick.
+    fn on_options_key(&mut self, k: &KeyEvent) {
+        if matches!(k.code, KeyCode::Char(_)) && !types_char(k) {
+            return;
+        }
+        let (up, down, left, right) = directions(k);
+        if up || down {
+            self.option = step(self.option, if up { -1 } else { 1 }, OPTIONS.len());
+        } else if left || right || k.code == KeyCode::Char(' ') {
+            self.toggle_option(self.option);
+        }
+    }
+
     /// Keys in the checklist.
     fn on_list_key(&mut self, k: &KeyEvent) {
         if matches!(k.code, KeyCode::Char(_)) && !types_char(k) {
@@ -162,14 +206,14 @@ impl Browser<'_> {
             }
         }
         self.find.message = None;
-        self.find.list_focus = false;
+        self.find.focus = Focus::Query;
         self.find.query.cursor = self.find.query.len();
         self.overlay = Some(Overlay::Find);
     }
 
-    /// Keys in the find prompt. Enter finds from the query or the checklist, Tab switches between
-    /// them, and Alt+letters set options. In the query, keys edit the text; in the checklist,
-    /// ↑↓ (W S) and the paging keys move and Space, ←→ (A D) tick.
+    /// Keys in the find prompt. Enter finds from any part, Tab (Shift+Tab) moves the focus between
+    /// the query, the options and the checklist, and Alt+letters set options. In the query, keys
+    /// edit the text; in the options and the checklist, ↑↓ (W S) move and Space, ←→ (A D) tick.
     pub(super) fn on_find_key(&mut self, k: KeyEvent) {
         match k.code {
             KeyCode::Esc => {
@@ -182,19 +226,22 @@ impl Browser<'_> {
         let p = &mut self.find;
         let alt = k.modifiers.contains(KeyModifiers::ALT) && !types_char(&k);
         match k.code {
-            KeyCode::Tab | KeyCode::BackTab => p.list_focus = !p.list_focus && !p.items.is_empty(),
+            KeyCode::Tab | KeyCode::BackTab => p.focus = p.next_focus(k.code == KeyCode::Tab),
             KeyCode::Char(c) if alt && matches!(c.to_ascii_lowercase(), 'c' | 'w' | 'a') => match c.to_ascii_lowercase() {
-                'c' => p.opts.match_case = !p.opts.match_case,
-                'w' => p.opts.whole_word = !p.opts.whole_word,
+                'c' => p.toggle_option(0),
+                'w' => p.toggle_option(1),
                 _ => {
                     let all = p.items.iter().all(|i| i.checked);
                     p.items.iter_mut().for_each(|i| i.checked = !all);
                 }
             },
-            _ if p.list_focus => p.on_list_key(&k),
-            _ => {
-                p.query.edit(&k);
-            }
+            _ => match p.focus {
+                Focus::Query => {
+                    p.query.edit(&k);
+                }
+                Focus::Options => p.on_options_key(&k),
+                Focus::Checklist => p.on_list_key(&k),
+            },
         }
         p.message = None;
     }
@@ -344,7 +391,7 @@ impl Browser<'_> {
     pub(super) fn render_find(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
         let width = usize::from(area.width).saturating_sub(4).clamp(56, 72);
         let list = !self.find.items.is_empty();
-        let rows = 5 + if list { 1 + self.find.items.len() } else { 0 };
+        let rows = 6 + if list { 1 + self.find.items.len() } else { 0 };
         let title = match self.find.scope {
             FindScope::Library => "Find in the library".to_string(),
             // The checklist's book, which isn't the open one when the prompt is reopened from the
@@ -352,21 +399,24 @@ impl Browser<'_> {
             FindScope::Book => format!("Find in {}", self.find.book_label),
             FindScope::Chapter => "Find in this chapter".to_string(),
         };
-        let hint = match (list, self.find.list_focus) {
-            (false, _) => "Enter find · Esc cancel",
-            (true, false) => "Enter find · Tab checklist · Esc cancel",
-            (true, true) => "Enter find · Space tick · Tab text box · Esc cancel",
+        let hint = match (self.find.focus, list) {
+            (Focus::Query, _) => "Enter find · Tab options · Esc cancel",
+            (Focus::Options, true) => "Enter find · Space tick · Tab checklist · Esc cancel",
+            _ => "Enter find · Space tick · Tab text box · Esc cancel",
         };
         let inner = Self::popup(f, area, theme, &title, hint, width, rows + 2);
         let muted = theme.popup.patch(theme.footer);
         let p = &mut self.find;
 
         // The label is highlighted like the checklist's row while the query has the focus.
+        let selected = theme.popup.patch(theme.selected);
+        let query_focus = p.focus == Focus::Query;
         let row = row_rect(inner, 1);
-        let row = Rect { x: row.x + 1, width: row.width.saturating_sub(1), ..row };
-        let label = theme.popup.patch(if p.list_focus { theme.header } else { theme.selected });
-        let cursor = p.query.draw(f, row, " Find: ", label, theme.popup);
-        if !p.list_focus {
+        let label = if query_focus { selected } else { theme.popup.patch(theme.header) };
+        f.render_widget(Paragraph::new(" Find:").style(label), Rect { x: row.x + 1, width: row.width.min(6), ..row });
+        let row = Rect { x: row.x + 7, width: row.width.saturating_sub(7), ..row };
+        let cursor = p.query.draw(f, row, " ", theme.popup, theme.popup);
+        if query_focus {
             f.set_cursor_position(cursor);
         }
         if let Some(msg) = &p.message {
@@ -374,27 +424,27 @@ impl Browser<'_> {
         }
 
         let check = |on: bool| if on { "[x]" } else { "[ ]" };
-        let options = Line::from(vec![
-            Span::styled(format!("  {} Match case ", check(p.opts.match_case)), theme.popup),
-            Span::styled("Alt+C", muted),
-            Span::styled(format!("    {} Whole words ", check(p.opts.whole_word)), theme.popup),
-            Span::styled("Alt+W", muted),
-        ]);
-        f.render_widget(Paragraph::new(options), row_rect(inner, 3));
+        for (i, &(label, key)) in OPTIONS.iter().enumerate() {
+            let on = if i == 0 { p.opts.match_case } else { p.opts.whole_word };
+            let highlighted = p.focus == Focus::Options && i == p.option;
+            let (style, key_style) = if highlighted { (selected, selected) } else { (theme.popup, muted) };
+            let line = Line::from(vec![Span::raw(format!("  {} {label:<17}", check(on))), Span::styled(key, key_style)]);
+            f.render_widget(Paragraph::new(line).style(style), row_rect(inner, 3 + i));
+        }
         if !list {
             return;
         }
 
         let ticked = p.items.iter().filter(|i| i.checked).count();
         let heading = format!("  Search in: {ticked} of {} ticked   (Alt+A all/none)", p.items.len());
-        f.render_widget(Paragraph::new(heading).style(muted), row_rect(inner, 5));
-        let visible = usize::from(inner.height).saturating_sub(6).max(1);
+        f.render_widget(Paragraph::new(heading).style(muted), row_rect(inner, 6));
+        let visible = usize::from(inner.height).saturating_sub(7).max(1);
         follow(p.sel, visible, &mut p.top);
         for (k, i) in (p.top..p.items.len()).take(visible).enumerate() {
             let item = &p.items[i];
-            let style = if i == p.sel && p.list_focus { theme.popup.patch(theme.selected) } else { theme.popup };
+            let style = if i == p.sel && p.focus == Focus::Checklist { selected } else { theme.popup };
             let text = format!("  {} {}", check(item.checked), item.label);
-            f.render_widget(Paragraph::new(text).style(style), row_rect(inner, 6 + k));
+            f.render_widget(Paragraph::new(text).style(style), row_rect(inner, 7 + k));
         }
     }
 
