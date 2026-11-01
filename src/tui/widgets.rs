@@ -225,6 +225,14 @@ impl TextInput {
         true
     }
 
+    /// A click on the text, `at` columns from where it starts: the cursor goes under it. A
+    /// click left of the text (None) leaves the cursor.
+    pub(super) fn click(&mut self, at: Option<usize>) {
+        if let Some(at) = at {
+            self.cursor = (self.scroll.get() + at).min(self.len());
+        }
+    }
+
     /// The first character to show in `room` columns. The view stays put while the cursor moves
     /// inside it and scrolls only when the cursor would leave it. The character under the cursor
     /// is always shown; at the end of the text the cursor sits in the column after it.

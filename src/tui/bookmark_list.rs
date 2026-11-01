@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use super::{Browser, Overlay, View};
 use super::browse::{line_of, reader_lines};
 use super::input::{closes, directions};
+use super::mouse::Target;
 use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
 use super::widgets::{follow, row_rect};
 
@@ -197,7 +198,7 @@ impl Browser<'_> {
         let rows = self.bookmark_tree.rows(&keys);
         let height = if n == 0 { 3 } else { rows.len() };
         let hint = if n == 0 { "Esc close" } else { "→ open · ← close · Enter go · Del/r remove · Esc close" };
-        let inner = Self::popup(f, area, theme, &title, hint, width, height + 2);
+        let inner = self.popup(f, area, &title, hint, width, height + 2);
         if n == 0 {
             let msg = "  No bookmarks yet. Press b while reading to add one.";
             f.render_widget(Paragraph::new(msg).style(theme.popup.patch(theme.footer)), row_rect(inner, 1));
@@ -213,6 +214,7 @@ impl Browser<'_> {
         self.bookmark_tree.sel = sel;
         self.bookmark_tree.top = top;
         for (k, &row) in rows.iter().enumerate().skip(top).take(visible) {
+            self.clicks.add(row_rect(inner, k - top), Target::Row(k));
             let base = if k == sel { theme.popup.patch(theme.selected) } else { theme.popup };
             let Some(i) = row.entry() else {
                 let text = self.tree_group_text(&keys, &self.bookmark_tree, row, usize::from(inner.width));
