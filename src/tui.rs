@@ -10,6 +10,7 @@ mod find;
 mod help;
 mod input;
 mod locate;
+mod mouse;
 mod options;
 mod tree;
 mod widgets;
@@ -33,8 +34,8 @@ use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
 use browse::{chapter_label, Row};
 use find::{FindPrompt, FindScope, SearchResults};
-use input::MouseButtons;
 use locate::{data_search_folders, display_path, locate_screen};
+use mouse::{Clicks, MouseButtons};
 use options::{DEFAULT_TEXT_WIDTH, TEXT_WIDTHS};
 use tree::Tree;
 use widgets::{dim_background, fit_hints, too_small, unofficial_tag, TextInput};
@@ -113,6 +114,8 @@ struct Browser<'a> {
     /// Screen row of the body's first line, for mouse clicks.
     body_top: u16,
     mouse: MouseButtons,
+    /// What can be clicked where, as last drawn.
+    clicks: Clicks,
 
     rows: Vec<Row>,
     collapsed: HashSet<String>,
@@ -183,6 +186,7 @@ impl<'a> Browser<'a> {
             body_height: 20,
             body_top: 2,
             mouse: MouseButtons::default(),
+            clicks: Clicks::default(),
             rows: Vec::new(),
             collapsed: HashSet::new(),
             row_sel: 0,
@@ -226,6 +230,7 @@ impl<'a> Browser<'a> {
             return;
         }
         f.render_widget(Block::new().style(theme.base), area);
+        self.clicks.clear();
 
         let [header, rule1, body, rule2, footer] = Layout::vertical([
             Constraint::Length(1),
@@ -292,7 +297,15 @@ impl<'a> Browser<'a> {
                 let style = if *error { theme.error } else { theme.footer };
                 f.render_widget(Paragraph::new(format!(" {msg}")).style(style), hints);
             }
-            None => f.render_widget(Paragraph::new(fit_hints(keys, usize::from(hints.width))).style(theme.footer), hints),
+            None => {
+                let text = fit_hints(keys, usize::from(hints.width));
+                self.clicks.add_hints(&text, "  ", hints);
+                f.render_widget(Paragraph::new(text).style(theme.footer), hints);
+            }
+        }
+        // Only an open window can be clicked, not the screen behind it.
+        if self.overlay.is_some() {
+            self.clicks.clear();
         }
         match self.overlay {
             Some(Overlay::Options { sel }) => {
@@ -328,19 +341,24 @@ impl<'a> Browser<'a> {
         }
     }
 
-    /// Draws an empty bordered popup centred in `area` and returns its inner area.
-    fn popup(f: &mut Frame, area: Rect, theme: &Theme, title: &str, hint: &str, width: usize, height: usize) -> Rect {
+    /// Draws an empty bordered popup centred in `area` and returns its inner area. The keys in
+    /// the hint, in the bottom border, can be clicked.
+    fn popup(&self, f: &mut Frame, area: Rect, title: &str, hint: &str, width: usize, height: usize) -> Rect {
+        let theme = &self.themes[self.theme];
         let width = width.min(usize::from(area.width)) as u16;
         let height = height.min(usize::from(area.height).saturating_sub(2)).max(3).min(usize::from(area.height)) as u16;
         let rect = Rect::new(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2, width, height);
-        let block = Block::bordered()
-            .title(format!(" {title} "))
-            .title_bottom(Line::from(format!(" {hint} ")).centered())
-            .border_style(theme.popup_border)
-            .style(theme.popup);
+        let block = Block::bordered().title(format!(" {title} ")).border_style(theme.popup_border).style(theme.popup);
         let inner = block.inner(rect);
         f.render_widget(Clear, rect);
         f.render_widget(block, rect);
+        // Centred between the corners, as a centred block title would be.
+        let hint = format!(" {hint} ");
+        let room = rect.width.saturating_sub(2);
+        let shown = (hint.chars().count() as u16).min(room);
+        let at = Rect::new(rect.x + 1 + (room - shown) / 2, rect.bottom() - 1, shown, 1);
+        f.render_widget(Paragraph::new(hint.as_str()), at);
+        self.clicks.add_hints(&hint, " · ", at);
         inner
     }
 
@@ -457,15 +475,14 @@ fn browse(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<O
         }
         redraw = true;
         last_event = Instant::now();
-        match event {
+        let quit = match event {
             // Windows also reports key releases; only act on presses.
-            Event::Key(k) if k.kind == KeyEventKind::Press => {
-                if browser.on_key(k) {
-                    return Ok(None);
-                }
-            }
+            Event::Key(k) if k.kind == KeyEventKind::Press => browser.on_key(k),
             Event::Mouse(m) => browser.on_mouse(m),
-            _ => {}
+            _ => false,
+        };
+        if quit {
+            return Ok(None);
         }
         if let Some(next) = browser.reload.take() {
             return Ok(Some(next));

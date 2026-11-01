@@ -56,7 +56,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "Mouse",
         &[
             ("Wheel", "Scroll"),
-            ("Left click", "In the library or chapter list: highlight a row; click it again to open it"),
+            ("Left click", "On a row of a list: highlight it; click it again to open it"),
+            ("Left click", "On a checkbox: tick or untick it"),
+            ("Left click", "On a key in the footer or at the bottom of a window: press it"),
+            ("Left click", "In a text box: put the cursor there"),
             ("Right click", "Go back, like Esc"),
             ("Hold left, click right", "Page down"),
             ("Hold right, click left", "Page up"),
@@ -160,7 +163,7 @@ impl Browser<'_> {
 
         let fits = lines.len() + 2 <= usize::from(area.height).saturating_sub(2);
         let hint = if fits { "Esc close" } else { "↑↓ scroll · Esc close" };
-        let inner = Self::popup(f, area, theme, "About ORC-TUI", hint, width, lines.len() + 2);
+        let inner = self.popup(f, area, "About ORC-TUI", hint, width, lines.len() + 2);
         let visible = usize::from(inner.height).max(1);
         let Some(Overlay::About { scroll, .. }) = self.overlay.as_mut() else { return };
         *scroll = (*scroll).min(lines.len().saturating_sub(visible));
@@ -207,7 +210,7 @@ impl Browser<'_> {
         let lines = Self::help_lines(theme, width - 6);
         let fits = lines.len() + 2 <= usize::from(area.height).saturating_sub(2);
         let hint = if fits { "Esc close" } else { "↑↓ PgUp PgDn scroll · Esc close" };
-        let inner = Self::popup(f, area, theme, "Keys and mouse", hint, width, lines.len() + 2);
+        let inner = self.popup(f, area, "Keys and mouse", hint, width, lines.len() + 2);
         let visible = usize::from(inner.height).max(1);
         let Some(Overlay::Help { scroll }) = self.overlay.as_mut() else { return };
         *scroll = (*scroll).min(lines.len().saturating_sub(visible));

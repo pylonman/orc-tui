@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay};
 use super::input::{closes, directions};
+use super::mouse::Target;
 use super::locate::display_path;
 use super::widgets::{cut_end, follow, row_rect, TextInput};
 
@@ -53,7 +54,7 @@ pub(super) fn option_index(o: Opt) -> usize {
 
 impl Browser<'_> {
     pub(super) fn render_options(&self, f: &mut Frame, area: Rect, theme: &Theme, sel: usize) {
-        let inner = Self::popup(f, area, theme, "Options", "↑↓ select · ←→ change · Esc/o close", 46, OPTIONS.len() + 2);
+        let inner = self.popup(f, area, "Options", "↑↓ select · ←→ change · Esc/o close", 46, OPTIONS.len() + 2);
         let width = usize::from(inner.width);
         let spread = |left: &str, right: &str| {
             let pad = width.saturating_sub(left.chars().count() + right.chars().count());
@@ -79,6 +80,7 @@ impl Browser<'_> {
             };
             let style = if i == sel { theme.popup.patch(theme.selected) } else { theme.popup };
             f.render_widget(Paragraph::new(text).style(style), row_rect(inner, i - top));
+            self.clicks.add(row_rect(inner, i - top), Target::Row(i));
         }
     }
 
@@ -86,7 +88,7 @@ impl Browser<'_> {
         let name_width = self.themes.iter().map(|t| t.name.chars().count()).max().unwrap_or(10);
         let swatch_width = self.themes.iter().map(|t| t.swatch.len() * 2).max().unwrap_or(0).max(18);
         let width = (name_width + swatch_width + 7).max(44);
-        let inner = Self::popup(f, area, theme, "Theme", "↑↓ preview · Enter save · Esc cancel", width, self.themes.len() + 2);
+        let inner = self.popup(f, area, "Theme", "↑↓ preview · Enter save · Esc cancel", width, self.themes.len() + 2);
 
         let visible = usize::from(inner.height).max(1);
         let sel = self.theme;
@@ -102,6 +104,7 @@ impl Browser<'_> {
             }
             let style = if i == sel { theme.popup.patch(theme.selected) } else { theme.popup };
             f.render_widget(Paragraph::new(Line::from(spans)).style(style), row_rect(inner, k));
+            self.clicks.add(row_rect(inner, k), Target::Row(i));
         }
     }
 

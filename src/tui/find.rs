@@ -13,6 +13,7 @@ use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay, View};
 use super::browse::chapter_label;
 use super::input::{closes, directions, paging};
+use super::mouse::Target;
 use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
 use super::widgets::{follow, row_rect, step, step_round, types_char, TextInput};
 
@@ -86,6 +87,31 @@ impl FindPrompt {
         } else {
             o.whole_word = !o.whole_word;
         }
+    }
+
+    /// A click on the query, `at` columns into the text (None on the label): the query gets the
+    /// focus.
+    pub(super) fn click_query(&mut self, at: Option<usize>) {
+        self.focus = Focus::Query;
+        self.query.click(at);
+    }
+
+    /// A click on option `i`: it gets the focus and is ticked or unticked.
+    pub(super) fn click_option(&mut self, i: usize) {
+        self.focus = Focus::Options;
+        self.option = i;
+        self.toggle_option(i);
+        self.message = None;
+    }
+
+    /// A click on checklist entry `i`: it gets the focus and is ticked or unticked.
+    pub(super) fn click_item(&mut self, i: usize) {
+        self.focus = Focus::Checklist;
+        self.sel = i;
+        if let Some(item) = self.items.get_mut(i) {
+            item.checked = !item.checked;
+        }
+        self.message = None;
     }
 
     /// Keys in the options: ↑↓ (W S) move, round from one end to the other, and Space, ←→ (A D)
@@ -408,7 +434,7 @@ impl Browser<'_> {
             (Focus::Options, true) => "Enter find · Space tick · Tab checklist · Esc cancel",
             _ => "Enter find · Space tick · Tab text box · Esc cancel",
         };
-        let inner = Self::popup(f, area, theme, &title, hint, width, rows + 2);
+        let inner = self.popup(f, area, &title, hint, width, rows + 2);
         let muted = theme.popup.patch(theme.footer);
         let p = &mut self.find;
 
@@ -416,6 +442,7 @@ impl Browser<'_> {
         let selected = theme.popup.patch(theme.selected);
         let query_focus = p.focus == Focus::Query;
         let row = row_rect(inner, 1);
+        self.clicks.add(row, Target::Text(row.x + 8));
         let label = if query_focus { selected } else { theme.popup.patch(theme.header) };
         f.render_widget(Paragraph::new(" Find:").style(label), Rect { x: row.x + 1, width: row.width.min(6), ..row });
         let row = Rect { x: row.x + 7, width: row.width.saturating_sub(7), ..row };
@@ -434,6 +461,7 @@ impl Browser<'_> {
             let (style, key_style) = if highlighted { (selected, selected) } else { (theme.popup, muted) };
             let line = Line::from(vec![Span::raw(format!("  {} {label:<17}", check(on))), Span::styled(key, key_style)]);
             f.render_widget(Paragraph::new(line).style(style), row_rect(inner, 3 + i));
+            self.clicks.add(row_rect(inner, 3 + i), Target::FindOption(i));
         }
         if !list {
             return;
@@ -441,7 +469,12 @@ impl Browser<'_> {
 
         let ticked = p.items.iter().filter(|i| i.checked).count();
         let heading = format!("  Search in: {ticked} of {} ticked   (Alt+A all/none)", p.items.len());
-        f.render_widget(Paragraph::new(heading).style(muted), row_rect(inner, 6));
+        f.render_widget(Paragraph::new(heading.as_str()).style(muted), row_rect(inner, 6));
+        // "Alt+A all/none" can be clicked.
+        let (key, row) = (heading.chars().count() - 15, row_rect(inner, 6));
+        let width = 14.min(row.width.saturating_sub(key as u16));
+        let alt_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT);
+        self.clicks.add(Rect { x: row.x + key as u16, width, ..row }, Target::Key(alt_a));
         let visible = usize::from(inner.height).saturating_sub(7).max(1);
         follow(p.sel, visible, &mut p.top);
         for (k, i) in (p.top..p.items.len()).take(visible).enumerate() {
@@ -449,6 +482,7 @@ impl Browser<'_> {
             let style = if i == p.sel && p.focus == Focus::Checklist { selected } else { theme.popup };
             let text = format!("  {} {}", check(item.checked), item.label);
             f.render_widget(Paragraph::new(text).style(style), row_rect(inner, 7 + k));
+            self.clicks.add(row_rect(inner, 7 + k), Target::FindItem(i));
         }
     }
 
@@ -461,7 +495,7 @@ impl Browser<'_> {
         let rows = s.tree.rows(&keys);
         let width = usize::from(area.width).saturating_sub(4).clamp(50, 90);
         let hint = "→ open · ← close · Enter go · Esc back to search";
-        let inner = Self::popup(f, area, theme, &title, hint, width, rows.len() + 2);
+        let inner = self.popup(f, area, &title, hint, width, rows.len() + 2);
         let text_width = usize::from(inner.width).saturating_sub(TREE_ITEM_INDENT + 1);
         let visible = usize::from(inner.height).max(1);
         let sel = s.tree.sel.min(rows.len().saturating_sub(1));
@@ -488,6 +522,7 @@ impl Browser<'_> {
                 _ => Line::from(self.tree_group_text(&keys, &s.tree, row, usize::from(inner.width))),
             };
             f.render_widget(Paragraph::new(line).style(base), row_rect(inner, k - top));
+            self.clicks.add(row_rect(inner, k - top), Target::Row(k));
         }
         if let Some(s) = &mut self.search {
             s.tree.sel = sel;

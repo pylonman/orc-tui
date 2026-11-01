@@ -12,6 +12,7 @@ use ratatui::widgets::{Block, Paragraph};
 use std::io;
 use std::path::{Path, PathBuf};
 use super::{load_themes, APP_NAME, Browser, Overlay};
+use super::mouse::Target;
 use super::options::{option_index, Opt};
 use super::widgets::{row_rect, too_small, unofficial_tag, wrap_plain, TextInput};
 
@@ -105,8 +106,9 @@ impl Browser<'_> {
 
     pub(super) fn render_data_folder(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
         let width = usize::from(area.width).saturating_sub(4).clamp(56, 80);
-        let inner = Self::popup(f, area, theme, "Data folder", "Enter open · Esc cancel", width, 7);
+        let inner = self.popup(f, area, "Data folder", "Enter open · Esc cancel", width, 7);
         self.data_input.render(f, row_rect(inner, 1), "  Folder: ", theme.popup.patch(theme.header), theme.popup);
+        self.clicks.add(row_rect(inner, 1), Target::Text(row_rect(inner, 1).x + 10));
         if let Some(msg) = &self.data_message {
             f.render_widget(Paragraph::new(format!("  {msg}")).style(theme.popup.patch(theme.error)), row_rect(inner, 2));
         }
