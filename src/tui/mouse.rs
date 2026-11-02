@@ -203,9 +203,9 @@ impl Browser<'_> {
             Some(Target::FindItem(i)) => self.find.click_item(i),
             Some(Target::Text(start)) => {
                 let at = x.checked_sub(start).map(usize::from);
-                match self.overlay {
+                match &mut self.overlay {
                     Some(Overlay::Find) => self.find.click_query(at),
-                    Some(Overlay::DataFolder) => self.data_input.click(at),
+                    Some(Overlay::DataFolder { input, .. }) => input.click(at),
                     _ => {}
                 }
             }

@@ -53,7 +53,9 @@ enum View {
     Reader,
 }
 
-/// A popup over the current screen.
+/// A popup over the current screen. Each window keeps its state in its variant, so it starts afresh
+/// when opened, except where the state outlasts the window: the find prompt remembers the last
+/// search, the matches stay for n/N, and the bookmarks list keeps which books are open.
 enum Overlay {
     /// The options menu, with the highlighted entry.
     Options { sel: usize },
@@ -70,8 +72,9 @@ enum Overlay {
     Find,
     /// The list of matches from the last search (state in `Browser::search`).
     Results,
-    /// Choosing another data folder, from the options menu.
-    DataFolder,
+    /// Choosing another data folder, from the options menu: the folder typed so far, and why the
+    /// last one tried didn't open.
+    DataFolder { input: TextInput, message: Option<String> },
 }
 
 struct Browser<'a> {
@@ -80,9 +83,6 @@ struct Browser<'a> {
     title_path: String,
     /// The folder the data was opened from, shown and edited in the options menu.
     data_folder: String,
-    data_input: TextInput,
-    /// "Not found" and the like, shown in the data-folder prompt.
-    data_message: Option<String>,
     /// Other data opened from the options menu; the app switches to it.
     reload: Option<(Title, TitleLocation)>,
     /// Newest first.
@@ -120,8 +120,6 @@ impl<'a> Browser<'a> {
             title,
             title_path: display_path(title_path),
             data_folder: display_path(title_path.parent().unwrap_or(title_path)),
-            data_input: TextInput::default(),
-            data_message: None,
             reload: None,
             bookmarks: bookmarks::load(),
             bookmark_tree: Tree::default(),
@@ -257,7 +255,7 @@ impl<'a> Browser<'a> {
                 dim_background(f.buffer_mut(), &theme);
                 self.render_results(f, area, &theme);
             }
-            Some(Overlay::DataFolder) => {
+            Some(Overlay::DataFolder { .. }) => {
                 dim_background(f.buffer_mut(), &theme);
                 self.render_data_folder(f, area, &theme);
             }
@@ -593,8 +591,7 @@ mod tests_with_data {
         }
         assert!(b.view == View::Reader);
         assert!(b.place_unsaved());
-        b.overlay = Some(Overlay::DataFolder);
-        b.data_input = TextInput::new(&folder.to_string_lossy());
+        b.overlay = Some(Overlay::DataFolder { input: TextInput::new(&folder.to_string_lossy()), message: None });
         b.on_key(key(KeyCode::Enter));
         assert!(b.reload.is_some());
         assert!(!b.place_unsaved());

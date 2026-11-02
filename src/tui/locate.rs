@@ -78,9 +78,10 @@ impl Browser<'_> {
     /// Keys in the data-folder prompt: Enter opens the folder (the app then switches to it), Esc
     /// goes back to the options menu.
     pub(super) fn on_data_folder_key(&mut self, k: KeyEvent) {
+        let Some(Overlay::DataFolder { input, message }) = &mut self.overlay else { return };
         match k.code {
             KeyCode::Esc => self.overlay = Some(Overlay::Options { sel: option_index(Opt::DataFolder) }),
-            KeyCode::Enter => match open_data(&self.data_input.text) {
+            KeyCode::Enter => match open_data(&input.text) {
                 Ok(data) => {
                     // This browser is dropped on the switch, so write down the reading place now.
                     self.save_place();
@@ -89,21 +90,22 @@ impl Browser<'_> {
                     }
                     self.reload = Some(data);
                 }
-                Err(msg) => self.data_message = Some(msg),
+                Err(msg) => *message = Some(msg),
             },
             _ => {
-                self.data_input.edit(&k);
-                self.data_message = None;
+                input.edit(&k);
+                *message = None;
             }
         }
     }
 
-    pub(super) fn render_data_folder(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
+    pub(super) fn render_data_folder(&self, f: &mut Frame, area: Rect, theme: &Theme) {
+        let Some(Overlay::DataFolder { input, message }) = &self.overlay else { return };
         let width = usize::from(area.width).saturating_sub(4).clamp(56, 80);
         let inner = self.popup(f, area, "Data folder", "Enter open · Esc cancel", width, 7);
-        self.data_input.render(f, row_rect(inner, 1), "  Folder: ", theme.popup.patch(theme.header), theme.popup);
+        input.render(f, row_rect(inner, 1), "  Folder: ", theme.popup.patch(theme.header), theme.popup);
         self.clicks.add(row_rect(inner, 1), Target::Text(row_rect(inner, 1).x + 10));
-        if let Some(msg) = &self.data_message {
+        if let Some(msg) = message {
             f.render_widget(Paragraph::new(format!("  {msg}")).style(theme.popup.patch(theme.error)), row_rect(inner, 2));
         }
         let help = "  The folder containing OBJ.aaa and CNT.IDX; ~ is your home folder.";
@@ -199,6 +201,18 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal) -> io::Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_without_data_says_so_until_the_next_key() {
+        let title = Title::empty();
+        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        b.overlay = Some(Overlay::DataFolder { input: TextInput::new("no-orc-data-here"), message: None });
+        b.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(b.reload.is_none());
+        assert!(matches!(&b.overlay, Some(Overlay::DataFolder { message: Some(m), .. }) if m.starts_with("No OBJ.aaa")));
+        b.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert!(matches!(&b.overlay, Some(Overlay::DataFolder { input, message: None }) if input.text == "no-orc-data-herex"));
+    }
 
     #[test]
     fn searches_each_folder_once() {
