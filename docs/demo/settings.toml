@@ -1,0 +1,5 @@
+# orc-tui settings
+data_folder = "@ORC_DATA@"
+
+[ui]
+theme = "Midnight"
