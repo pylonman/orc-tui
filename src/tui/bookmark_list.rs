@@ -63,18 +63,18 @@ pub(super) struct AnchorCache {
 impl Browser<'_> {
     /// Bookmarks of the open chapter whose line is on screen: (index in the list, screen row).
     pub(super) fn visible_bookmarks(&self) -> Vec<(usize, usize)> {
-        if self.view != View::Reader || self.chapters.is_empty() || self.lines.is_empty() {
+        if self.view != View::Reader || self.chapters.is_empty() || self.reader.lines.is_empty() {
             return Vec::new();
         }
-        let topic = self.chapters[self.chapter];
+        let topic = self.chapters[self.reader.chapter];
         let mut out: Vec<(usize, usize)> = self
             .bookmarks
             .iter()
             .enumerate()
             .filter(|(_, b)| b.topic == topic && b.book.eq_ignore_ascii_case(&self.book_group))
             .map(|(i, b)| (i, self.line_of(b.anchor)))
-            .filter(|&(_, l)| l >= self.scroll && l < self.scroll + self.body_height)
-            .map(|(i, l)| (i, l - self.scroll))
+            .filter(|&(_, l)| l >= self.reader.scroll && l < self.reader.scroll + self.body_height)
+            .map(|(i, l)| (i, l - self.reader.scroll))
             .collect();
         out.sort_by_key(|&(_, row)| row);
         out
@@ -83,7 +83,7 @@ impl Browser<'_> {
     /// The text of the first line on screen that has some, minus page markers, for the list.
     fn excerpt(&self) -> String {
         const MAX: usize = 80;
-        let text = self.lines.iter().skip(self.scroll).find_map(|l| {
+        let text = self.reader.lines.iter().skip(self.reader.scroll).find_map(|l| {
             let t: String = l.runs.iter().filter(|r| !r.page_marker).map(|r| r.text.as_str()).collect();
             let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
             (!t.is_empty()).then_some(t)
@@ -112,7 +112,7 @@ impl Browser<'_> {
         }
         let mark = Bookmark {
             book: self.book_group.clone(),
-            topic: self.chapters[self.chapter],
+            topic: self.chapters[self.reader.chapter],
             anchor: self.current_anchor(),
             excerpt: self.excerpt(),
         };

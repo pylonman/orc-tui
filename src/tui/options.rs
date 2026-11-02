@@ -236,7 +236,7 @@ impl Browser<'_> {
         self.prefs.hide_page_markers = !self.prefs.hide_page_markers;
         self.save_prefs();
         // Re-wrap the open chapter; relayout keeps the same text at the top.
-        self.layout_width = None;
+        self.reader.layout_width = None;
     }
 
     /// Steps through the themes (wrapping round) from the options menu, and saves the choice.
@@ -256,7 +256,7 @@ impl Browser<'_> {
     fn toggle_line_spacing(&mut self) {
         self.prefs.double_spacing = !self.prefs.double_spacing;
         self.save_prefs();
-        self.layout_width = None;
+        self.reader.layout_width = None;
     }
 
     fn toggle_ruler(&mut self) {

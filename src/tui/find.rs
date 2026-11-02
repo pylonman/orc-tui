@@ -285,7 +285,7 @@ impl Browser<'_> {
             return;
         }
         let targets: Vec<(String, i32)> = match p.scope {
-            FindScope::Chapter if !self.chapters.is_empty() => vec![(self.book_group.clone(), self.chapters[self.chapter])],
+            FindScope::Chapter if !self.chapters.is_empty() => vec![(self.book_group.clone(), self.chapters[self.reader.chapter])],
             FindScope::Chapter => Vec::new(),
             _ => p.items.iter().filter(|i| i.checked).flat_map(|i| i.topics.iter().map(|&t| (i.group.clone(), t))).collect(),
         };
@@ -300,7 +300,7 @@ impl Browser<'_> {
         }
         let scope = p.scope;
         let first = if scope == FindScope::Chapter {
-            hits.iter().position(|h| self.line_of((h.start.0, h.start.1)) >= self.scroll).unwrap_or(0)
+            hits.iter().position(|h| self.line_of((h.start.0, h.start.1)) >= self.reader.scroll).unwrap_or(0)
         } else {
             0
         };
@@ -325,17 +325,17 @@ impl Browser<'_> {
         let then = if s.scope == FindScope::Chapter { "Esc ends search" } else { "f results" };
         let anchor = (h.start.0, h.start.1);
         let in_open_chapter = self.view == View::Reader
-            && !self.lines.is_empty()
-            && self.chapters.get(self.chapter) == Some(&h.topic)
+            && !self.reader.lines.is_empty()
+            && self.chapters.get(self.reader.chapter) == Some(&h.topic)
             && self.book_group.eq_ignore_ascii_case(&h.group);
         if in_open_chapter {
             let line = self.line_of(anchor);
-            if line < self.scroll || line >= self.scroll + self.body_height {
-                self.scroll = line.saturating_sub(MATCH_CONTEXT);
-                self.placed = None;
+            if line < self.reader.scroll || line >= self.reader.scroll + self.body_height {
+                self.reader.scroll = line.saturating_sub(MATCH_CONTEXT);
+                self.reader.placed = None;
             }
         } else if self.go_to(&h.group, h.topic, anchor) {
-            self.pending_context = MATCH_CONTEXT;
+            self.reader.pending_context = MATCH_CONTEXT;
         }
         self.status = Some((format!("{progress} · n/N next/prev · {then}"), false));
     }
@@ -371,7 +371,7 @@ impl Browser<'_> {
     /// Highlights the last search's matches on screen; the current match stands out.
     pub(super) fn highlight_matches(&self, f: &mut Frame, column: Rect, theme: &Theme) {
         let Some(s) = &self.search else { return };
-        let Some(&topic) = self.chapters.get(self.chapter) else { return };
+        let Some(&topic) = self.chapters.get(self.reader.chapter) else { return };
         let hits: Vec<(usize, &Hit)> =
             s.hits.iter().enumerate().filter(|(_, h)| h.topic == topic && h.group.eq_ignore_ascii_case(&self.book_group)).collect();
         if hits.is_empty() {
@@ -385,7 +385,7 @@ impl Browser<'_> {
                 buf.set_style(Rect::new(column.x + from, column.y + row as u16, to - from, 1), style);
             }
         };
-        for (row, line) in self.lines.iter().skip(self.scroll).take(self.body_height).enumerate() {
+        for (row, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
             for (wi, wp) in line.words.iter().enumerate() {
                 let (para, word) = wp.anchor;
                 for &(index, h) in &hits {
