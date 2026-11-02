@@ -76,7 +76,7 @@ impl Browser<'_> {
             View::Library => self.row_sel = step(self.row_sel, delta, self.rows.len()),
             View::Chapters => self.chapter_sel = step(self.chapter_sel, delta, self.chapters.len()),
             View::Reader => {
-                self.scroll = (self.scroll as i64 + delta).clamp(0, self.max_scroll() as i64) as usize;
+                self.reader.scroll = (self.reader.scroll as i64 + delta).clamp(0, self.max_scroll() as i64) as usize;
             }
         }
     }
@@ -228,11 +228,11 @@ impl Browser<'_> {
                 // Left/right page through the book's chapters; left on the first chapter (or
                 // Backspace) goes up to the chapter list, and Esc goes straight to the library.
                 if right {
-                    if self.open_chapter(self.chapter as i64 + 1) {
+                    if self.open_chapter(self.reader.chapter as i64 + 1) {
                         self.save_place();
                     }
-                } else if left && self.chapter > 0 {
-                    if self.open_chapter(self.chapter as i64 - 1) {
+                } else if left && self.reader.chapter > 0 {
+                    if self.open_chapter(self.reader.chapter as i64 - 1) {
                         self.save_place();
                     }
                 } else if esc {
@@ -240,7 +240,7 @@ impl Browser<'_> {
                     self.view = View::Library;
                 } else if left || backspace {
                     self.save_place();
-                    self.chapter_sel = self.chapter;
+                    self.chapter_sel = self.reader.chapter;
                     self.view = View::Chapters;
                 }
             }

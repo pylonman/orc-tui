@@ -18,10 +18,10 @@ mod tree;
 mod widgets;
 
 use crate::bookmarks::{self, Bookmark};
-use crate::layout::{Anchor, Line as TextLine};
+use crate::layout::Anchor;
 use crate::library::{self, LibraryEntry, TitleLocation};
 use crate::settings::Settings;
-use crate::title::{Paragraph as TextParagraph, Title};
+use crate::title::Title;
 use ratatui::{DefaultTerminal, Frame};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseEventKind};
@@ -33,7 +33,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
-use browse::{chapter_label, Row};
+use browse::{chapter_label, Reader, Row};
 use find::{FindPrompt, FindScope, SearchResults};
 use locate::{data_search_folders, display_path, locate_screen};
 use mouse::{Clicks, MouseButtons};
@@ -93,8 +93,6 @@ struct Browser<'a> {
     bookmark_tree: Tree,
     find: FindPrompt,
     search: Option<SearchResults>,
-    /// Lines to scroll back from the pending position, so a match isn't on the very top line.
-    pending_context: usize,
     view: View,
     body_height: usize,
     /// Screen row of the body's first line, for mouse clicks.
@@ -116,17 +114,7 @@ struct Browser<'a> {
     chapter_sel: usize,
     chapter_top: usize,
 
-    chapter: usize,
-    paragraphs: Vec<TextParagraph>,
-    lines: Vec<TextLine>,
-    layout_width: Option<usize>,
-    scroll: usize,
-    /// Text position to scroll to once the chapter is laid out.
-    pending_anchor: Option<Anchor>,
-    /// The exact text position the view was last placed on, with the scroll it gave. While the
-    /// scroll is unchanged this is the reading position, so resizing back and forth (which moves
-    /// that word to mid-line in a narrow window) doesn't creep upwards.
-    placed: Option<(usize, Anchor)>,
+    reader: Reader,
     anchor_cache: AnchorCache,
 
     prefs: Prefs,
@@ -151,7 +139,6 @@ impl<'a> Browser<'a> {
             bookmark_tree: Tree::default(),
             find: FindPrompt::default(),
             search: None,
-            pending_context: 0,
             library,
             view: View::Library,
             body_height: 20,
@@ -167,13 +154,7 @@ impl<'a> Browser<'a> {
             chapters: Vec::new(),
             chapter_sel: 0,
             chapter_top: 0,
-            chapter: 0,
-            paragraphs: Vec::new(),
-            lines: Vec::new(),
-            layout_width: None,
-            scroll: 0,
-            pending_anchor: None,
-            placed: None,
+            reader: Reader::default(),
             anchor_cache: AnchorCache::default(),
             prefs: Prefs::load(&settings),
             overlay: None,
@@ -225,16 +206,16 @@ impl<'a> Browser<'a> {
             }
             View::Reader => {
                 let width = self.reader_width(area.width);
-                if self.layout_width != Some(width) {
+                if self.reader.layout_width != Some(width) {
                     self.relayout(width);
                 }
                 self.render_reader(f, body, width, &theme);
                 let position = format!(
                     "{}/{}  line {}/{} ",
-                    self.chapter + 1,
+                    self.reader.chapter + 1,
                     self.chapters.len(),
-                    (self.scroll + 1).min(self.lines.len()),
-                    self.lines.len()
+                    (self.reader.scroll + 1).min(self.reader.lines.len()),
+                    self.reader.lines.len()
                 );
                 // A star when a bookmarked line is on screen.
                 let mark = if self.visible_bookmarks().is_empty() { "" } else { BOOKMARK_MARK };
@@ -327,7 +308,7 @@ impl<'a> Browser<'a> {
 
     /// The book, chapter and position being read; None outside the reader.
     fn reading_place(&self) -> Option<(String, i32, Anchor)> {
-        let &topic = self.chapters.get(self.chapter).filter(|_| self.view == View::Reader)?;
+        let &topic = self.chapters.get(self.reader.chapter).filter(|_| self.view == View::Reader)?;
         Some((self.book_group.clone(), topic, self.current_anchor()))
     }
 
@@ -659,12 +640,12 @@ mod tests_with_data {
                 // reading place rather than moving up to the top of the last screenful.
                 assert!(b.go_to(g, topic, last));
                 term.draw(|f| b.render(f)).expect("draw");
-                assert_eq!(b.scroll, b.line_of(last), "{g} {topic}");
+                assert_eq!(b.reader.scroll, b.line_of(last), "{g} {topic}");
                 assert_eq!(b.current_anchor(), last, "{g} {topic}");
                 // End scrolls until the last line is the top one: line N/N.
                 b.on_key(key(KeyCode::End));
                 term.draw(|f| b.render(f)).expect("draw");
-                assert_eq!(b.scroll + 1, b.lines.len(), "{g} {topic}");
+                assert_eq!(b.reader.scroll + 1, b.reader.lines.len(), "{g} {topic}");
                 chapters += 1;
             }
         }

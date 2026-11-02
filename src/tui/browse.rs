@@ -14,6 +14,27 @@ use super::bookmark_list::BOOKMARK_MARK;
 use super::theme::Theme;
 use super::widgets::{follow, row_rect};
 
+/// The open chapter: its text, laid out for the screen, and where it is scrolled to.
+#[derive(Default)]
+pub(super) struct Reader {
+    /// Index into `Browser::chapters`.
+    pub(super) chapter: usize,
+    pub(super) paragraphs: Vec<TextParagraph>,
+    pub(super) lines: Vec<TextLine>,
+    /// The width `lines` were laid out for; None lays them out again when next drawn.
+    pub(super) layout_width: Option<usize>,
+    /// The line at the top of the screen.
+    pub(super) scroll: usize,
+    /// Text position to scroll to once the chapter is laid out.
+    pub(super) pending_anchor: Option<Anchor>,
+    /// Lines to scroll back from the pending position, so a match isn't on the very top line.
+    pub(super) pending_context: usize,
+    /// The exact text position the view was last placed on, with the scroll it gave. While the
+    /// scroll is unchanged this is the reading position, so resizing back and forth (which moves
+    /// that word to mid-line in a narrow window) doesn't creep upwards.
+    pub(super) placed: Option<(usize, Anchor)>,
+}
+
 /// Lays out a chapter for the reader: wrapped to `width`, with a blank row after every line of
 /// text when `double_spacing` is on (so paragraphs, already a blank line apart, get two).
 pub(super) fn reader_lines(
@@ -174,10 +195,10 @@ impl Browser<'_> {
     }
 
     pub(super) fn render_reader(&mut self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) {
-        self.scroll = self.scroll.min(self.max_scroll());
+        self.reader.scroll = self.reader.scroll.min(self.max_scroll());
         let width = (width as u16).min(body.width);
         let column = Rect::new(body.x + (body.width - width) / 2, body.y, width, body.height);
-        for (k, line) in self.lines.iter().skip(self.scroll).take(self.body_height).enumerate() {
+        for (k, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
             f.render_widget(Paragraph::new(render_line(line, theme)), row_rect(column, k));
         }
         self.highlight_matches(f, column, theme);
@@ -199,22 +220,23 @@ impl Browser<'_> {
                 f.render_widget(Paragraph::new(BOOKMARK_MARK).style(theme.header), gutter);
             }
         }
-        if self.lines.is_empty() {
+        if self.reader.lines.is_empty() {
             f.render_widget(Paragraph::new("(This topic has no text.)").style(theme.footer), row_rect(column, 0));
         }
     }
 
     pub(super) fn relayout(&mut self, width: usize) {
         // Keep the same text at the top when the terminal is resized or page markers toggled.
-        let anchor = self.pending_anchor.take().or_else(|| (!self.lines.is_empty()).then(|| self.current_anchor()));
-        self.lines = reader_lines(self.title, &self.paragraphs, width, self.prefs.hide_page_markers, self.prefs.double_spacing);
-        self.layout_width = Some(width);
-        self.scroll = anchor.map_or(0, |a| self.line_of(a));
-        self.placed = anchor.map(|a| (self.scroll, a));
-        if self.pending_context > 0 {
-            self.scroll = self.scroll.saturating_sub(self.pending_context);
-            self.pending_context = 0;
-            self.placed = None;
+        let anchor = self.reader.pending_anchor.take().or_else(|| (!self.reader.lines.is_empty()).then(|| self.current_anchor()));
+        self.reader.lines =
+            reader_lines(self.title, &self.reader.paragraphs, width, self.prefs.hide_page_markers, self.prefs.double_spacing);
+        self.reader.layout_width = Some(width);
+        self.reader.scroll = anchor.map_or(0, |a| self.line_of(a));
+        self.reader.placed = anchor.map(|a| (self.reader.scroll, a));
+        if self.reader.pending_context > 0 {
+            self.reader.scroll = self.reader.scroll.saturating_sub(self.reader.pending_context);
+            self.reader.pending_context = 0;
+            self.reader.placed = None;
         }
     }
 
@@ -261,31 +283,31 @@ impl Browser<'_> {
     /// The text position at the top of line `line`: the first word on it, or on the next line
     /// that has words (blank lines have none).
     fn anchor_at(&self, line: usize) -> Anchor {
-        let after = self.lines.iter().skip(line).find_map(|l| l.anchor);
-        let before = || self.lines.iter().take(line).rev().find_map(|l| l.anchor);
+        let after = self.reader.lines.iter().skip(line).find_map(|l| l.anchor);
+        let before = || self.reader.lines.iter().take(line).rev().find_map(|l| l.anchor);
         after.or_else(before).unwrap_or((0, 0))
     }
 
     /// The furthest the reader scrolls: until the last line is the top one, so a place near the
     /// end of a chapter (a bookmark, a match, the saved place) can be shown at the top too.
     pub(super) fn max_scroll(&self) -> usize {
-        self.lines.len().saturating_sub(1)
+        self.reader.lines.len().saturating_sub(1)
     }
 
     /// The line of the open chapter containing `anchor`.
     pub(super) fn line_of(&self, anchor: Anchor) -> usize {
-        line_of(self.lines.iter().map(|l| l.anchor), anchor)
+        line_of(self.reader.lines.iter().map(|l| l.anchor), anchor)
     }
 
     /// The reading position: the pending one if the chapter hasn't been laid out yet, the word
     /// the view was placed on if it hasn't been scrolled since, else the first word on screen.
     pub(super) fn current_anchor(&self) -> Anchor {
-        if let Some(a) = self.pending_anchor {
+        if let Some(a) = self.reader.pending_anchor {
             return a;
         }
-        match self.placed {
-            Some((scroll, a)) if scroll == self.scroll => a,
-            _ => self.anchor_at(self.scroll),
+        match self.reader.placed {
+            Some((scroll, a)) if scroll == self.reader.scroll => a,
+            _ => self.anchor_at(self.reader.scroll),
         }
     }
 
@@ -310,7 +332,7 @@ impl Browser<'_> {
         let Some(index) = self.chapters.iter().position(|&t| t == topic) else { return false };
         self.open_chapter(index as i64);
         self.chapter_sel = index;
-        self.pending_anchor = Some(anchor);
+        self.reader.pending_anchor = Some(anchor);
         // Highlight the book in the library so Esc lands on it.
         if let Some(i) = self.book_row(group) {
             self.row_sel = i;
@@ -375,14 +397,7 @@ impl Browser<'_> {
     pub(super) fn open_chapter(&mut self, index: i64) -> bool {
         let Ok(index) = usize::try_from(index) else { return false };
         let Some(&topic) = self.chapters.get(index) else { return false };
-        self.chapter = index;
-        self.paragraphs = self.title.text(topic);
-        self.lines.clear();
-        self.layout_width = None;
-        self.scroll = 0;
-        self.pending_anchor = None;
-        self.pending_context = 0;
-        self.placed = None;
+        self.reader = Reader { chapter: index, paragraphs: self.title.text(topic), ..Reader::default() };
         self.view = View::Reader;
         true
     }
