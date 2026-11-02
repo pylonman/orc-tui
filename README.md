@@ -58,6 +58,9 @@ against real data.
 `cross-build.sh` builds Windows and macOS binaries from Linux with
 [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild); see the comments at its top.
 
+`docs/demo/demo.tape` re-records the demo GIF and screenshot above with
+[vhs](https://github.com/charmbracelet/vhs); see the comments at its top.
+
 ## License
 
 ORC-TUI's source code is released under the [MIT License](LICENSE). The license covers this
