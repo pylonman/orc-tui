@@ -133,6 +133,7 @@ struct Spec {
 
 /// Dark themes first, then light ones from dimmest to brightest, so scrolling through the picker
 /// never flashes from dark to light and back.
+#[rustfmt::skip]
 const SPECS: &[Spec] = &[
     Spec {
         name: "Midnight",

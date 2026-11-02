@@ -56,10 +56,7 @@ fn load_themes(settings: &Settings) -> (Vec<Theme>, usize) {
         _ => ColorMode::detect(),
     };
     let themes = theme::all(mode);
-    let current = settings
-        .get("ui.theme")
-        .and_then(|name| themes.iter().position(|t| t.name.eq_ignore_ascii_case(name)))
-        .unwrap_or(0);
+    let current = settings.get("ui.theme").and_then(|name| themes.iter().position(|t| t.name.eq_ignore_ascii_case(name))).unwrap_or(0);
     (themes, current)
 }
 
@@ -165,10 +162,8 @@ impl<'a> Browser<'a> {
     fn new(title: &'a Title, title_path: &Path, library: Vec<LibraryEntry>, settings: Settings) -> Self {
         let (themes, current) = load_themes(&settings);
         let hide_page_markers = settings.get("ui.hide_page_markers") == Some("true");
-        let text_width = settings
-            .get("ui.text_width")
-            .and_then(|v| TEXT_WIDTHS.iter().position(|w| w.0 == v))
-            .unwrap_or(DEFAULT_TEXT_WIDTH);
+        let text_width =
+            settings.get("ui.text_width").and_then(|v| TEXT_WIDTHS.iter().position(|w| w.0 == v)).unwrap_or(DEFAULT_TEXT_WIDTH);
         let double_spacing = settings.get("ui.line_spacing") == Some("double");
         let ruler = settings.get("ui.ruler") == Some("true");
         let mut b = Browser {
@@ -274,10 +269,7 @@ impl<'a> Browser<'a> {
                 );
                 // A star when a bookmarked line is on screen.
                 let mark = if self.visible_bookmarks().is_empty() { "" } else { BOOKMARK_MARK };
-                let indicator = Line::from(vec![
-                    Span::styled(format!("{mark} "), theme.header),
-                    Span::styled(position, theme.footer),
-                ]);
+                let indicator = Line::from(vec![Span::styled(format!("{mark} "), theme.header), Span::styled(position, theme.footer)]);
                 indicator_width = indicator.width() as u16 + 2;
                 f.render_widget(Paragraph::new(indicator).alignment(Alignment::Right), footer);
                 match &self.search {
@@ -285,7 +277,7 @@ impl<'a> Browser<'a> {
                         &["↑↓ scroll", "n/N next/prev match", "f results", "Esc end search", "o options", "h help", "q quit"]
                     }
                     Some(_) => &["↑↓ scroll", "n/N next/prev match", "f refine", "Esc end search", "o options", "h help", "q quit"],
-                    None => &["↑↓ scroll", "←→ chapter", "b bookmark", "f find", "Esc library", "o options", "h help", "q quit"]
+                    None => &["↑↓ scroll", "←→ chapter", "b bookmark", "f find", "Esc library", "o options", "h help", "q quit"],
                 }
             }
         };
@@ -733,7 +725,12 @@ mod tests_with_data {
             .filter_map(|g| title.group(g).map(|r| (g, r.first)))
             .take(2)
             .flat_map(|(g, first)| {
-                [(first, 0), (first, 1), (first + 1, 0)].map(|(t, p)| Bookmark { book: g.clone(), topic: t, anchor: (p, 0), excerpt: "Excerpt".into() })
+                [(first, 0), (first, 1), (first + 1, 0)].map(|(t, p)| Bookmark {
+                    book: g.clone(),
+                    topic: t,
+                    anchor: (p, 0),
+                    excerpt: "Excerpt".into(),
+                })
             })
             .collect();
         let (end, enter) = (key(KeyCode::End), key(KeyCode::Enter));

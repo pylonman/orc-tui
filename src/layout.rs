@@ -140,8 +140,7 @@ fn apply_page_markers(word: &mut Word, hide: bool) -> bool {
     if !word.frags.iter().any(|f| f.text.contains('<')) {
         return true;
     }
-    let chars: Vec<(char, usize)> =
-        word.frags.iter().enumerate().flat_map(|(fi, f)| f.text.chars().map(move |c| (c, fi))).collect();
+    let chars: Vec<(char, usize)> = word.frags.iter().enumerate().flat_map(|(fi, f)| f.text.chars().map(move |c| (c, fi))).collect();
     let plain: Vec<char> = chars.iter().map(|&(c, _)| c).collect();
     let ranges = page_marker_ranges(&plain);
     if ranges.is_empty() {
@@ -430,7 +429,8 @@ mod tests {
         }
         let joined: String = lines.iter().map(|l| text_of(l).trim_start().to_string()).collect();
         assert_eq!(joined, format!("{long} end"));
-        let parts: Vec<(u16, u16)> = lines.iter().flat_map(|l| &l.words).filter(|w| w.anchor == (0, 0)).map(|w| (w.col, w.offset)).collect();
+        let parts: Vec<(u16, u16)> =
+            lines.iter().flat_map(|l| &l.words).filter(|w| w.anchor == (0, 0)).map(|w| (w.col, w.offset)).collect();
         assert_eq!(parts, [(2, 0), (2, 28), (2, 56)]);
         assert!(lines.iter().all(|l| l.anchor == Some((0, 0))), "every piece starts at the long word");
     }

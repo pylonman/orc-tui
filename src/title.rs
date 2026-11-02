@@ -89,9 +89,8 @@ pub struct Title {
 pub fn cp1252_to_string(bytes: &[u8]) -> String {
     // 0x80-0x9F differ from Latin-1; 0 marks the five undefined positions.
     const HIGH: [u16; 32] = [
-        0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0,
-        0x017D, 0, 0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A,
-        0x0153, 0, 0x017E, 0x0178,
+        0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019,
+        0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
     ];
     bytes
         .iter()
@@ -313,9 +312,7 @@ impl Title {
         let declared = u32_at(&ph, 6) as usize;
         // The offset table starts where the first offset equals the table's own size.
         let table_size = (count + 1) * 2;
-        let table = (6..ph.len().min(128) - 1)
-            .step_by(2)
-            .find(|&s| usize::from(u16_at(&ph, s)) == table_size);
+        let table = (6..ph.len().min(128) - 1).step_by(2).find(|&s| usize::from(u16_at(&ph, s)) == table_size);
         let Some(table) = table.filter(|&t| t + table_size <= ph.len()) else {
             return err("cannot locate phrase table");
         };
@@ -435,12 +432,8 @@ impl Title {
     }
 
     fn load_groups(&mut self, file: &mut DataFile) -> Result<()> {
-        let names: Vec<String> = file
-            .directory()
-            .keys()
-            .filter(|n| n.len() > 4 && n[n.len() - 4..].eq_ignore_ascii_case(".GRP"))
-            .cloned()
-            .collect();
+        let names: Vec<String> =
+            file.directory().keys().filter(|n| n.len() > 4 && n[n.len() - 4..].eq_ignore_ascii_case(".GRP")).cloned().collect();
         for name in names {
             let g = file.read(&name)?;
             // u16 magic 0x3333, u16 version, u32 ?, u32 last topic, u32 first topic, u32 count, ...
@@ -499,15 +492,8 @@ impl Title {
         let data_len1 = i32_at(r, 16) as usize;
         let text = self.unphrase(&r[data_len1..size], data_len2);
         let table = rec.kind == 0x23;
-        let mut d = Decoder {
-            text: &text,
-            si: 0,
-            para: Paragraph { table_row: table, ..Paragraph::default() },
-            font: 0,
-            link: false,
-            table,
-            out,
-        };
+        let mut d =
+            Decoder { text: &text, si: 0, para: Paragraph { table_row: table, ..Paragraph::default() }, font: 0, link: false, table, out };
         let mut c = Cursor { data: &r[21..data_len1], p: 0 };
         if d.run(&mut c).is_err() {
             // Keep whatever was decoded, plus any remaining text, rather than losing the paragraph.
@@ -613,6 +599,7 @@ impl Decoder<'_> {
                 break;
             }
             c.skip(3)?; // unknown short + byte
+
             // A repeated column number is another paragraph in the same cell; a lower one
             // starts a new row.
             if col < prev_col {

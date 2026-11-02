@@ -181,9 +181,11 @@ impl Browser<'_> {
             self.anchor_cache = AnchorCache { key, chapters: HashMap::new() };
         }
         let (title, hide, double) = (self.title, self.hide_page_markers, self.double_spacing);
-        let anchors = self.anchor_cache.chapters.entry(b.topic).or_insert_with(|| {
-            reader_lines(title, &title.text(b.topic), width, hide, double).into_iter().map(|l| l.anchor).collect()
-        });
+        let anchors = self
+            .anchor_cache
+            .chapters
+            .entry(b.topic)
+            .or_insert_with(|| reader_lines(title, &title.text(b.topic), width, hide, double).into_iter().map(|l| l.anchor).collect());
         line_of(anchors.iter().copied(), b.anchor) + 1
     }
 

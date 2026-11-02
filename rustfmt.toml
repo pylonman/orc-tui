@@ -1,0 +1,5 @@
+# Lines up to 140 columns and imports left in the order written, close to the hand formatting this
+# code had before rustfmt.
+max_width = 140
+use_small_heuristics = "Max"
+reorder_imports = false
