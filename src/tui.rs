@@ -29,11 +29,10 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use std::io;
-use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
-use browse::{chapter_label, Reader, Row};
+use browse::{chapter_label, Book, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
 use locate::{data_search_folders, display_path, locate_screen};
 use mouse::{Clicks, MouseButtons};
@@ -86,7 +85,6 @@ struct Browser<'a> {
     data_message: Option<String>,
     /// Other data opened from the options menu; the app switches to it.
     reload: Option<(Title, TitleLocation)>,
-    library: Vec<LibraryEntry>,
     /// Newest first.
     bookmarks: Vec<Bookmark>,
     /// The bookmarks list, grouped by book and chapter.
@@ -101,18 +99,8 @@ struct Browser<'a> {
     /// What can be clicked where, as last drawn.
     clicks: Clicks,
 
-    rows: Vec<Row>,
-    collapsed: HashSet<String>,
-    row_sel: usize,
-    row_top: usize,
-
-    book_label: String,
-    /// Group name of the open book.
-    book_group: String,
-    /// Topic numbers of the open book.
-    chapters: Vec<i32>,
-    chapter_sel: usize,
-    chapter_top: usize,
+    library: Library,
+    book: Book,
 
     reader: Reader,
     anchor_cache: AnchorCache,
@@ -139,21 +127,13 @@ impl<'a> Browser<'a> {
             bookmark_tree: Tree::default(),
             find: FindPrompt::default(),
             search: None,
-            library,
+            library: Library { entries: library, ..Library::default() },
             view: View::Library,
             body_height: 20,
             body_top: 2,
             mouse: MouseButtons::default(),
             clicks: Clicks::default(),
-            rows: Vec::new(),
-            collapsed: HashSet::new(),
-            row_sel: 0,
-            row_top: 0,
-            book_label: String::new(),
-            book_group: String::new(),
-            chapters: Vec::new(),
-            chapter_sel: 0,
-            chapter_top: 0,
+            book: Book::default(),
             reader: Reader::default(),
             anchor_cache: AnchorCache::default(),
             prefs: Prefs::load(&settings),
@@ -213,7 +193,7 @@ impl<'a> Browser<'a> {
                 let position = format!(
                     "{}/{}  line {}/{} ",
                     self.reader.chapter + 1,
-                    self.chapters.len(),
+                    self.book.chapters.len(),
                     (self.reader.scroll + 1).min(self.reader.lines.len()),
                     self.reader.lines.len()
                 );
@@ -308,8 +288,8 @@ impl<'a> Browser<'a> {
 
     /// The book, chapter and position being read; None outside the reader.
     fn reading_place(&self) -> Option<(String, i32, Anchor)> {
-        let &topic = self.chapters.get(self.reader.chapter).filter(|_| self.view == View::Reader)?;
-        Some((self.book_group.clone(), topic, self.current_anchor()))
+        let &topic = self.book.chapters.get(self.reader.chapter).filter(|_| self.view == View::Reader)?;
+        Some((self.book.group.clone(), topic, self.current_anchor()))
     }
 
     /// True while reading somewhere other than the place last saved.
@@ -455,7 +435,7 @@ mod tests {
         b.status = None;
         let startup = screen_row(&mut b, 0);
         assert!(startup.contains(APP_NAME) && startup.contains(UNOFFICIAL.trim()), "{startup}");
-        b.book_label = "Anthem".into();
+        b.book.label = "Anthem".into();
         b.view = View::Chapters;
         assert_eq!(screen_row(&mut b, 0), startup);
     }
@@ -520,10 +500,10 @@ mod tests {
         let title = Title::empty();
         let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
         b.view = View::Chapters;
-        (b.book_group, b.book_label, b.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
+        (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
         b.open_find();
         // Reading another book, then back to the prompt from the first book's matches.
-        (b.book_group, b.book_label, b.view) = ("TF".into(), "The Fountainhead".into(), View::Reader);
+        (b.book.group, b.book.label, b.view) = ("TF".into(), "The Fountainhead".into(), View::Reader);
         b.overlay = Some(Overlay::Find);
         assert!((0..20).any(|y| screen_row(&mut b, y).contains("Find in Anthem")));
     }
@@ -533,7 +513,7 @@ mod tests {
         let title = Title::empty();
         let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
         b.view = View::Chapters;
-        (b.book_group, b.book_label, b.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
+        (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
         b.open_find();
         let mut press = |code: KeyCode, modifiers: KeyModifiers| {
             b.on_key(KeyEvent::new(code, modifiers));
@@ -629,7 +609,7 @@ mod tests_with_data {
         let title = Title::open(&loc.title).expect("readable title");
         let mut b = Browser::new(&title, &loc.title, library::load_library(&loc, &title), Settings::default());
         let mut term = Terminal::new(TestBackend::new(110, 40)).expect("test terminal");
-        let groups: Vec<String> = library_order(&b.library).into_keys().collect();
+        let groups: Vec<String> = library_order(&b.library.entries).into_keys().collect();
         let mut chapters = 0;
         for g in &groups {
             let Some(range) = title.group(g) else { continue };
@@ -669,7 +649,7 @@ mod tests_with_data {
             }
         }
         let mut groups = Vec::new();
-        books(&b.library, &mut groups);
+        books(&b.library.entries, &mut groups);
         b.bookmarks = groups
             .iter()
             .filter_map(|g| title.group(g).map(|r| (g, r.first)))
@@ -716,7 +696,7 @@ mod tests_with_data {
                 b.search = None;
                 // The query box keeps its text between finds; start each with an empty one.
                 b.find.query = TextInput::default();
-                b.row_sel = 0;
+                b.library.sel = 0;
                 let mut term = Terminal::new(TestBackend::new(w, h)).expect("test terminal");
                 for k in std::iter::once(None).chain(keys.iter().map(Some)) {
                     if let Some(k) = k {

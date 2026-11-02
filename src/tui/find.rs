@@ -204,7 +204,7 @@ impl Browser<'_> {
                         }
                     }
                     let mut items = Vec::new();
-                    books(&self.library, self.title, &mut items);
+                    books(&self.library.entries, self.title, &mut items);
                     self.find.items = items;
                     self.find.sel = 0;
                     self.find.top = 0;
@@ -212,21 +212,22 @@ impl Browser<'_> {
                 self.find.scope = FindScope::Library;
             }
             View::Chapters => {
-                if self.find.scope != FindScope::Book || !self.find.book.eq_ignore_ascii_case(&self.book_group) {
+                if self.find.scope != FindScope::Book || !self.find.book.eq_ignore_ascii_case(&self.book.group) {
                     self.find.items = self
+                        .book
                         .chapters
                         .iter()
                         .map(|&t| FindItem {
                             label: self.title.topic(t).map(chapter_label).unwrap_or_default(),
-                            group: self.book_group.clone(),
+                            group: self.book.group.clone(),
                             topics: vec![t],
                             checked: true,
                         })
                         .collect();
-                    self.find.sel = self.chapter_sel;
+                    self.find.sel = self.book.sel;
                     self.find.top = 0;
-                    self.find.book = self.book_group.clone();
-                    self.find.book_label = self.book_label.clone();
+                    self.find.book = self.book.group.clone();
+                    self.find.book_label = self.book.label.clone();
                 }
                 self.find.scope = FindScope::Book;
             }
@@ -285,7 +286,9 @@ impl Browser<'_> {
             return;
         }
         let targets: Vec<(String, i32)> = match p.scope {
-            FindScope::Chapter if !self.chapters.is_empty() => vec![(self.book_group.clone(), self.chapters[self.reader.chapter])],
+            FindScope::Chapter if !self.book.chapters.is_empty() => {
+                vec![(self.book.group.clone(), self.book.chapters[self.reader.chapter])]
+            }
             FindScope::Chapter => Vec::new(),
             _ => p.items.iter().filter(|i| i.checked).flat_map(|i| i.topics.iter().map(|&t| (i.group.clone(), t))).collect(),
         };
@@ -326,8 +329,8 @@ impl Browser<'_> {
         let anchor = (h.start.0, h.start.1);
         let in_open_chapter = self.view == View::Reader
             && !self.reader.lines.is_empty()
-            && self.chapters.get(self.reader.chapter) == Some(&h.topic)
-            && self.book_group.eq_ignore_ascii_case(&h.group);
+            && self.book.chapters.get(self.reader.chapter) == Some(&h.topic)
+            && self.book.group.eq_ignore_ascii_case(&h.group);
         if in_open_chapter {
             let line = self.line_of(anchor);
             if line < self.reader.scroll || line >= self.reader.scroll + self.body_height {
@@ -371,9 +374,9 @@ impl Browser<'_> {
     /// Highlights the last search's matches on screen; the current match stands out.
     pub(super) fn highlight_matches(&self, f: &mut Frame, column: Rect, theme: &Theme) {
         let Some(s) = &self.search else { return };
-        let Some(&topic) = self.chapters.get(self.reader.chapter) else { return };
+        let Some(&topic) = self.book.chapters.get(self.reader.chapter) else { return };
         let hits: Vec<(usize, &Hit)> =
-            s.hits.iter().enumerate().filter(|(_, h)| h.topic == topic && h.group.eq_ignore_ascii_case(&self.book_group)).collect();
+            s.hits.iter().enumerate().filter(|(_, h)| h.topic == topic && h.group.eq_ignore_ascii_case(&self.book.group)).collect();
         if hits.is_empty() {
             return;
         }

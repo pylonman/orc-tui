@@ -240,8 +240,8 @@ impl Browser<'_> {
     fn click_list(&mut self, y: u16) {
         let Some(row) = y.checked_sub(self.body_top).map(usize::from).filter(|&r| r < self.body_height) else { return };
         let (sel, i, count) = match self.view {
-            View::Library => (&mut self.row_sel, self.row_top + row, self.rows.len()),
-            View::Chapters => (&mut self.chapter_sel, self.chapter_top + row, self.chapters.len()),
+            View::Library => (&mut self.library.sel, self.library.top + row, self.library.rows.len()),
+            View::Chapters => (&mut self.book.sel, self.book.top + row, self.book.chapters.len()),
             View::Reader => return,
         };
         if i >= count {
@@ -279,21 +279,21 @@ mod tests {
         let top = b.body_top;
         // Rows: A, A.1, B, C.
         b.click(5, top + 2);
-        assert_eq!(b.rows[b.row_sel].id, "B", "a click highlights");
+        assert_eq!(b.library.rows[b.library.sel].id, "B", "a click highlights");
         b.click(5, top);
-        assert_eq!(b.row_sel, 0);
+        assert_eq!(b.library.sel, 0);
         b.click(5, top);
-        assert!(b.collapsed.contains("A"), "a second click opens or closes, like Enter");
-        assert_eq!(b.rows.len(), 3);
+        assert!(b.library.collapsed.contains("A"), "a second click opens or closes, like Enter");
+        assert_eq!(b.library.rows.len(), 3);
 
         // Clicks on the header, past the last row or under a popup do nothing.
         for y in [0, top + 5] {
             b.click(5, y);
-            assert_eq!(b.row_sel, 0);
+            assert_eq!(b.library.sel, 0);
         }
         b.overlay = Some(Overlay::Options { sel: 0 });
         b.click(5, top + 1);
-        assert_eq!(b.row_sel, 0);
+        assert_eq!(b.library.sel, 0);
     }
 
     #[test]
@@ -311,14 +311,14 @@ mod tests {
         assert!(b.status.is_some(), "moving the mouse leaves it");
         b.on_mouse(mouse(MouseEventKind::ScrollDown, 3));
         assert!(b.status.is_none(), "the wheel clears it");
-        assert_eq!(b.row_sel, 2);
+        assert_eq!(b.library.sel, 2);
 
         b.status = message();
         b.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), b.body_top));
         assert!(b.status.is_none(), "a click that only highlights clears it");
-        assert_eq!(b.row_sel, 2, "a click acts when let go");
+        assert_eq!(b.library.sel, 2, "a click acts when let go");
         b.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), b.body_top));
-        assert_eq!(b.row_sel, 0);
+        assert_eq!(b.library.sel, 0);
     }
 
     #[test]
@@ -338,9 +338,9 @@ mod tests {
             send(&mut b, Down(Right));
             send(&mut b, Up(Right));
         }
-        assert_eq!(b.row_sel, 18);
+        assert_eq!(b.library.sel, 18);
         send(&mut b, Up(Left));
-        assert_eq!(b.row_sel, 18, "no click on letting go");
+        assert_eq!(b.library.sel, 18, "no click on letting go");
 
         // Hold right, click left: a page up, and letting go of right isn't Esc.
         b.view = View::Chapters;
@@ -354,7 +354,7 @@ mod tests {
         send(&mut b, Down(Left));
         send(&mut b, Up(Left));
         send(&mut b, Up(Right));
-        assert_eq!(b.row_sel, 9);
+        assert_eq!(b.library.sel, 9);
 
         // A plain right click is still Esc, when let go.
         b.view = View::Chapters;
@@ -368,7 +368,7 @@ mod tests {
         send(&mut b, Moved);
         send(&mut b, Down(Right));
         send(&mut b, Up(Right));
-        assert_eq!(b.row_sel, 9, "a right click after that isn't a chord");
+        assert_eq!(b.library.sel, 9, "a right click after that isn't a chord");
     }
 
     #[test]
@@ -442,7 +442,7 @@ mod tests {
         let title = Title::empty();
         let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
         b.view = View::Chapters;
-        (b.book_group, b.book_label, b.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
+        (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
         b.open_find();
         for c in "Galt".chars() {
             b.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
