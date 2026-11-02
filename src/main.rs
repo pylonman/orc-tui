@@ -20,7 +20,6 @@ mod layout;
 mod library;
 mod search;
 mod settings;
-mod theme;
 mod title;
 mod tui;
 

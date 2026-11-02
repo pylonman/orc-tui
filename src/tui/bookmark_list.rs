@@ -3,7 +3,6 @@
 use crate::bookmarks::{self, Bookmark};
 use crate::layout::Anchor;
 use crate::library::LibraryEntry;
-use crate::theme::Theme;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -13,6 +12,7 @@ use super::{Browser, Overlay, View};
 use super::browse::{line_of, reader_lines};
 use super::input::{closes, directions};
 use super::mouse::Target;
+use super::theme::Theme;
 use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
 use super::widgets::{follow, row_rect};
 

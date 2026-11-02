@@ -1,6 +1,5 @@
 //! Small drawing helpers and the one-line text box, shared by every screen and popup.
 
-use crate::theme::{self, Theme};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -10,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use std::cell::Cell;
 use super::APP_NAME;
+use super::theme::{self, Theme};
 
 pub(super) const UNOFFICIAL: &str = "Unofficial reader of The Objectivism Research CD-ROM ";
 

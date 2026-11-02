@@ -44,16 +44,6 @@ pub fn config_dir() -> Option<PathBuf> {
     Some(dir.join(APP))
 }
 
-/// Moves the settings and bookmarks saved under the app's old name (orc-rs) to its config folder,
-/// the first time it runs under the new name.
-pub fn move_old_config() {
-    let Some(dir) = config_dir() else { return };
-    let old = dir.with_file_name("orc-rs");
-    if old.is_dir() && !dir.exists() {
-        let _ = fs::rename(old, dir);
-    }
-}
-
 /// Location of the settings file, or None if no config folder can be determined.
 pub fn path() -> Option<PathBuf> {
     Some(config_dir()?.join("settings.toml"))
