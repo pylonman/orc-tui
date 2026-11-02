@@ -8,6 +8,22 @@ Research CD-ROM or the copyright holders of its content. It contains none of the
 does not replace the original product: it reads the data files (`OBJ.aaa` and `CNT.IDX`) from your
 own copy of the CD.
 
+![Finding "sense of life" across the library](docs/screenshot.png)
+
+## Features
+
+- Browse the library by folder, book and chapter, and read with the text width, line spacing,
+  visual ruler and page markers set the way you like.
+- Find words or phrases in the whole library, in the books you tick, or in the chapter you're
+  reading, with match case and whole word only. Step through the matches with `n` and `N`.
+- Bookmark any place, and pick up where you left off: ORC-TUI remembers your last reading place.
+- Twelve colour themes, or your terminal's own colours.
+- Mouse support: scroll with the wheel, click rows, checkboxes and text boxes, and click the keys
+  shown in the footer or at the bottom of a window to press them. Right click goes back.
+- Runs on Linux, macOS and Windows.
+
+![ORC-TUI in use: the library, bookmarks, Find, themes and help](docs/demo.gif)
+
 ## Running
 
 Download the build for your system from [Releases](../../releases), or build it yourself (below),
@@ -21,7 +37,8 @@ Installer recorded it). If none of these has the data, it asks for the folder an
 
 Press `h` for a list of all the keyboard and mouse shortcuts, `o` for Options (themes, text width,
 line spacing and more) and `i` for About. Arrow keys or WASD move, `z`/`x` page, `f` finds, `b`
-bookmarks, `Esc` goes back.
+bookmarks, `Esc` goes back. With the mouse, holding one button and clicking the other pages down
+(hold left) or up (hold right).
 
 On macOS the downloaded binary isn't signed by a registered developer, so Gatekeeper may block it.
 Run `xattr -d com.apple.quarantine orc-tui` once to allow it.
@@ -40,11 +57,6 @@ against real data.
 
 `cross-build.sh` builds Windows and macOS binaries from Linux with
 [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild); see the comments at its top.
-
-## Releases
-
-Publishing a GitHub release whose tag is `v` plus the version in `Cargo.toml` (for example
-`v0.9.0`) builds Linux, Windows and macOS binaries and attaches them to the release.
 
 ## License
 
