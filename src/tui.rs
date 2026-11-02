@@ -37,8 +37,7 @@ use browse::{chapter_label, Row};
 use find::{FindPrompt, FindScope, SearchResults};
 use locate::{data_search_folders, display_path, locate_screen};
 use mouse::{Clicks, MouseButtons};
-use options::{DEFAULT_TEXT_WIDTH, TEXT_WIDTHS};
-use theme::{ColorMode, Theme};
+use options::Prefs;
 use tree::Tree;
 use widgets::{dim_background, fit_hints, too_small, unofficial_tag, TextInput};
 
@@ -47,18 +46,6 @@ const APP_NAME: &str = "ORC-TUI";
 /// The reading place is saved once it has stayed put this long. Closing the terminal window ends
 /// the app at once, so this is the most reading that can be lost.
 const SAVE_PLACE_AFTER: Duration = Duration::from_secs(1);
-
-/// The built-in themes and the index of the one chosen in the settings.
-fn load_themes(settings: &Settings) -> (Vec<Theme>, usize) {
-    let mode = match settings.get("ui.colors") {
-        Some("truecolor" | "24bit") => ColorMode::TrueColor,
-        Some("256") => ColorMode::Indexed256,
-        _ => ColorMode::detect(),
-    };
-    let themes = theme::all(mode);
-    let current = settings.get("ui.theme").and_then(|name| themes.iter().position(|t| t.name.eq_ignore_ascii_case(name))).unwrap_or(0);
-    (themes, current)
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -142,15 +129,8 @@ struct Browser<'a> {
     placed: Option<(usize, Anchor)>,
     anchor_cache: AnchorCache,
 
-    themes: Vec<Theme>,
-    theme: usize,
+    prefs: Prefs,
     overlay: Option<Overlay>,
-    hide_page_markers: bool,
-    /// Index into TEXT_WIDTHS.
-    text_width: usize,
-    double_spacing: bool,
-    /// Faint lines marking the edges of the reading column.
-    ruler: bool,
     settings: Settings,
     /// The reading place last written to the settings, so unchanged places aren't rewritten.
     saved_place: Option<(String, i32, Anchor)>,
@@ -160,12 +140,6 @@ struct Browser<'a> {
 
 impl<'a> Browser<'a> {
     fn new(title: &'a Title, title_path: &Path, library: Vec<LibraryEntry>, settings: Settings) -> Self {
-        let (themes, current) = load_themes(&settings);
-        let hide_page_markers = settings.get("ui.hide_page_markers") == Some("true");
-        let text_width =
-            settings.get("ui.text_width").and_then(|v| TEXT_WIDTHS.iter().position(|w| w.0 == v)).unwrap_or(DEFAULT_TEXT_WIDTH);
-        let double_spacing = settings.get("ui.line_spacing") == Some("double");
-        let ruler = settings.get("ui.ruler") == Some("true");
         let mut b = Browser {
             title,
             title_path: display_path(title_path),
@@ -201,13 +175,8 @@ impl<'a> Browser<'a> {
             pending_anchor: None,
             placed: None,
             anchor_cache: AnchorCache::default(),
-            themes,
-            theme: current,
+            prefs: Prefs::load(&settings),
             overlay: None,
-            hide_page_markers,
-            text_width,
-            double_spacing,
-            ruler,
             settings,
             saved_place: None,
             status: None,
@@ -222,7 +191,7 @@ impl<'a> Browser<'a> {
 
     fn render(&mut self, f: &mut Frame) {
         let area = f.area();
-        let theme = self.themes[self.theme].clone();
+        let theme = self.prefs.current_theme().clone();
         if too_small(f, theme.base) {
             return;
         }
@@ -338,7 +307,7 @@ impl<'a> Browser<'a> {
     /// Draws an empty bordered popup centred in `area` and returns its inner area. The keys in
     /// the hint, in the bottom border, can be clicked.
     fn popup(&self, f: &mut Frame, area: Rect, title: &str, hint: &str, width: usize, height: usize) -> Rect {
-        let theme = &self.themes[self.theme];
+        let theme = self.prefs.current_theme();
         let width = width.min(usize::from(area.width)) as u16;
         let height = height.min(usize::from(area.height).saturating_sub(2)).max(3).min(usize::from(area.height)) as u16;
         let rect = Rect::new(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2, width, height);
@@ -668,7 +637,7 @@ mod tests_with_data {
         b.on_key(key(KeyCode::Enter));
         assert!(b.reload.is_some());
         assert!(!b.place_unsaved());
-        assert_eq!(b.settings.get("data_folder").map(PathBuf::from), loc.title.parent().map(Path::to_path_buf));
+        assert_eq!(b.settings.data_folder().map(PathBuf::from), loc.title.parent().map(Path::to_path_buf));
     }
 
     #[test]

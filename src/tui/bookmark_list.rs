@@ -176,11 +176,11 @@ impl Browser<'_> {
     /// The 1-based line a bookmark is on when its chapter is shown `width` columns wide, matching
     /// the reader's footer. Chapter layouts are cached until a layout setting changes.
     fn bookmark_line_number(&mut self, b: &Bookmark, width: usize) -> usize {
-        let key = (width, self.hide_page_markers, self.double_spacing);
+        let key = (width, self.prefs.hide_page_markers, self.prefs.double_spacing);
         if self.anchor_cache.key != key {
             self.anchor_cache = AnchorCache { key, chapters: HashMap::new() };
         }
-        let (title, hide, double) = (self.title, self.hide_page_markers, self.double_spacing);
+        let (title, hide, double) = (self.title, self.prefs.hide_page_markers, self.prefs.double_spacing);
         let anchors = self
             .anchor_cache
             .chapters

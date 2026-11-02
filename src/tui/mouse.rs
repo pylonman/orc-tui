@@ -222,7 +222,7 @@ impl Browser<'_> {
         let sel = match &mut self.overlay {
             Some(Overlay::Options { sel }) => sel,
             // Highlighting a theme previews it, as moving to it does.
-            Some(Overlay::Themes { .. }) => &mut self.theme,
+            Some(Overlay::Themes { .. }) => &mut self.prefs.theme,
             Some(Overlay::Bookmarks) => &mut self.bookmark_tree.sel,
             Some(Overlay::Results) => match &mut self.search {
                 Some(s) => &mut s.tree.sel,
@@ -474,14 +474,14 @@ mod tests {
         let mut b = Browser::new(&title, Path::new("OBJ.aaa"), vec![folder("A", vec![])], Settings::default());
         b.on_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
         // A checkbox ticks with one click; other rows are highlighted first, then opened.
-        let ruler = b.ruler;
+        let ruler = b.prefs.ruler;
         click_on(&mut b, "Visual ruler");
-        assert_eq!(b.ruler, !ruler);
-        let width = b.text_width;
+        assert_eq!(b.prefs.ruler, !ruler);
+        let width = b.prefs.text_width;
         click_on(&mut b, "Text width");
-        assert_eq!(b.text_width, width, "the first click only highlights");
+        assert_eq!(b.prefs.text_width, width, "the first click only highlights");
         click_on(&mut b, "Text width");
-        assert_ne!(b.text_width, width);
+        assert_ne!(b.prefs.text_width, width);
         // Clicks outside the window do nothing.
         let (_, row) = spot(&mut b, "Text width");
         b.on_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 0, row, modifiers: KeyModifiers::NONE });
@@ -490,12 +490,12 @@ mod tests {
         // Themes: the first click previews, the second saves.
         b.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         b.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
-        let name = b.themes[1].name.clone();
+        let name = b.prefs.themes[1].name.clone();
         click_on(&mut b, &name);
-        assert_eq!(b.theme, 1);
+        assert_eq!(b.prefs.theme, 1);
         assert!(matches!(b.overlay, Some(Overlay::Themes { .. })));
         click_on(&mut b, &name);
         assert!(!matches!(b.overlay, Some(Overlay::Themes { .. })));
-        assert_eq!(b.theme, 1);
+        assert_eq!(b.prefs.theme, 1);
     }
 }

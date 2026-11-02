@@ -40,7 +40,7 @@ impl Browser<'_> {
             Some(Overlay::DataFolder) => return,
             // Previews the highlighted theme immediately.
             Some(Overlay::Themes { .. }) => {
-                self.theme = step(self.theme, delta, self.themes.len());
+                self.prefs.theme = step(self.prefs.theme, delta, self.prefs.themes.len());
                 return;
             }
             Some(Overlay::Options { sel }) => {
@@ -313,14 +313,14 @@ mod tests {
         let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
         let press = |b: &mut Browser, code| b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
         // Lists page 5 rows; g and G go to the ends.
-        b.theme = 0;
+        b.prefs.theme = 0;
         b.open_picker(false);
         press(&mut b, KeyCode::Char('x'));
-        assert_eq!(b.theme, 5.min(b.themes.len() - 1));
+        assert_eq!(b.prefs.theme, 5.min(b.prefs.themes.len() - 1));
         press(&mut b, KeyCode::Char('G'));
-        assert_eq!(b.theme, b.themes.len() - 1);
+        assert_eq!(b.prefs.theme, b.prefs.themes.len() - 1);
         press(&mut b, KeyCode::Home);
-        assert_eq!(b.theme, 0);
+        assert_eq!(b.prefs.theme, 0);
         press(&mut b, KeyCode::Esc);
         // The help pages a whole window.
         b.body_height = 20;
@@ -334,9 +334,9 @@ mod tests {
         press(&mut b, KeyCode::Char('o'));
         let ruler = option_index(Opt::Ruler);
         b.overlay = Some(Overlay::Options { sel: ruler });
-        let before = b.ruler;
+        let before = b.prefs.ruler;
         press(&mut b, KeyCode::Char(' '));
-        assert_eq!(b.ruler, !before);
+        assert_eq!(b.prefs.ruler, !before);
         for code in [KeyCode::Char('x'), KeyCode::PageDown, KeyCode::End, KeyCode::Char('g')] {
             press(&mut b, code);
             assert!(matches!(b.overlay, Some(Overlay::Options { sel }) if sel == ruler), "{code:?}");

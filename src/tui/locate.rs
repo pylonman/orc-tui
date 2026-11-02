@@ -10,9 +10,9 @@ use ratatui::style::Style;
 use ratatui::widgets::{Block, Paragraph};
 use std::io;
 use std::path::{Path, PathBuf};
-use super::{load_themes, APP_NAME, Browser, Overlay};
+use super::{APP_NAME, Browser, Overlay};
 use super::mouse::Target;
-use super::options::{option_index, Opt};
+use super::options::{option_index, Opt, Prefs};
 use super::theme::Theme;
 use super::widgets::{row_rect, too_small, unofficial_tag, wrap_plain, TextInput};
 
@@ -47,7 +47,7 @@ fn open_data(input: &str) -> Result<(Title, TitleLocation), String> {
 /// next time.
 fn remember_data_folder(settings: &mut Settings, loc: &TitleLocation) -> io::Result<()> {
     let folder = loc.title.parent().unwrap_or(&loc.title);
-    settings.set("data_folder", &folder.to_string_lossy());
+    settings.set_data_folder(&folder.to_string_lossy());
     settings.save().map(|_| ())
 }
 
@@ -55,7 +55,7 @@ fn remember_data_folder(settings: &mut Settings, loc: &TitleLocation) -> io::Res
 /// Each folder appears once, though e.g. the current and the program's folder are often the same.
 pub(super) fn data_search_folders(settings: &Settings) -> impl Iterator<Item = PathBuf> {
     let mut seen = Vec::new();
-    settings.get("data_folder").map(PathBuf::from).into_iter().chain(library::default_search_folders()).filter(move |p| {
+    settings.data_folder().map(PathBuf::from).into_iter().chain(library::default_search_folders()).filter(move |p| {
         let new = !seen.contains(p);
         if new {
             seen.push(p.clone());
@@ -115,10 +115,10 @@ impl Browser<'_> {
 /// choice) or the user quits with Esc.
 pub(super) fn locate_screen(terminal: &mut DefaultTerminal) -> io::Result<Option<(Title, TitleLocation)>> {
     let mut settings = Settings::load();
-    let (themes, current) = load_themes(&settings);
-    let theme = &themes[current];
+    let prefs = Prefs::load(&settings);
+    let theme = prefs.current_theme();
     let searched: Vec<String> = data_search_folders(&settings).map(|p| display_path(&p)).collect();
-    let mut input = TextInput::new(settings.get("data_folder").unwrap_or_default());
+    let mut input = TextInput::new(settings.data_folder().unwrap_or_default());
     let mut message: Option<String> = None;
     loop {
         terminal.draw(|f| {
@@ -205,7 +205,7 @@ mod tests {
         // The saved folder is also the current one, as when it was found there last time.
         let cwd = std::env::current_dir().unwrap();
         let mut settings = Settings::default();
-        settings.set("data_folder", &cwd.to_string_lossy());
+        settings.set_data_folder(&cwd.to_string_lossy());
         let folders: Vec<_> = data_search_folders(&settings).collect();
         assert_eq!(folders[0], cwd);
         assert_eq!(folders.iter().filter(|&f| *f == cwd).count(), 1);

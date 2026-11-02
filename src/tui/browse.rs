@@ -182,7 +182,7 @@ impl Browser<'_> {
         }
         self.highlight_matches(f, column, theme);
         // The ruler: faint lines one column outside each edge of the text.
-        if self.ruler && column.x >= body.x + 2 {
+        if self.prefs.ruler && column.x >= body.x + 2 {
             let right = column.x + width + 1;
             for y in body.y..body.y + body.height {
                 f.buffer_mut().set_string(column.x - 2, y, "│", theme.rule);
@@ -207,7 +207,7 @@ impl Browser<'_> {
     pub(super) fn relayout(&mut self, width: usize) {
         // Keep the same text at the top when the terminal is resized or page markers toggled.
         let anchor = self.pending_anchor.take().or_else(|| (!self.lines.is_empty()).then(|| self.current_anchor()));
-        self.lines = reader_lines(self.title, &self.paragraphs, width, self.hide_page_markers, self.double_spacing);
+        self.lines = reader_lines(self.title, &self.paragraphs, width, self.prefs.hide_page_markers, self.prefs.double_spacing);
         self.layout_width = Some(width);
         self.scroll = anchor.map_or(0, |a| self.line_of(a));
         self.placed = anchor.map(|a| (self.scroll, a));
