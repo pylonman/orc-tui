@@ -38,8 +38,7 @@ fn open_data(input: &str) -> Result<(Title, TitleLocation), String> {
     let path = expand_home(input);
     // In full, so the folder remembered still points here when started from another folder.
     let path = std::path::absolute(&path).unwrap_or(path);
-    let loc = library::locate_title(&path)
-        .ok_or_else(|| format!("No OBJ.aaa / CNT.IDX found in {}", display_path(&path)))?;
+    let loc = library::locate_title(&path).ok_or_else(|| format!("No OBJ.aaa / CNT.IDX found in {}", display_path(&path)))?;
     let title = Title::open(&loc.title).map_err(|e| format!("Couldn't read {}: {e}", display_path(&loc.title)))?;
     Ok((title, loc))
 }
@@ -56,18 +55,13 @@ fn remember_data_folder(settings: &mut Settings, loc: &TitleLocation) -> io::Res
 /// Each folder appears once, though e.g. the current and the program's folder are often the same.
 pub(super) fn data_search_folders(settings: &Settings) -> impl Iterator<Item = PathBuf> {
     let mut seen = Vec::new();
-    settings
-        .get("data_folder")
-        .map(PathBuf::from)
-        .into_iter()
-        .chain(library::default_search_folders())
-        .filter(move |p| {
-            let new = !seen.contains(p);
-            if new {
-                seen.push(p.clone());
-            }
-            new
-        })
+    settings.get("data_folder").map(PathBuf::from).into_iter().chain(library::default_search_folders()).filter(move |p| {
+        let new = !seen.contains(p);
+        if new {
+            seen.push(p.clone());
+        }
+        new
+    })
 }
 
 /// Shortens a path under the home directory to "~/...".

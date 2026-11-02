@@ -372,12 +372,8 @@ impl Browser<'_> {
     pub(super) fn highlight_matches(&self, f: &mut Frame, column: Rect, theme: &Theme) {
         let Some(s) = &self.search else { return };
         let Some(&topic) = self.chapters.get(self.chapter) else { return };
-        let hits: Vec<(usize, &Hit)> = s
-            .hits
-            .iter()
-            .enumerate()
-            .filter(|(_, h)| h.topic == topic && h.group.eq_ignore_ascii_case(&self.book_group))
-            .collect();
+        let hits: Vec<(usize, &Hit)> =
+            s.hits.iter().enumerate().filter(|(_, h)| h.topic == topic && h.group.eq_ignore_ascii_case(&self.book_group)).collect();
         if hits.is_empty() {
             return;
         }

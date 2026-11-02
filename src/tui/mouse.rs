@@ -217,7 +217,8 @@ impl Browser<'_> {
 
     /// A click on row `i` of the open window's list.
     fn click_row(&mut self, i: usize) {
-        let checkbox = matches!(self.overlay, Some(Overlay::Options { .. })) && matches!(OPTIONS.get(i), Some(Opt::Ruler | Opt::HidePageMarkers));
+        let checkbox =
+            matches!(self.overlay, Some(Overlay::Options { .. })) && matches!(OPTIONS.get(i), Some(Opt::Ruler | Opt::HidePageMarkers));
         let sel = match &mut self.overlay {
             Some(Overlay::Options { sel }) => sel,
             // Highlighting a theme previews it, as moving to it does.
@@ -373,10 +374,8 @@ mod tests {
     #[test]
     fn hints_name_the_keys_they_press() {
         let text = " Enter find · Esc/o close · ↑↓ move · n/N next/prev match · Del/r remove ";
-        let named: Vec<(String, KeyCode)> = hint_keys(text, " · ")
-            .into_iter()
-            .map(|(start, width, k)| (text.chars().skip(start).take(width).collect(), k.code))
-            .collect();
+        let named: Vec<(String, KeyCode)> =
+            hint_keys(text, " · ").into_iter().map(|(start, width, k)| (text.chars().skip(start).take(width).collect(), k.code)).collect();
         let expect = [
             ("Enter", KeyCode::Enter),
             ("find", KeyCode::Enter),

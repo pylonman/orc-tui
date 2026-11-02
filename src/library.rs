@@ -39,9 +39,7 @@ pub fn find_no_case(dir: &Path, name: &str) -> Option<PathBuf> {
 
 fn read_lines(path: &Path) -> Vec<Vec<u8>> {
     let Ok(data) = fs::read(path) else { return Vec::new() };
-    data.split(|&b| b == b'\n')
-        .map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec())
-        .collect()
+    data.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec()).collect()
 }
 
 /// Finds OBJ.aaa and CNT.IDX, which must both be in the folder. A file path stands for the

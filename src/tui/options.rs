@@ -38,15 +38,8 @@ pub(super) enum Opt {
 }
 
 /// The options menu, in display order.
-pub(super) const OPTIONS: [Opt; 7] = [
-    Opt::Theme,
-    Opt::TextWidth,
-    Opt::LineSpacing,
-    Opt::Ruler,
-    Opt::HidePageMarkers,
-    Opt::DataFolder,
-    Opt::About,
-];
+pub(super) const OPTIONS: [Opt; 7] =
+    [Opt::Theme, Opt::TextWidth, Opt::LineSpacing, Opt::Ruler, Opt::HidePageMarkers, Opt::DataFolder, Opt::About];
 
 pub(super) fn option_index(o: Opt) -> usize {
     OPTIONS.iter().position(|&x| x == o).unwrap_or(0)
@@ -67,9 +60,7 @@ impl Browser<'_> {
             let text = match opt {
                 Opt::Theme => spread(" Theme", &format!("‹ {} › ", self.themes[self.theme].name)),
                 Opt::TextWidth => spread(" Text width", &format!("‹ {} › ", TEXT_WIDTHS[self.text_width].2)),
-                Opt::LineSpacing => {
-                    spread(" Line spacing", &format!("‹ {} › ", if self.double_spacing { "Double" } else { "Single" }))
-                }
+                Opt::LineSpacing => spread(" Line spacing", &format!("‹ {} › ", if self.double_spacing { "Double" } else { "Single" })),
                 Opt::Ruler => format!(" [{}] Visual ruler", check(self.ruler)),
                 Opt::HidePageMarkers => format!(" [{}] Hide page markers", check(self.hide_page_markers)),
                 Opt::DataFolder => {

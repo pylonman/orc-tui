@@ -15,6 +15,7 @@ use super::theme::Theme;
 use super::widgets::{row_rect, wrap_plain};
 
 /// The help window: sections of (keys, what they do), moving around first.
+#[rustfmt::skip]
 const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Moving around",
@@ -178,7 +179,9 @@ impl Browser<'_> {
                     }
                 } else {
                     lines.push(Line::styled(*keys, keys_style));
-                    lines.extend(wrap_plain(what, width.saturating_sub(2).max(1)).into_iter().map(|t| Line::styled(format!("  {t}"), theme.popup)));
+                    lines.extend(
+                        wrap_plain(what, width.saturating_sub(2).max(1)).into_iter().map(|t| Line::styled(format!("  {t}"), theme.popup)),
+                    );
                 }
             }
         }

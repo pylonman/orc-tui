@@ -265,9 +265,16 @@ mod tests {
 
     #[test]
     fn bookmarks_are_listed_in_library_order() {
-        let book = |id: &str, group: &str| LibraryEntry { id: id.into(), kind: '1', group: group.into(), label: group.into(), children: vec![] };
+        let book =
+            |id: &str, group: &str| LibraryEntry { id: id.into(), kind: '1', group: group.into(), label: group.into(), children: vec![] };
         let library = vec![
-            LibraryEntry { id: "1".into(), kind: '+', group: String::new(), label: "F".into(), children: vec![book("1.1", "WE"), book("1.2", "AS")] },
+            LibraryEntry {
+                id: "1".into(),
+                kind: '+',
+                group: String::new(),
+                label: "F".into(),
+                children: vec![book("1.1", "WE"), book("1.2", "AS")],
+            },
             book("2", "TF"),
         ];
         let mark = |book: &str, topic, anchor| Bookmark { book: book.into(), topic, anchor, excerpt: String::new() };
