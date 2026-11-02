@@ -65,7 +65,7 @@ impl Browser<'_> {
                 return;
             }
             Some(Overlay::Bookmarks) => {
-                let order = bookmark_order(&self.library, &self.bookmarks);
+                let order = bookmark_order(&self.library.entries, &self.bookmarks);
                 let rows = self.bookmark_tree.rows(&bookmark_keys(&self.bookmarks, &order)).len();
                 self.bookmark_tree.sel = step(self.bookmark_tree.sel, delta, rows);
                 return;
@@ -73,8 +73,8 @@ impl Browser<'_> {
             None => {}
         }
         match self.view {
-            View::Library => self.row_sel = step(self.row_sel, delta, self.rows.len()),
-            View::Chapters => self.chapter_sel = step(self.chapter_sel, delta, self.chapters.len()),
+            View::Library => self.library.sel = step(self.library.sel, delta, self.library.rows.len()),
+            View::Chapters => self.book.sel = step(self.book.sel, delta, self.book.chapters.len()),
             View::Reader => {
                 self.reader.scroll = (self.reader.scroll as i64 + delta).clamp(0, self.max_scroll() as i64) as usize;
             }
@@ -217,7 +217,7 @@ impl Browser<'_> {
             }
             View::Chapters => {
                 if forward {
-                    if self.open_chapter(self.chapter_sel as i64) {
+                    if self.open_chapter(self.book.sel as i64) {
                         self.save_place();
                     }
                 } else if back {
@@ -240,7 +240,7 @@ impl Browser<'_> {
                     self.view = View::Library;
                 } else if left || backspace {
                     self.save_place();
-                    self.chapter_sel = self.reader.chapter;
+                    self.book.sel = self.reader.chapter;
                     self.view = View::Chapters;
                 }
             }
@@ -353,12 +353,12 @@ mod tests {
         let book = LibraryEntry { id: "A.1.1".into(), kind: '1', group: "ATLAS".into(), label: "Atlas".into(), children: vec![] };
         let library = vec![folder("A", vec![folder("A.1", vec![book])]), folder("B", vec![])];
         let mut b = Browser::new(&title, Path::new("OBJ.aaa"), library, Settings::default());
-        b.collapsed.extend(["A".to_string(), "A.1".to_string(), "B".to_string()]);
+        b.library.collapsed.extend(["A".to_string(), "A.1".to_string(), "B".to_string()]);
         b.rebuild_rows();
-        assert_eq!(b.rows.len(), 2);
+        assert_eq!(b.library.rows.len(), 2);
         let i = b.book_row("atlas").expect("the book's row");
-        assert_eq!(b.rows[i].id, "A.1.1");
-        assert!(b.collapsed.contains("B"), "other folders stay as they were");
+        assert_eq!(b.library.rows[i].id, "A.1.1");
+        assert!(b.library.collapsed.contains("B"), "other folders stay as they were");
         assert_eq!(b.book_row("NOPE"), None);
     }
 }

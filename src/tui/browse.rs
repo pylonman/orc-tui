@@ -14,6 +14,35 @@ use super::bookmark_list::BOOKMARK_MARK;
 use super::theme::Theme;
 use super::widgets::{follow, row_rect};
 
+/// The library screen: the folders and books listed in CNT.IDX, with folders that open and close.
+#[derive(Default)]
+pub(super) struct Library {
+    pub(super) entries: Vec<LibraryEntry>,
+    /// The rows on screen: `entries`, less the contents of closed folders.
+    pub(super) rows: Vec<Row>,
+    /// Ids of the closed folders.
+    pub(super) collapsed: HashSet<String>,
+    /// The highlighted row.
+    pub(super) sel: usize,
+    /// The row at the top of the screen.
+    pub(super) top: usize,
+}
+
+/// The open book and its chapter list.
+#[derive(Default)]
+pub(super) struct Book {
+    /// Its name in the library.
+    pub(super) label: String,
+    /// Group name in the title.
+    pub(super) group: String,
+    /// Topic numbers of its chapters.
+    pub(super) chapters: Vec<i32>,
+    /// The highlighted chapter.
+    pub(super) sel: usize,
+    /// The chapter at the top of the screen.
+    pub(super) top: usize,
+}
+
 /// The open chapter: its text, laid out for the screen, and where it is scrolled to.
 #[derive(Default)]
 pub(super) struct Reader {
@@ -147,9 +176,9 @@ impl Browser<'_> {
                 }
             }
         }
-        self.rows.clear();
-        walk(&self.library, 0, &self.collapsed, &mut self.rows);
-        self.row_sel = self.row_sel.min(self.rows.len().saturating_sub(1));
+        self.library.rows.clear();
+        walk(&self.library.entries, 0, &self.library.collapsed, &mut self.library.rows);
+        self.library.sel = self.library.sel.min(self.library.rows.len().saturating_sub(1));
     }
 
     /// Style for list row `i`. Every other row gets the theme's stripe (a slightly lighter or
@@ -167,29 +196,29 @@ impl Browser<'_> {
     }
 
     pub(super) fn render_library(&mut self, f: &mut Frame, body: Rect, theme: &Theme) {
-        follow(self.row_sel, self.body_height, &mut self.row_top);
-        for (k, i) in (self.row_top..self.rows.len()).take(self.body_height).enumerate() {
-            let r = &self.rows[i];
+        follow(self.library.sel, self.body_height, &mut self.library.top);
+        for (k, i) in (self.library.top..self.library.rows.len()).take(self.body_height).enumerate() {
+            let r = &self.library.rows[i];
             let folder = r.kind == '+';
-            let mark = match (folder, self.collapsed.contains(&r.id)) {
+            let mark = match (folder, self.library.collapsed.contains(&r.id)) {
                 (false, _) => "  ",
                 (true, true) => "▸ ",
                 (true, false) => "▾ ",
             };
             let text = format!("{}{}{}", " ".repeat(r.depth * 2 + 1), mark, r.label);
-            let style = Self::row_style(theme, i, i == self.row_sel, folder);
+            let style = Self::row_style(theme, i, i == self.library.sel, folder);
             f.render_widget(Paragraph::new(text).style(style), row_rect(body, k));
         }
     }
 
     pub(super) fn render_chapters(&mut self, f: &mut Frame, body: Rect, theme: &Theme) {
-        follow(self.chapter_sel, self.body_height, &mut self.chapter_top);
-        for (k, i) in (self.chapter_top..self.chapters.len()).take(self.body_height).enumerate() {
-            let label = self.title.topic(self.chapters[i]).map(chapter_label).unwrap_or_default();
-            let style = Self::row_style(theme, i, i == self.chapter_sel, false);
+        follow(self.book.sel, self.body_height, &mut self.book.top);
+        for (k, i) in (self.book.top..self.book.chapters.len()).take(self.body_height).enumerate() {
+            let label = self.title.topic(self.book.chapters[i]).map(chapter_label).unwrap_or_default();
+            let style = Self::row_style(theme, i, i == self.book.sel, false);
             f.render_widget(Paragraph::new(format!("  {label}")).style(style), row_rect(body, k));
         }
-        if self.chapters.is_empty() {
+        if self.book.chapters.is_empty() {
             f.render_widget(Paragraph::new("  (this book has no topics)").style(theme.footer), row_rect(body, 0));
         }
     }
@@ -241,11 +270,11 @@ impl Browser<'_> {
     }
 
     pub(super) fn open_row(&mut self) {
-        let Some(row) = self.rows.get(self.row_sel) else { return };
+        let Some(row) = self.library.rows.get(self.library.sel) else { return };
         if row.kind == '+' {
             let id = row.id.clone();
-            if !self.collapsed.remove(&id) {
-                self.collapsed.insert(id);
+            if !self.library.collapsed.remove(&id) {
+                self.library.collapsed.insert(id);
             }
             self.rebuild_rows();
             return;
@@ -257,11 +286,8 @@ impl Browser<'_> {
     /// Shows a book's chapter list. Returns false if the title has no such group.
     fn open_book(&mut self, group: &str, label: &str) -> bool {
         let Some(g) = self.title.group(group) else { return false };
-        self.book_group = g.name.clone();
-        self.book_label = label.to_string();
-        self.chapters = (g.first..=g.last).filter(|&n| self.title.topic(n).is_some()).collect();
-        self.chapter_sel = 0;
-        self.chapter_top = 0;
+        let chapters = (g.first..=g.last).filter(|&n| self.title.topic(n).is_some()).collect();
+        self.book = Book { label: label.to_string(), group: g.name.clone(), chapters, ..Book::default() };
         self.view = View::Chapters;
         true
     }
@@ -277,7 +303,7 @@ impl Browser<'_> {
                 }
             })
         }
-        find(&self.library, group).unwrap_or_else(|| group.to_string())
+        find(&self.library.entries, group).unwrap_or_else(|| group.to_string())
     }
 
     /// The text position at the top of line `line`: the first word on it, or on the next line
@@ -329,13 +355,13 @@ impl Browser<'_> {
             return false;
         }
         self.open_book(group, &label);
-        let Some(index) = self.chapters.iter().position(|&t| t == topic) else { return false };
+        let Some(index) = self.book.chapters.iter().position(|&t| t == topic) else { return false };
         self.open_chapter(index as i64);
-        self.chapter_sel = index;
+        self.book.sel = index;
         self.reader.pending_anchor = Some(anchor);
         // Highlight the book in the library so Esc lands on it.
         if let Some(i) = self.book_row(group) {
-            self.row_sel = i;
+            self.library.sel = i;
         }
         true
     }
@@ -357,46 +383,46 @@ impl Browser<'_> {
             })
         }
         let mut path = Vec::new();
-        if folders(&self.library, group, &mut path) {
+        if folders(&self.library.entries, group, &mut path) {
             let mut opened = false;
             for id in &path {
-                opened |= self.collapsed.remove(id);
+                opened |= self.library.collapsed.remove(id);
             }
             if opened {
                 self.rebuild_rows();
             }
         }
-        self.rows.iter().position(|r| r.kind != '+' && r.group.eq_ignore_ascii_case(group))
+        self.library.rows.iter().position(|r| r.kind != '+' && r.group.eq_ignore_ascii_case(group))
     }
 
     /// Opens a closed folder (an open one is left alone) or opens a book.
     pub(super) fn expand_row(&mut self) {
-        let Some(row) = self.rows.get(self.row_sel) else { return };
+        let Some(row) = self.library.rows.get(self.library.sel) else { return };
         if row.kind != '+' {
             self.open_row();
-        } else if self.collapsed.remove(&row.id) {
+        } else if self.library.collapsed.remove(&row.id) {
             self.rebuild_rows();
         }
     }
 
     /// On a book, jumps to its folder; on an open folder, collapses it.
     pub(super) fn collapse_row(&mut self) {
-        let Some(row) = self.rows.get(self.row_sel) else { return };
-        if row.kind == '+' && row.has_children && !self.collapsed.contains(&row.id) {
-            self.collapsed.insert(row.id.clone());
+        let Some(row) = self.library.rows.get(self.library.sel) else { return };
+        if row.kind == '+' && row.has_children && !self.library.collapsed.contains(&row.id) {
+            self.library.collapsed.insert(row.id.clone());
             self.rebuild_rows();
             return;
         }
         let depth = row.depth;
-        if let Some(parent) = (0..self.row_sel).rev().find(|&i| self.rows[i].depth < depth) {
-            self.row_sel = parent;
+        if let Some(parent) = (0..self.library.sel).rev().find(|&i| self.library.rows[i].depth < depth) {
+            self.library.sel = parent;
         }
     }
 
     /// Opens chapter `index` of the open book; returns false if there is no such chapter.
     pub(super) fn open_chapter(&mut self, index: i64) -> bool {
         let Ok(index) = usize::try_from(index) else { return false };
-        let Some(&topic) = self.chapters.get(index) else { return false };
+        let Some(&topic) = self.book.chapters.get(index) else { return false };
         self.reader = Reader { chapter: index, paragraphs: self.title.text(topic), ..Reader::default() };
         self.view = View::Reader;
         true

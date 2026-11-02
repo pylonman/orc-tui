@@ -63,15 +63,15 @@ pub(super) struct AnchorCache {
 impl Browser<'_> {
     /// Bookmarks of the open chapter whose line is on screen: (index in the list, screen row).
     pub(super) fn visible_bookmarks(&self) -> Vec<(usize, usize)> {
-        if self.view != View::Reader || self.chapters.is_empty() || self.reader.lines.is_empty() {
+        if self.view != View::Reader || self.book.chapters.is_empty() || self.reader.lines.is_empty() {
             return Vec::new();
         }
-        let topic = self.chapters[self.reader.chapter];
+        let topic = self.book.chapters[self.reader.chapter];
         let mut out: Vec<(usize, usize)> = self
             .bookmarks
             .iter()
             .enumerate()
-            .filter(|(_, b)| b.topic == topic && b.book.eq_ignore_ascii_case(&self.book_group))
+            .filter(|(_, b)| b.topic == topic && b.book.eq_ignore_ascii_case(&self.book.group))
             .map(|(i, b)| (i, self.line_of(b.anchor)))
             .filter(|&(_, l)| l >= self.reader.scroll && l < self.reader.scroll + self.body_height)
             .map(|(i, l)| (i, l - self.reader.scroll))
@@ -99,7 +99,7 @@ impl Browser<'_> {
     /// The `b` key while reading: removes the bookmark whose star is showing (the one nearest
     /// the top if there are several), or bookmarks the top of the screen.
     pub(super) fn toggle_bookmark(&mut self) {
-        if self.chapters.is_empty() {
+        if self.book.chapters.is_empty() {
             return;
         }
         if let Some(&(index, _)) = self.visible_bookmarks().first() {
@@ -111,8 +111,8 @@ impl Browser<'_> {
             return;
         }
         let mark = Bookmark {
-            book: self.book_group.clone(),
-            topic: self.chapters[self.reader.chapter],
+            book: self.book.group.clone(),
+            topic: self.book.chapters[self.reader.chapter],
             anchor: self.current_anchor(),
             excerpt: self.excerpt(),
         };
@@ -135,7 +135,7 @@ impl Browser<'_> {
 
     /// Opens the bookmarks list with its books closed (unless there is only one).
     pub(super) fn open_bookmarks(&mut self) {
-        let order = bookmark_order(&self.library, &self.bookmarks);
+        let order = bookmark_order(&self.library.entries, &self.bookmarks);
         self.bookmark_tree = Tree::default();
         self.bookmark_tree.open_single(&bookmark_keys(&self.bookmarks, &order));
         self.overlay = Some(Overlay::Bookmarks);
@@ -152,7 +152,7 @@ impl Browser<'_> {
     /// Keys in the bookmarks list, after moving and paging.
     pub(super) fn on_bookmarks_key(&mut self, k: &KeyEvent) {
         let (_, _, left, right) = directions(k);
-        let order = bookmark_order(&self.library, &self.bookmarks);
+        let order = bookmark_order(&self.library.entries, &self.bookmarks);
         let keys = bookmark_keys(&self.bookmarks, &order);
         let enter = k.code == KeyCode::Enter;
         match k.code {
@@ -194,7 +194,7 @@ impl Browser<'_> {
         let n = self.bookmarks.len();
         let title = if n == 0 { "Bookmarks".to_string() } else { format!("Bookmarks ({n})") };
         // Owned, as line numbers below need &mut self.
-        let order = bookmark_order(&self.library, &self.bookmarks);
+        let order = bookmark_order(&self.library.entries, &self.bookmarks);
         let owned: Vec<(String, i32)> = order.iter().map(|&i| (self.bookmarks[i].book.clone(), self.bookmarks[i].topic)).collect();
         let keys: Vec<(&str, i32)> = owned.iter().map(|(b, t)| (b.as_str(), *t)).collect();
         let rows = self.bookmark_tree.rows(&keys);
