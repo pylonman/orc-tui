@@ -139,6 +139,15 @@ impl Settings {
         self.values.insert(key.to_string(), value.to_string());
     }
 
+    /// The folder the data was opened from last time.
+    pub fn data_folder(&self) -> Option<&str> {
+        self.get("data_folder")
+    }
+
+    pub fn set_data_folder(&mut self, folder: &str) {
+        self.set("data_folder", folder);
+    }
+
     /// Writes the settings file (via a temporary file, so a crash can't leave it half-written)
     /// and returns its path.
     pub fn save(&self) -> io::Result<PathBuf> {

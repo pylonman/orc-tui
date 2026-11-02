@@ -6,11 +6,12 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use crate::settings::Settings;
 use super::{Browser, Overlay};
 use super::input::{closes, directions};
 use super::locate::display_path;
 use super::mouse::Target;
-use super::theme::Theme;
+use super::theme::{self, ColorMode, Theme};
 use super::widgets::{cut_end, follow, row_rect, TextInput};
 
 /// Reading column widths offered in the options menu: (settings value, columns, label).
@@ -23,7 +24,57 @@ pub(super) const TEXT_WIDTHS: [(&str, Option<usize>, &str); 4] = [
 ];
 
 /// "wide", the original fixed width.
-pub(super) const DEFAULT_TEXT_WIDTH: usize = 2;
+const DEFAULT_TEXT_WIDTH: usize = 2;
+
+/// The settings the options menu changes, saved in the `[ui]` group of the settings file. These
+/// two functions are the only places that know their names and values there.
+pub(super) struct Prefs {
+    pub(super) themes: Vec<Theme>,
+    /// Index into `themes`.
+    pub(super) theme: usize,
+    /// Index into TEXT_WIDTHS.
+    pub(super) text_width: usize,
+    pub(super) double_spacing: bool,
+    /// Faint lines marking the edges of the reading column.
+    pub(super) ruler: bool,
+    pub(super) hide_page_markers: bool,
+}
+
+impl Prefs {
+    /// Reads the preferences from the settings; missing or unknown values give the defaults.
+    /// `ui.colors` (truecolor or 256) overrides the detected colour support; it isn't in the menu.
+    pub(super) fn load(settings: &Settings) -> Prefs {
+        let mode = match settings.get("ui.colors") {
+            Some("truecolor" | "24bit") => ColorMode::TrueColor,
+            Some("256") => ColorMode::Indexed256,
+            _ => ColorMode::detect(),
+        };
+        let themes = theme::all(mode);
+        let theme = settings.get("ui.theme").and_then(|name| themes.iter().position(|t| t.name.eq_ignore_ascii_case(name))).unwrap_or(0);
+        Prefs {
+            themes,
+            theme,
+            text_width: settings.get("ui.text_width").and_then(|v| TEXT_WIDTHS.iter().position(|w| w.0 == v)).unwrap_or(DEFAULT_TEXT_WIDTH),
+            double_spacing: settings.get("ui.line_spacing") == Some("double"),
+            ruler: settings.get("ui.ruler") == Some("true"),
+            hide_page_markers: settings.get("ui.hide_page_markers") == Some("true"),
+        }
+    }
+
+    /// Puts the preferences into `settings`, ready to be saved.
+    fn store(&self, settings: &mut Settings) {
+        let flag = |on: bool| if on { "true" } else { "false" };
+        settings.set("ui.theme", &self.current_theme().name);
+        settings.set("ui.text_width", TEXT_WIDTHS[self.text_width].0);
+        settings.set("ui.line_spacing", if self.double_spacing { "double" } else { "single" });
+        settings.set("ui.ruler", flag(self.ruler));
+        settings.set("ui.hide_page_markers", flag(self.hide_page_markers));
+    }
+
+    pub(super) fn current_theme(&self) -> &Theme {
+        &self.themes[self.theme]
+    }
+}
 
 /// Entries of the options menu.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,11 +109,13 @@ impl Browser<'_> {
         let top = (sel + 1).saturating_sub(usize::from(inner.height));
         for (i, opt) in OPTIONS.iter().enumerate().skip(top) {
             let text = match opt {
-                Opt::Theme => spread(" Theme", &format!("‹ {} › ", self.themes[self.theme].name)),
-                Opt::TextWidth => spread(" Text width", &format!("‹ {} › ", TEXT_WIDTHS[self.text_width].2)),
-                Opt::LineSpacing => spread(" Line spacing", &format!("‹ {} › ", if self.double_spacing { "Double" } else { "Single" })),
-                Opt::Ruler => format!(" [{}] Visual ruler", check(self.ruler)),
-                Opt::HidePageMarkers => format!(" [{}] Hide page markers", check(self.hide_page_markers)),
+                Opt::Theme => spread(" Theme", &format!("‹ {} › ", self.prefs.current_theme().name)),
+                Opt::TextWidth => spread(" Text width", &format!("‹ {} › ", TEXT_WIDTHS[self.prefs.text_width].2)),
+                Opt::LineSpacing => {
+                    spread(" Line spacing", &format!("‹ {} › ", if self.prefs.double_spacing { "Double" } else { "Single" }))
+                }
+                Opt::Ruler => format!(" [{}] Visual ruler", check(self.prefs.ruler)),
+                Opt::HidePageMarkers => format!(" [{}] Hide page markers", check(self.prefs.hide_page_markers)),
                 Opt::DataFolder => {
                     let shown = cut_end(&self.data_folder, width.saturating_sub(16).max(1));
                     spread(" Data folder", &format!("{shown} › "))
@@ -76,17 +129,17 @@ impl Browser<'_> {
     }
 
     pub(super) fn render_picker(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
-        let name_width = self.themes.iter().map(|t| t.name.chars().count()).max().unwrap_or(10);
-        let swatch_width = self.themes.iter().map(|t| t.swatch.len() * 2).max().unwrap_or(0).max(18);
+        let name_width = self.prefs.themes.iter().map(|t| t.name.chars().count()).max().unwrap_or(10);
+        let swatch_width = self.prefs.themes.iter().map(|t| t.swatch.len() * 2).max().unwrap_or(0).max(18);
         let width = (name_width + swatch_width + 7).max(44);
-        let inner = self.popup(f, area, "Theme", "↑↓ preview · Enter save · Esc cancel", width, self.themes.len() + 2);
+        let inner = self.popup(f, area, "Theme", "↑↓ preview · Enter save · Esc cancel", width, self.prefs.themes.len() + 2);
 
         let visible = usize::from(inner.height).max(1);
-        let sel = self.theme;
+        let sel = self.prefs.theme;
         let Some(Overlay::Themes { top, .. }) = self.overlay.as_mut() else { return };
         follow(sel, visible, top);
-        for (k, i) in (*top..self.themes.len()).take(visible).enumerate() {
-            let t = &self.themes[i];
+        for (k, i) in (*top..self.prefs.themes.len()).take(visible).enumerate() {
+            let t = &self.prefs.themes[i];
             let mut spans = vec![Span::raw(format!(" {:<name_width$}  ", t.name))];
             if t.swatch.is_empty() {
                 spans.push(Span::styled("terminal colours", theme.footer));
@@ -100,7 +153,7 @@ impl Browser<'_> {
     }
 
     pub(super) fn open_picker(&mut self, from_options: bool) {
-        self.overlay = Some(Overlay::Themes { original: self.theme, top: 0, from_options });
+        self.overlay = Some(Overlay::Themes { original: self.prefs.theme, top: 0, from_options });
     }
 
     /// Where the theme picker goes when it closes: back to the options menu, or nowhere.
@@ -112,8 +165,8 @@ impl Browser<'_> {
     /// Closes the picker, keeping the highlighted theme and saving it.
     fn commit_picker(&mut self) {
         self.after_picker();
-        let name = self.themes[self.theme].name.clone();
-        self.settings.set("ui.theme", &name);
+        let name = self.prefs.current_theme().name.clone();
+        self.prefs.store(&mut self.settings);
         self.status = Some(match self.settings.save() {
             Ok(path) => (format!("Theme \"{name}\" saved to {}", display_path(&path)), false),
             Err(e) => (format!("Couldn't save settings: {e}"), true),
@@ -123,7 +176,7 @@ impl Browser<'_> {
     /// Closes the picker and restores the theme that was active before it opened.
     fn cancel_picker(&mut self) {
         if let Some(Overlay::Themes { original, .. }) = self.overlay {
-            self.theme = original;
+            self.prefs.theme = original;
         }
         self.after_picker();
     }
@@ -165,9 +218,9 @@ impl Browser<'_> {
         }
     }
 
-    /// Saves one setting, reporting a failure in the footer.
-    fn save_setting(&mut self, key: &str, value: &str) {
-        self.settings.set(key, value);
+    /// Saves the preferences, reporting a failure in the footer.
+    fn save_prefs(&mut self) {
+        self.prefs.store(&mut self.settings);
         if let Err(e) = self.settings.save() {
             self.status = Some((format!("Couldn't save settings: {e}"), true));
         }
@@ -176,40 +229,39 @@ impl Browser<'_> {
     /// Width of the reading column for a terminal `term_width` columns wide.
     pub(super) fn reader_width(&self, term_width: u16) -> usize {
         let available = usize::from(term_width).saturating_sub(4);
-        TEXT_WIDTHS[self.text_width].1.map_or(available, |w| w.min(available))
+        TEXT_WIDTHS[self.prefs.text_width].1.map_or(available, |w| w.min(available))
     }
 
     fn toggle_page_markers(&mut self) {
-        self.hide_page_markers = !self.hide_page_markers;
-        self.save_setting("ui.hide_page_markers", if self.hide_page_markers { "true" } else { "false" });
+        self.prefs.hide_page_markers = !self.prefs.hide_page_markers;
+        self.save_prefs();
         // Re-wrap the open chapter; relayout keeps the same text at the top.
         self.layout_width = None;
     }
 
     /// Steps through the themes (wrapping round) from the options menu, and saves the choice.
     fn cycle_theme(&mut self, delta: isize) {
-        let n = self.themes.len() as isize;
-        self.theme = (self.theme as isize + delta).rem_euclid(n) as usize;
-        let name = self.themes[self.theme].name.clone();
-        self.save_setting("ui.theme", &name);
+        let n = self.prefs.themes.len() as isize;
+        self.prefs.theme = (self.prefs.theme as isize + delta).rem_euclid(n) as usize;
+        self.save_prefs();
     }
 
     /// Steps through the text widths (wrapping round); the reader re-wraps when next drawn.
     fn cycle_text_width(&mut self, delta: isize) {
         let n = TEXT_WIDTHS.len() as isize;
-        self.text_width = (self.text_width as isize + delta).rem_euclid(n) as usize;
-        self.save_setting("ui.text_width", TEXT_WIDTHS[self.text_width].0);
+        self.prefs.text_width = (self.prefs.text_width as isize + delta).rem_euclid(n) as usize;
+        self.save_prefs();
     }
 
     fn toggle_line_spacing(&mut self) {
-        self.double_spacing = !self.double_spacing;
-        self.save_setting("ui.line_spacing", if self.double_spacing { "double" } else { "single" });
+        self.prefs.double_spacing = !self.prefs.double_spacing;
+        self.save_prefs();
         self.layout_width = None;
     }
 
     fn toggle_ruler(&mut self) {
-        self.ruler = !self.ruler;
-        self.save_setting("ui.ruler", if self.ruler { "true" } else { "false" });
+        self.prefs.ruler = !self.prefs.ruler;
+        self.save_prefs();
     }
 }
 
@@ -234,6 +286,20 @@ mod tests {
     }
 
     #[test]
+    fn prefs_are_saved_and_loaded_unchanged() {
+        let mut settings = Settings::default();
+        settings.set("ui.colors", "256");
+        let mut prefs = Prefs::load(&settings);
+        let (theme, text_width) = (prefs.themes.len() - 1, TEXT_WIDTHS.len() - 1);
+        (prefs.theme, prefs.text_width, prefs.double_spacing, prefs.ruler, prefs.hide_page_markers) = (theme, text_width, true, true, true);
+        prefs.store(&mut settings);
+        let loaded = Prefs::load(&settings);
+        assert_eq!((loaded.theme, loaded.text_width), (theme, text_width));
+        assert!(loaded.double_spacing && loaded.ruler && loaded.hide_page_markers);
+        assert_eq!(settings.get("ui.colors"), Some("256"), "the colour override isn't in the menu, so it's kept as it was");
+    }
+
+    #[test]
     fn arrows_change_values_and_never_close_the_menu() {
         let title = Title::empty();
         let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
@@ -242,24 +308,24 @@ mod tests {
 
         // Checkboxes toggle with either arrow.
         select(&mut b, Opt::Ruler);
-        let ruler = b.ruler;
+        let ruler = b.prefs.ruler;
         press(&mut b, KeyCode::Right);
-        assert_eq!(b.ruler, !ruler);
+        assert_eq!(b.prefs.ruler, !ruler);
         press(&mut b, KeyCode::Left);
-        assert_eq!(b.ruler, ruler);
+        assert_eq!(b.prefs.ruler, ruler);
         select(&mut b, Opt::HidePageMarkers);
-        let hide = b.hide_page_markers;
+        let hide = b.prefs.hide_page_markers;
         press(&mut b, KeyCode::Char('a'));
-        assert_eq!(b.hide_page_markers, !hide);
+        assert_eq!(b.prefs.hide_page_markers, !hide);
         assert!(on_row(&b, Opt::HidePageMarkers), "← keeps the menu open");
 
         // Themes step both ways, wrapping round.
         select(&mut b, Opt::Theme);
-        let (n, first) = (b.themes.len(), b.theme);
+        let (n, first) = (b.prefs.themes.len(), b.prefs.theme);
         press(&mut b, KeyCode::Left);
-        assert_eq!(b.theme, (first + n - 1) % n);
+        assert_eq!(b.prefs.theme, (first + n - 1) % n);
         press(&mut b, KeyCode::Right);
-        assert_eq!(b.theme, first);
+        assert_eq!(b.prefs.theme, first);
         assert!(on_row(&b, Opt::Theme));
 
         // Rows that open something ignore ← and open with →; ← comes back.
