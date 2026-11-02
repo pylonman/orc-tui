@@ -131,6 +131,8 @@ struct Spec {
     blue: Rgb,
 }
 
+/// Dark themes first, then light ones from dimmest to brightest, so scrolling through the picker
+/// never flashes from dark to light and back.
 const SPECS: &[Spec] = &[
     Spec {
         name: "Midnight",
@@ -142,12 +144,6 @@ const SPECS: &[Spec] = &[
         name: "Solarized Dark",
         bg: hex(0x002b36), fg: hex(0x93a1a1), header: hex(0xeee8d5), folder: hex(0xb58900), item: hex(0x268bd2),
         muted: hex(0x586e75), link: hex(0x2aa198), sel_bg: hex(0x073642), sel_fg: hex(0xfdf6e3),
-        red: hex(0xdc322f), blue: hex(0x268bd2),
-    },
-    Spec {
-        name: "Solarized Light",
-        bg: hex(0xfdf6e3), fg: hex(0x586e75), header: hex(0x073642), folder: hex(0xb58900), item: hex(0x268bd2),
-        muted: hex(0x93a1a1), link: hex(0x2aa198), sel_bg: hex(0xeee8d5), sel_fg: hex(0x073642),
         red: hex(0xdc322f), blue: hex(0x268bd2),
     },
     Spec {
@@ -169,25 +165,6 @@ const SPECS: &[Spec] = &[
         red: hex(0xff5555), blue: hex(0xbd93f9),
     },
     Spec {
-        name: "Sepia",
-        bg: hex(0xf4ecd8), fg: hex(0x433422), header: hex(0x704214), folder: hex(0x8b4513), item: hex(0x5b4636),
-        muted: hex(0xa08f75), link: hex(0x2e6b8a), sel_bg: hex(0xe0d2b0), sel_fg: hex(0x2b2116),
-        red: hex(0xa33a2a), blue: hex(0x2e5a8a),
-    },
-    Spec {
-        name: "Paper",
-        bg: hex(0xfafafa), fg: hex(0x222222), header: hex(0x1a4c8b), folder: hex(0x9a5b00), item: hex(0x2457a6),
-        muted: hex(0x9a9a9a), link: hex(0x0b7a75), sel_bg: hex(0xdde7f5), sel_fg: hex(0x111111),
-        red: hex(0xb3261e), blue: hex(0x1f5fbf),
-    },
-    Spec {
-        // White pages, navy headings and green jumps.
-        name: "Classic",
-        bg: hex(0xffffff), fg: hex(0x000000), header: hex(0x000080), folder: hex(0x000080), item: hex(0x008000),
-        muted: hex(0x808080), link: hex(0x008000), sel_bg: hex(0x000080), sel_fg: hex(0xffffff),
-        red: hex(0xc00000), blue: hex(0x0000c0),
-    },
-    Spec {
         name: "Amber Terminal",
         bg: hex(0x1a1200), fg: hex(0xffb000), header: hex(0xffcc33), folder: hex(0xffcc33), item: hex(0xffb000),
         muted: hex(0x8a5f00), link: hex(0xffd966), sel_bg: hex(0xffb000), sel_fg: hex(0x1a1200),
@@ -204,6 +181,31 @@ const SPECS: &[Spec] = &[
         bg: hex(0x000000), fg: hex(0xffffff), header: hex(0xffff00), folder: hex(0x00ffff), item: hex(0xffffff),
         muted: hex(0xbfbfbf), link: hex(0x00ffff), sel_bg: hex(0xffff00), sel_fg: hex(0x000000),
         red: hex(0xff6060), blue: hex(0x80b0ff),
+    },
+    Spec {
+        name: "Sepia",
+        bg: hex(0xf4ecd8), fg: hex(0x433422), header: hex(0x704214), folder: hex(0x8b4513), item: hex(0x5b4636),
+        muted: hex(0xa08f75), link: hex(0x2e6b8a), sel_bg: hex(0xe0d2b0), sel_fg: hex(0x2b2116),
+        red: hex(0xa33a2a), blue: hex(0x2e5a8a),
+    },
+    Spec {
+        name: "Solarized Light",
+        bg: hex(0xfdf6e3), fg: hex(0x586e75), header: hex(0x073642), folder: hex(0xb58900), item: hex(0x268bd2),
+        muted: hex(0x93a1a1), link: hex(0x2aa198), sel_bg: hex(0xeee8d5), sel_fg: hex(0x073642),
+        red: hex(0xdc322f), blue: hex(0x268bd2),
+    },
+    Spec {
+        name: "Paper",
+        bg: hex(0xfafafa), fg: hex(0x222222), header: hex(0x1a4c8b), folder: hex(0x9a5b00), item: hex(0x2457a6),
+        muted: hex(0x9a9a9a), link: hex(0x0b7a75), sel_bg: hex(0xdde7f5), sel_fg: hex(0x111111),
+        red: hex(0xb3261e), blue: hex(0x1f5fbf),
+    },
+    Spec {
+        // White pages, navy headings and green jumps.
+        name: "Classic",
+        bg: hex(0xffffff), fg: hex(0x000000), header: hex(0x000080), folder: hex(0x000080), item: hex(0x008000),
+        muted: hex(0x808080), link: hex(0x008000), sel_bg: hex(0x000080), sel_fg: hex(0xffffff),
+        red: hex(0xc00000), blue: hex(0x0000c0),
     },
 ];
 
@@ -307,6 +309,12 @@ mod tests {
         for t in all(ColorMode::Indexed256).iter().skip(1) {
             assert_ne!(t.base.bg, t.stripe.bg, "theme {} has no visible row stripe", t.name);
         }
+    }
+
+    #[test]
+    fn dark_themes_come_before_light_ones() {
+        let light: Vec<bool> = SPECS.iter().map(|s| s.bg.luminance() > 0.55).collect();
+        assert!(light.windows(2).all(|w| w[0] <= w[1]), "{:?}", SPECS.iter().map(|s| s.name).collect::<Vec<_>>());
     }
 
     #[test]
