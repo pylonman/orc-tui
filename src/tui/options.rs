@@ -1,6 +1,5 @@
 //! The options menu, the theme picker and the settings they change.
 
-use crate::theme::Theme;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -9,8 +8,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay};
 use super::input::{closes, directions};
-use super::mouse::Target;
 use super::locate::display_path;
+use super::mouse::Target;
+use super::theme::Theme;
 use super::widgets::{cut_end, follow, row_rect, TextInput};
 
 /// Reading column widths offered in the options menu: (settings value, columns, label).

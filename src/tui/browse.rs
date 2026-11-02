@@ -2,7 +2,6 @@
 
 use crate::layout::{layout, Anchor, Line as TextLine, Run, RunColor};
 use crate::library::LibraryEntry;
-use crate::theme::Theme;
 use crate::title::{Paragraph as TextParagraph, Title, Topic};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -12,6 +11,7 @@ use ratatui::widgets::Paragraph;
 use std::collections::HashSet;
 use super::{Browser, View};
 use super::bookmark_list::BOOKMARK_MARK;
+use super::theme::Theme;
 use super::widgets::{follow, row_rect};
 
 /// Lays out a chapter for the reader: wrapped to `width`, with a blank row after every line of

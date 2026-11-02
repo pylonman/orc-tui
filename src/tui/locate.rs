@@ -2,7 +2,6 @@
 
 use crate::library::{self, TitleLocation};
 use crate::settings::Settings;
-use crate::theme::Theme;
 use crate::title::Title;
 use ratatui::{DefaultTerminal, Frame};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -14,6 +13,7 @@ use std::path::{Path, PathBuf};
 use super::{load_themes, APP_NAME, Browser, Overlay};
 use super::mouse::Target;
 use super::options::{option_index, Opt};
+use super::theme::Theme;
 use super::widgets::{row_rect, too_small, unofficial_tag, wrap_plain, TextInput};
 
 /// Width of the explanatory text on the locate-your-data screen.

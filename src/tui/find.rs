@@ -2,7 +2,6 @@
 
 use crate::library::LibraryEntry;
 use crate::search::{self, Hit};
-use crate::theme::Theme;
 use crate::title::Title;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -14,6 +13,7 @@ use super::{Browser, Overlay, View};
 use super::browse::chapter_label;
 use super::input::{closes, directions, paging};
 use super::mouse::Target;
+use super::theme::Theme;
 use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
 use super::widgets::{follow, row_rect, step, step_round, types_char, TextInput};
 

@@ -1,7 +1,6 @@
 //! The help and About windows.
 
 use crate::settings;
-use crate::theme::Theme;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -12,6 +11,7 @@ use super::{Browser, Overlay};
 use super::input::closes;
 use super::locate::display_path;
 use super::options::{option_index, Opt};
+use super::theme::Theme;
 use super::widgets::{row_rect, wrap_plain};
 
 /// The help window: sections of (keys, what they do), moving around first.

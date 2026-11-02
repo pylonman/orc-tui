@@ -1,8 +1,9 @@
 //! Terminal browser: library (books) -> chapters -> reader, with popups over them. This file holds
 //! the `Browser` state, draws the frame and runs the event loop; each feature lives in a submodule:
-//! `browse` (library, chapter list, reader), `input` (keys and mouse), `find`, `bookmark_list`,
-//! `options` (menu and theme picker), `help` (help and About), `locate` (finding the ORC data),
-//! `tree` (grouped lists) and `widgets` (shared drawing helpers and the text box).
+//! `browse` (library, chapter list, reader), `input` (keys), `mouse`, `find`, `bookmark_list`,
+//! `options` (menu and theme picker), `theme` (colour themes), `help` (help and About), `locate`
+//! (finding the ORC data), `tree` (grouped lists) and `widgets` (shared drawing helpers and the
+//! text box).
 
 mod bookmark_list;
 mod browse;
@@ -12,14 +13,14 @@ mod input;
 mod locate;
 mod mouse;
 mod options;
+mod theme;
 mod tree;
 mod widgets;
 
 use crate::bookmarks::{self, Bookmark};
 use crate::layout::{Anchor, Line as TextLine};
 use crate::library::{self, LibraryEntry, TitleLocation};
-use crate::settings::{self, Settings};
-use crate::theme::{self, ColorMode, Theme};
+use crate::settings::Settings;
 use crate::title::{Paragraph as TextParagraph, Title};
 use ratatui::{DefaultTerminal, Frame};
 use ratatui::crossterm::execute;
@@ -37,6 +38,7 @@ use find::{FindPrompt, FindScope, SearchResults};
 use locate::{data_search_folders, display_path, locate_screen};
 use mouse::{Clicks, MouseButtons};
 use options::{DEFAULT_TEXT_WIDTH, TEXT_WIDTHS};
+use theme::{ColorMode, Theme};
 use tree::Tree;
 use widgets::{dim_background, fit_hints, too_small, unofficial_tag, TextInput};
 
@@ -404,7 +406,6 @@ impl<'a> Browser<'a> {
 /// Runs the app: finds the data (or asks for it), then the browser. Opening other data from the
 /// options menu restarts the browser on it.
 pub fn run() -> io::Result<()> {
-    settings::move_old_config();
     let mut terminal = ratatui::init();
     // ratatui's panic hook restores the screen; mouse reporting must be switched off too, or
     // after a crash the shell fills with escape codes whenever the mouse moves.
