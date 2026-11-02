@@ -206,9 +206,7 @@ impl Browser<'_> {
             Opt::Ruler if activate || left || right => self.toggle_ruler(),
             Opt::HidePageMarkers if activate || left || right => self.toggle_page_markers(),
             Opt::DataFolder if activate || right => {
-                self.data_input = TextInput::new(&self.data_folder);
-                self.data_message = None;
-                self.overlay = Some(Overlay::DataFolder);
+                self.overlay = Some(Overlay::DataFolder { input: TextInput::new(&self.data_folder), message: None });
             }
             Opt::About if activate || right => self.open_about(true),
             _ if matches!(k.code, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q' | 'o' | 'O')) => {
