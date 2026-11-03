@@ -4,6 +4,7 @@
 
 use crate::container::{err, i16_at, i32_at, u16_at, u32_at, DataFile, Error, Result};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::Path;
 
 #[derive(Clone, Copy, Default)]
@@ -67,10 +68,15 @@ pub struct Group {
     pub last: i32,
 }
 
-#[derive(Clone, Copy)]
+/// A text record (0x20) or table row (0x23). `load_topics` has checked that both ranges are
+/// inside `stream`.
 struct Record {
-    offset: usize,
-    kind: u8,
+    /// LinkData1 after the 21-byte header: paragraph attributes and formatting commands.
+    commands: Range<usize>,
+    /// LinkData2: the text, phrase-compressed, and its length once expanded.
+    text: Range<usize>,
+    text_len: usize,
+    table: bool,
 }
 
 pub struct Title {
@@ -87,6 +93,14 @@ pub struct Title {
 
 /// Windows-1252 to UTF-8.
 pub fn cp1252_to_string(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len());
+    push_cp1252(&mut s, bytes);
+    s
+}
+
+/// Appends Windows-1252 `bytes` to `out` as UTF-8.
+fn push_cp1252(out: &mut String, bytes: &[u8]) {
+    out.reserve(bytes.len());
     // 0x80-0x9F differ from Latin-1; 0 marks the five undefined positions.
     const HIGH: [u16; 32] = [
         0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019,
@@ -101,7 +115,7 @@ pub fn cp1252_to_string(bytes: &[u8]) -> String {
             },
             _ => char::from(c),
         })
-        .collect()
+        .for_each(|c| out.push(c));
 }
 
 /// Zeck LZ77, as used for topic blocks and the phrase table. Flag bytes are read LSB first; a
@@ -420,7 +434,12 @@ impl Title {
                 self.topic_records.push(Vec::new());
             } else if kind == 0x20 || kind == 0x23 {
                 if let Some(records) = self.topic_records.last_mut() {
-                    records.push(Record { offset: at, kind });
+                    records.push(Record {
+                        commands: at + 21..at + data_len1,
+                        text: at + data_len1..at + size,
+                        text_len: data_len2,
+                        table: kind == 0x23,
+                    });
                 }
             }
             if next != -1 && next <= pos {
@@ -476,7 +495,7 @@ impl Title {
         let mut out = Vec::new();
         if let Some(&i) = self.topic_index.get(&topic_number) {
             for rec in &self.topic_records[i] {
-                self.decode_record(*rec, &mut out);
+                self.decode_record(rec, &mut out);
             }
         }
         out
@@ -485,21 +504,17 @@ impl Title {
     /// Text records (0x20) and table rows (0x23). LinkData1 holds paragraph attributes and a
     /// list of formatting commands; LinkData2 holds NUL-separated strings, one consumed before
     /// each command.
-    fn decode_record(&self, rec: Record, out: &mut Vec<Paragraph>) {
-        let r = &self.stream[rec.offset..];
-        let size = i32_at(r, 0) as usize;
-        let data_len2 = i32_at(r, 4).max(0) as usize;
-        let data_len1 = i32_at(r, 16) as usize;
-        let text = self.unphrase(&r[data_len1..size], data_len2);
-        let table = rec.kind == 0x23;
+    fn decode_record(&self, rec: &Record, out: &mut Vec<Paragraph>) {
+        let text = self.unphrase(&self.stream[rec.text.clone()], rec.text_len);
+        let table = rec.table;
         let mut d =
             Decoder { text: &text, si: 0, para: Paragraph { table_row: table, ..Paragraph::default() }, font: 0, link: false, table, out };
-        let mut c = Cursor { data: &r[21..data_len1], p: 0 };
+        let mut c = Cursor { data: &self.stream[rec.commands.clone()], p: 0 };
         if d.run(&mut c).is_err() {
             // Keep whatever was decoded, plus any remaining text, rather than losing the paragraph.
             while d.si < text.len() {
                 let s = d.next_string();
-                d.append(&s);
+                d.append(s);
                 d.push(" ");
             }
             if !d.para.is_empty() {
@@ -519,32 +534,41 @@ struct Decoder<'a> {
     out: &'a mut Vec<Paragraph>,
 }
 
-impl Decoder<'_> {
-    fn next_string(&mut self) -> Vec<u8> {
-        let start = self.si.min(self.text.len());
-        let end = self.text[start..].iter().position(|&b| b == 0).map_or(self.text.len(), |i| start + i);
+impl<'a> Decoder<'a> {
+    /// The next NUL-terminated string of the record's text.
+    fn next_string(&mut self) -> &'a [u8] {
+        let text = self.text;
+        let start = self.si.min(text.len());
+        let end = text[start..].iter().position(|&b| b == 0).map_or(text.len(), |i| start + i);
         self.si = end + 1;
-        self.text[start..end].to_vec()
+        &text[start..end]
     }
 
+    /// Adds Windows-1252 text in the current font.
     fn append(&mut self, raw: &[u8]) {
         if !raw.is_empty() {
-            self.push(&cp1252_to_string(raw));
+            push_cp1252(self.span_text(), raw);
         }
     }
 
     fn push(&mut self, s: &str) {
-        match self.para.spans.last_mut() {
-            Some(last) if last.font == self.font && last.link == self.link => last.text.push_str(s),
-            _ => self.para.spans.push(Span { text: s.to_string(), font: self.font, link: self.link }),
+        self.span_text().push_str(s);
+    }
+
+    /// The text of the last span, after starting a new one if the font or link has changed.
+    fn span_text(&mut self) -> &mut String {
+        let (font, link) = (self.font, self.link);
+        if !self.para.spans.last().is_some_and(|s| s.font == font && s.link == link) {
+            self.para.spans.push(Span { text: String::new(), font, link });
         }
+        &mut self.para.spans.last_mut().expect("a span was just added").text
     }
 
     /// Runs commands up to and including 0xFF (end of paragraph list or table cell).
     fn run_commands(&mut self, c: &mut Cursor) -> Result<()> {
         loop {
             let s = self.next_string();
-            self.append(&s);
+            self.append(s);
             match c.u8()? {
                 0xFF => return Ok(()),
                 0x80 => self.font = c.w16()?,
