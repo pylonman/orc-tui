@@ -93,29 +93,25 @@ pub struct Title {
 
 /// Windows-1252 to UTF-8.
 pub fn cp1252_to_string(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len());
+    let mut s = String::new();
     push_cp1252(&mut s, bytes);
     s
 }
 
 /// Appends Windows-1252 `bytes` to `out` as UTF-8.
 fn push_cp1252(out: &mut String, bytes: &[u8]) {
-    out.reserve(bytes.len());
     // 0x80-0x9F differ from Latin-1; 0 marks the five undefined positions.
     const HIGH: [u16; 32] = [
         0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019,
         0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
     ];
-    bytes
-        .iter()
-        .map(|&c| match c {
-            0x80..=0x9F => match HIGH[usize::from(c - 0x80)] {
-                0 => '\u{FFFD}',
-                v => char::from_u32(u32::from(v)).unwrap_or('\u{FFFD}'),
-            },
-            _ => char::from(c),
-        })
-        .for_each(|c| out.push(c));
+    out.extend(bytes.iter().map(|&c| match c {
+        0x80..=0x9F => match HIGH[usize::from(c - 0x80)] {
+            0 => '\u{FFFD}',
+            v => char::from_u32(u32::from(v)).unwrap_or('\u{FFFD}'),
+        },
+        _ => char::from(c),
+    }));
 }
 
 /// Zeck LZ77, as used for topic blocks and the phrase table. Flag bytes are read LSB first; a
