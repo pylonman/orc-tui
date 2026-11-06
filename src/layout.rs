@@ -111,7 +111,7 @@ struct Word {
 }
 
 /// Finds page markers inside a word: the text carries page references to the printed editions
-/// such as "<an_12>", "<vi>", "<nonfict_nonfict_1>" or an unlabelled "<>". They are usually
+/// such as `<an_12>`, `<vi>`, `<nonfict_nonfict_1>` or an unlabelled `<>`. They are usually
 /// separate words but can be glued to a neighbour ("worker—<vor_252>", "<nonfict_99>Americans").
 /// Returns the char index ranges [start, end) of each marker.
 pub fn page_marker_ranges(chars: &[char]) -> Vec<(usize, usize)> {
