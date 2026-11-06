@@ -1,5 +1,5 @@
 //! Finding text in chapters. Each paragraph is searched as its words joined by single spaces,
-//! with page markers left out, so a phrase interrupted by a marker ("unfair <vi> to") or a line
+//! with page markers left out, so a phrase interrupted by a marker (`unfair <vi> to`) or a line
 //! break still matches. Words are split exactly as `layout` splits them, so a match's position
 //! (paragraph, word, character) lines up with the words on screen for highlighting.
 

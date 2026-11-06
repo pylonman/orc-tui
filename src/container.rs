@@ -69,13 +69,13 @@ impl DataFile {
         }
         // entire_file_size (offset 12) is the original size; copies with the padding stripped are
         // shorter, which is fine as long as the files being read lie before the cut.
-        df.directory = df.read_btree(u32_at(&hdr, 4), |data, p| {
-            if *p + 4 > data.len() {
+        df.directory = df.read_btree(u32_at(&hdr, 4), |leaf, pos| {
+            if *pos + 4 > leaf.len() {
                 return err("truncated directory entry");
             }
-            let v = u32_at(data, *p);
-            *p += 4;
-            Ok(v)
+            let offset = u32_at(leaf, *pos);
+            *pos += 4;
+            Ok(offset)
         })?;
         Ok(df)
     }
@@ -95,19 +95,21 @@ impl DataFile {
     /// Reads an internal file's full payload.
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>> {
         let off = self.offset_of(name)?;
-        let fh = self.read_at(u64::from(off), 9)?;
-        self.read_at(u64::from(off) + 9, u64::from(u32_at(&fh, 4)))
+        let header = self.read_at(u64::from(off), 9)?;
+        self.read_at(u64::from(off) + 9, u64::from(u32_at(&header, 4)))
     }
 
-    /// Reads an internal file that is a B-tree (the directory). `read_value` consumes one leaf
-    /// value from a page starting at `*p`.
+    /// Reads an internal file that is a B-tree (the directory). `read_value` reads one value
+    /// from a leaf page at `*pos` and moves `*pos` past it.
     fn read_btree<V>(
         &mut self,
         file_offset: u32,
         mut read_value: impl FnMut(&[u8], &mut usize) -> Result<V>,
     ) -> Result<BTreeMap<String, V>> {
-        let fh = self.read_at(u64::from(file_offset), 9)?;
-        let data = self.read_at(u64::from(file_offset) + 9, u64::from(u32_at(&fh, 4)))?;
+        let header = self.read_at(u64::from(file_offset), 9)?;
+        let data = self.read_at(u64::from(file_offset) + 9, u64::from(u32_at(&header, 4)))?;
+        // B-tree header (38 bytes): u16 magic 0x293B, u16 page size at 4, i16 root page at 26,
+        // i16 number of levels at 32. The fixed-size pages follow it, numbered from 0.
         if data.len() < BTREE_HEADER_SIZE {
             return err("B-tree too small");
         }
@@ -136,7 +138,8 @@ impl DataFile {
             cur = i16_at(page(cur)?, 4);
         }
 
-        // Walk the leaf chain. Leaf page header: u16 unused, i16 n_entries, i16 prev, i16 next.
+        // Walk the leaf chain. Leaf page: u16 unused, i16 entry count, i16 previous page, i16 next
+        // page, then the entries, each a NUL-terminated key and its value.
         // A damaged file could link the chain in a loop, so no more pages than exist are read.
         let mut out = BTreeMap::new();
         let mut pages_left = (data.len() - BTREE_HEADER_SIZE) / page_size;
@@ -145,19 +148,19 @@ impl DataFile {
                 return err("B-tree leaf pages link in a loop");
             }
             pages_left -= 1;
-            let pg = page(cur)?;
-            let n = i16_at(pg, 2);
-            let mut e = 8;
-            for _ in 0..n {
-                let Some(len) = pg[e..].iter().position(|&b| b == 0) else {
+            let leaf = page(cur)?;
+            let entries = i16_at(leaf, 2);
+            let mut pos = 8;
+            for _ in 0..entries {
+                let Some(len) = leaf[pos..].iter().position(|&b| b == 0) else {
                     return err("unterminated B-tree key");
                 };
-                let key = String::from_utf8_lossy(&pg[e..e + len]).into_owned();
-                e += len + 1;
-                let value = read_value(pg, &mut e)?;
+                let key = String::from_utf8_lossy(&leaf[pos..pos + len]).into_owned();
+                pos += len + 1;
+                let value = read_value(leaf, &mut pos)?;
                 out.insert(key, value);
             }
-            cur = i16_at(pg, 6);
+            cur = i16_at(leaf, 6);
         }
         Ok(out)
     }

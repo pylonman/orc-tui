@@ -72,7 +72,7 @@ fn reg_query(key: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The paths in `reg query` output, from value lines like "    <name>    REG_SZ    C:\...\ui_mv32.exe".
+/// The paths in `reg query` output, from value lines like `    <name>    REG_SZ    C:\...\ui_mv32.exe`.
 fn reg_paths(output: &str) -> Vec<PathBuf> {
     output
         .lines()
