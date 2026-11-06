@@ -2,7 +2,7 @@
 
 use crate::bookmarks::{self, Bookmark};
 use crate::layout::Anchor;
-use crate::library::LibraryEntry;
+use crate::orc::LibraryEntry;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;

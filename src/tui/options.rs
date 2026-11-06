@@ -267,7 +267,7 @@ impl Browser<'_> {
 mod tests {
     use super::*;
     use crate::settings::Settings;
-    use crate::title::Title;
+    use crate::orc::Title;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::path::Path;
 

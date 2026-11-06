@@ -4,7 +4,7 @@
 //! (paragraph, word, character) lines up with the words on screen for highlighting.
 
 use crate::layout::page_marker_ranges;
-use crate::title::{Paragraph, Title};
+use crate::orc::{Paragraph, Title};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -238,7 +238,7 @@ fn cap(mut hits: Vec<Hit>) -> (Vec<Hit>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::title::Span;
+    use crate::orc::Span;
 
     fn para(text: &str) -> Paragraph {
         Paragraph { spans: vec![Span { text: text.into(), font: 0, link: false }], ..Paragraph::default() }

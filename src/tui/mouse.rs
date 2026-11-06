@@ -258,9 +258,8 @@ impl Browser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::LibraryEntry;
+    use crate::orc::{LibraryEntry, Title};
     use crate::settings::Settings;
-    use crate::title::Title;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use std::path::Path;

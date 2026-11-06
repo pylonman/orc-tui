@@ -1,8 +1,7 @@
 //! The library, chapter list and reader: drawing them and moving between books and chapters.
 
 use crate::layout::{layout, Anchor, Line as TextLine, Run, RunColor};
-use crate::library::LibraryEntry;
-use crate::title::{Paragraph as TextParagraph, Title, Topic};
+use crate::orc::{LibraryEntry, Paragraph as TextParagraph, Title, Topic};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};

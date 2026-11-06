@@ -15,12 +15,10 @@
 //! stripped off the end.
 
 mod bookmarks;
-mod container;
 mod layout;
-mod library;
+mod orc;
 mod search;
 mod settings;
-mod title;
 mod tui;
 
 use std::process::ExitCode;
