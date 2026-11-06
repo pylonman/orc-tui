@@ -1,0 +1,287 @@
+//! Decodes one text record of OBJ.aaa's |TOPIC (see `title`) into paragraphs: a paragraph
+//! (record type 0x20) or a table row (0x23).
+//!
+//! LinkData1 holds a packed topic size and text length, then for a paragraph its settings
+//! (`read_paragraph_info`) and a list of formatting commands, or for a table row the column
+//! layout and settings and a command list for each cell. LinkData2, the text, is a series of
+//! NUL-terminated strings, and the next one is added before each command.
+
+use super::container::{err, u16_at, u32_at, Result};
+use super::title::{push_cp1252, Align, Paragraph, Span};
+
+/// Decodes a record's LinkData1 (`commands`) and expanded LinkData2 (`text`) into `out`.
+pub(super) fn decode(commands: &[u8], text: &[u8], table: bool, out: &mut Vec<Paragraph>) {
+    let para = Paragraph { table_row: table, ..Paragraph::default() };
+    let mut d = Decoder { text, text_pos: 0, para, font: 0, link: false, table, out };
+    let mut c = Cursor { data: commands, pos: 0 };
+    if d.decode(&mut c).is_err() {
+        // Keep whatever was decoded, plus any remaining text, rather than losing the paragraph.
+        while d.text_pos < text.len() {
+            let s = d.next_string();
+            d.append(s);
+            d.push(" ");
+        }
+        if !d.para.is_empty() {
+            d.out.push(d.para.clone());
+        }
+    }
+}
+
+/// Reads LinkData1. Its packed integers take 1 or 2 bytes (or 2 or 4): the first byte's low
+/// bit picks the longer form, the value is the rest shifted right by one, and the signed ones
+/// are biased by half their range.
+struct Cursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl Cursor<'_> {
+    fn need(&self, n: usize) -> Result<()> {
+        if self.data.len() - self.pos < n {
+            return err("truncated topic record");
+        }
+        Ok(())
+    }
+    fn u8(&mut self) -> Result<u8> {
+        self.need(1)?;
+        self.pos += 1;
+        Ok(self.data[self.pos - 1])
+    }
+    fn u16(&mut self) -> Result<u16> {
+        self.need(2)?;
+        self.pos += 2;
+        Ok(u16_at(self.data, self.pos - 2))
+    }
+    fn i16(&mut self) -> Result<i16> {
+        Ok(self.u16()? as i16)
+    }
+    fn u32(&mut self) -> Result<u32> {
+        self.need(4)?;
+        self.pos += 4;
+        Ok(u32_at(self.data, self.pos - 4))
+    }
+    fn skip(&mut self, n: usize) -> Result<()> {
+        self.need(n)?;
+        self.pos += n;
+        Ok(())
+    }
+    /// Whether the next packed integer takes its longer form.
+    fn long_form(&self) -> Result<bool> {
+        self.need(1)?;
+        Ok(self.data[self.pos] & 1 != 0)
+    }
+    /// 2 or 4 bytes.
+    fn packed_i32(&mut self) -> Result<i32> {
+        if self.long_form()? {
+            Ok((self.u32()? >> 1) as i32 - 0x4000_0000)
+        } else {
+            Ok(i32::from(self.u16()? >> 1) - 0x4000)
+        }
+    }
+    /// 1 or 2 bytes.
+    fn packed_u16(&mut self) -> Result<u16> {
+        if self.long_form()? {
+            Ok(self.u16()? >> 1)
+        } else {
+            Ok(u16::from(self.u8()? >> 1))
+        }
+    }
+    /// 1 or 2 bytes.
+    fn packed_i16(&mut self) -> Result<i16> {
+        if self.long_form()? {
+            Ok((self.u16()? >> 1) as i16 - 0x4000)
+        } else {
+            Ok(i16::from(self.u8()? >> 1) - 0x40)
+        }
+    }
+}
+
+/// Paragraph settings, which precede the formatting commands: u8 ?, u8 ?, u16 id, u16 flags,
+/// then one value for each flag set, in bit order. OBJ.aaa uses only the flags in 0x0E77.
+fn read_paragraph_info(c: &mut Cursor, para: &mut Paragraph) -> Result<()> {
+    c.u8()?;
+    c.u8()?;
+    c.u16()?; // id
+    let bits = c.u16()?;
+    if bits & 0x0001 != 0 {
+        c.packed_i32()?; // unknown
+    }
+    if bits & 0x0002 != 0 {
+        para.space_above = c.packed_i16()?.into();
+    }
+    if bits & 0x0004 != 0 {
+        c.packed_i16()?; // space below
+    }
+    if bits & 0x0008 != 0 {
+        c.packed_i16()?; // line spacing
+    }
+    if bits & 0x0010 != 0 {
+        para.left_indent = c.packed_i16()?.into();
+    }
+    if bits & 0x0020 != 0 {
+        c.packed_i16()?; // right indent
+    }
+    if bits & 0x0040 != 0 {
+        para.first_indent = c.packed_i16()?.into();
+    }
+    if bits & 0x0100 != 0 {
+        c.skip(3)?; // border: flags byte + width
+    }
+    if bits & 0x0200 != 0 {
+        // Tab stops: a count, then each stop's position, followed by its type if bit 0x4000
+        // of the position is set.
+        let n = c.packed_i16()?;
+        for _ in 0..n {
+            if c.packed_u16()? & 0x4000 != 0 {
+                c.packed_u16()?;
+            }
+        }
+    }
+    para.align = if bits & 0x0800 != 0 {
+        Align::Center
+    } else if bits & 0x0400 != 0 {
+        Align::Right
+    } else {
+        Align::Left
+    };
+    Ok(())
+}
+
+/// Builds paragraphs from one record: LinkData1's formatting commands, with the next
+/// NUL-terminated string of LinkData2 added before each command.
+struct Decoder<'a> {
+    /// LinkData2, phrases expanded. Windows-1252.
+    text: &'a [u8],
+    /// Start of the next string in `text`.
+    text_pos: usize,
+    /// The paragraph being built.
+    para: Paragraph,
+    /// Current font and hotspot state, applied to text as it is added.
+    font: u16,
+    link: bool,
+    table: bool,
+    out: &'a mut Vec<Paragraph>,
+}
+
+impl<'a> Decoder<'a> {
+    /// The next NUL-terminated string of the record's text.
+    fn next_string(&mut self) -> &'a [u8] {
+        let text = self.text;
+        let start = self.text_pos.min(text.len());
+        let end = text[start..].iter().position(|&b| b == 0).map_or(text.len(), |i| start + i);
+        self.text_pos = end + 1;
+        &text[start..end]
+    }
+
+    /// Adds Windows-1252 text in the current font.
+    fn append(&mut self, raw: &[u8]) {
+        if !raw.is_empty() {
+            push_cp1252(self.span_text(), raw);
+        }
+    }
+
+    fn push(&mut self, s: &str) {
+        self.span_text().push_str(s);
+    }
+
+    /// The text of the last span, after starting a new one if the font or link has changed.
+    fn span_text(&mut self) -> &mut String {
+        let (font, link) = (self.font, self.link);
+        if !self.para.spans.last().is_some_and(|s| s.font == font && s.link == link) {
+            self.para.spans.push(Span { text: String::new(), font, link });
+        }
+        &mut self.para.spans.last_mut().expect("a span was just added").text
+    }
+
+    /// Runs commands up to and including 0xFF, the end of a paragraph's or table cell's list.
+    fn run_command_list(&mut self, c: &mut Cursor) -> Result<()> {
+        loop {
+            let s = self.next_string();
+            self.append(s);
+            match c.u8()? {
+                0xFF => return Ok(()),
+                0x80 => self.font = c.u16()?, // font change: index into |FONT's descriptors
+                0x81 => self.push("\n"),      // line break
+                0x82 => {
+                    // end of paragraph
+                    if self.table {
+                        self.push(" ");
+                    } else {
+                        self.out.push(self.para.clone());
+                        self.para.spans.clear();
+                    }
+                }
+                0x83 => self.push("    "), // tab
+                0x89 => self.link = false, // end of hotspot
+                0x8C => self.push("-"),    // non-breaking hyphen
+                0xE3 => {
+                    c.skip(4)?; // start of hotspot (cross-reference); skip its jump target
+                    self.link = true;
+                }
+                _ => return err("unknown formatting command"),
+            }
+        }
+    }
+
+    /// Decodes the record: LinkData1 is a packed topic size and text length, then for a
+    /// paragraph its settings and command list, or for a table row the column layout and a
+    /// settings and command list per cell.
+    fn decode(&mut self, c: &mut Cursor) -> Result<()> {
+        c.packed_i32()?; // topic size
+        c.packed_u16()?; // text length
+        if !self.table {
+            read_paragraph_info(c, &mut self.para)?;
+            self.run_command_list(c)?;
+            if !self.para.is_empty() {
+                self.out.push(self.para.clone());
+            }
+            return Ok(());
+        }
+
+        let cols = c.u8()?;
+        let kind = c.u8()?;
+        if kind == 0 || kind == 2 {
+            c.skip(2)?; // minimum table width
+        }
+        c.skip(usize::from(cols) * 4)?; // gap and width per column
+
+        // Each row becomes one paragraph. The row takes its first cell's indent; per-cell
+        // alignment (e.g. a right-aligned page-number column) doesn't apply to a joined line.
+        let mut first_cell = Paragraph::default();
+        let mut prev_col: i32 = -1;
+        loop {
+            let col = i32::from(c.i16()?);
+            if col == -1 {
+                break;
+            }
+            c.skip(3)?; // unknown short + byte
+
+            // A repeated column number is another paragraph in the same cell; a lower one
+            // starts a new row.
+            if col < prev_col {
+                self.end_row(&first_cell);
+            }
+            let row_start = self.para.spans.is_empty();
+            if col != prev_col && !self.para.is_empty() {
+                self.push("\u{A0}\u{A0}\u{A0}"); // non-breaking, so the gap survives wrapping
+            }
+            read_paragraph_info(c, &mut self.para)?;
+            if row_start {
+                first_cell = self.para.clone();
+            }
+            self.run_command_list(c)?;
+            prev_col = col;
+        }
+        self.end_row(&first_cell);
+        Ok(())
+    }
+
+    fn end_row(&mut self, first_cell: &Paragraph) {
+        self.para.align = Align::Left;
+        self.para.left_indent = first_cell.left_indent;
+        self.para.first_indent = first_cell.first_indent;
+        self.para.table_row = true;
+        self.out.push(self.para.clone());
+        self.para.spans.clear();
+    }
+}

@@ -1,6 +1,6 @@
 //! Word-wraps decoded paragraphs into styled lines for a fixed-width display.
 
-use crate::title::{Align, Paragraph, Span, Title};
+use crate::orc::{Align, Paragraph, Span, Title};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum RunColor {

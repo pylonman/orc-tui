@@ -258,9 +258,8 @@ impl Browser<'_> {
 mod tests {
     use super::*;
     use crate::bookmarks::Bookmark;
-    use crate::library::LibraryEntry;
+    use crate::orc::{LibraryEntry, Title};
     use crate::settings::Settings;
-    use crate::title::Title;
     use crate::tui::options::{option_index, Opt};
     use std::path::Path;
 

@@ -192,7 +192,7 @@ impl Browser<'_> {
 mod tests {
     use super::*;
     use crate::bookmarks::Bookmark;
-    use crate::library::LibraryEntry;
+    use crate::orc::LibraryEntry;
     use crate::tui::bookmark_list::bookmark_order;
 
     const KEYS: [(&str, i32); 5] = [("A", 1), ("A", 1), ("A", 2), ("B", 7), ("B", 7)];

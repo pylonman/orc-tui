@@ -1,8 +1,7 @@
 //! Find: the prompt, running a search, the list of matches and their highlights in the reader.
 
-use crate::library::LibraryEntry;
+use crate::orc::{LibraryEntry, Title};
 use crate::search::{self, Hit};
-use crate::title::Title;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;

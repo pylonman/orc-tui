@@ -19,9 +19,8 @@ mod widgets;
 
 use crate::bookmarks::{self, Bookmark};
 use crate::layout::Anchor;
-use crate::library::{self, LibraryEntry, TitleLocation};
+use crate::orc::{self, LibraryEntry, Title, TitleLocation};
 use crate::settings::Settings;
-use crate::title::Title;
 use ratatui::{DefaultTerminal, Frame};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseEventKind};
@@ -342,9 +341,8 @@ pub fn run() -> io::Result<()> {
 
 fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
     let settings = Settings::load();
-    let mut data = data_search_folders(&settings)
-        .filter_map(|f| library::locate_title(&f))
-        .find_map(|loc| Title::open(&loc.title).ok().map(|t| (t, loc)));
+    let mut data =
+        data_search_folders(&settings).filter_map(|f| orc::locate_title(&f)).find_map(|loc| Title::open(&loc.title).ok().map(|t| (t, loc)));
     let mut status = None;
     loop {
         let (title, loc) = match data.take() {
@@ -354,7 +352,7 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 None => return Ok(()),
             },
         };
-        let library = library::load_library(&loc, &title);
+        let library = orc::load_library(&loc, &title);
         let mut browser = Browser::new(&title, &loc.title, library, Settings::load());
         if status.is_some() {
             browser.status = status.take();
@@ -580,9 +578,9 @@ mod tests_with_data {
     #[ignore]
     fn opening_data_from_options_saves_the_place_first() {
         let folder = PathBuf::from(std::env::var_os("ORC_DATA").expect("set ORC_DATA to the folder holding OBJ.aaa"));
-        let loc = library::locate_title(&folder).expect("ORC data in ORC_DATA");
+        let loc = orc::locate_title(&folder).expect("ORC data in ORC_DATA");
         let title = Title::open(&loc.title).expect("readable title");
-        let mut b = Browser::new(&title, &loc.title, library::load_library(&loc, &title), Settings::default());
+        let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
         let mut term = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
         // Open a chapter and scroll, then switch data before the place has been saved.
         for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter, KeyCode::PageDown] {
@@ -602,9 +600,9 @@ mod tests_with_data {
     #[ignore]
     fn places_at_the_end_of_a_chapter_show_at_the_top() {
         let folder = PathBuf::from(std::env::var_os("ORC_DATA").expect("set ORC_DATA to the folder holding OBJ.aaa"));
-        let loc = library::locate_title(&folder).expect("ORC data in ORC_DATA");
+        let loc = orc::locate_title(&folder).expect("ORC data in ORC_DATA");
         let title = Title::open(&loc.title).expect("readable title");
-        let mut b = Browser::new(&title, &loc.title, library::load_library(&loc, &title), Settings::default());
+        let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
         let mut term = Terminal::new(TestBackend::new(110, 40)).expect("test terminal");
         let groups: Vec<String> = library_order(&b.library.entries).into_keys().collect();
         let mut chapters = 0;
@@ -633,9 +631,9 @@ mod tests_with_data {
     #[ignore]
     fn every_screen_draws_in_small_windows() {
         let folder = PathBuf::from(std::env::var_os("ORC_DATA").expect("set ORC_DATA to the folder holding OBJ.aaa"));
-        let loc = library::locate_title(&folder).expect("ORC data in ORC_DATA");
+        let loc = orc::locate_title(&folder).expect("ORC data in ORC_DATA");
         let title = Title::open(&loc.title).expect("readable title");
-        let mut b = Browser::new(&title, &loc.title, library::load_library(&loc, &title), Settings::default());
+        let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
         // Bookmarks in two books: two in a chapter and one in the next, for the grouped list.
         fn books(entries: &[LibraryEntry], out: &mut Vec<String>) {
             for e in entries {
