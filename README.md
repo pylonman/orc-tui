@@ -52,8 +52,8 @@ cargo build --release
 ```
 
 The binary is `target/release/orc-tui`. `cargo test` runs the unit tests. Running
-`ORC_DATA=/path/to/data cargo test --release -- --ignored` also runs a test that draws every screen
-against real data.
+`ORC_DATA=/path/to/data cargo test --release -- --ignored` also runs the tests that need the real
+data: one checks that the whole CD still decodes exactly as before, and one draws every screen.
 
 `cross-build.sh` builds Windows and macOS binaries from Linux with
 [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild); see the comments at its top.

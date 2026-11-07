@@ -415,3 +415,57 @@ impl Title {
         record::decode(&self.stream[rec.commands.clone()], &text, rec.table, out);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::orc::{load_library, test_data, LibraryEntry};
+    use std::fmt::Write as _;
+
+    /// FNV-1a: a 64-bit checksum that, unlike `DefaultHasher`, is fixed across Rust versions.
+    fn fnv1a(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    }
+
+    /// Checksums everything read from OBJ.aaa and CNT.IDX, so any change to the decoded text,
+    /// fonts or contents fails here. The text is in the dump format used to compare releases
+    /// since 1.0.0, and its checksum is that of 1.0.0's output.
+    #[test]
+    #[ignore]
+    fn the_whole_cd_decodes_unchanged() {
+        let (loc, title) = test_data();
+        let [mut text, mut topics, mut fonts, mut groups, mut library] = [(); 5].map(|_| String::new());
+        for t in &title.topics {
+            let _ = writeln!(topics, "{} {:?}", t.number, t.title);
+            for p in title.text(t.number) {
+                let _ = write!(text, "{} {} {} {} {}|", p.align as u8, p.left_indent, p.first_indent, p.space_above, p.table_row);
+                for s in &p.spans {
+                    let _ = write!(text, "[{} {} {:?}]", s.font, s.link, s.text);
+                }
+                text.push('\n');
+            }
+        }
+        for f in &title.fonts {
+            let _ = writeln!(fonts, "{} {} {} {} {} {}", f.bold, f.italic, f.underline, f.r, f.g, f.b);
+        }
+        for g in &title.groups {
+            let _ = writeln!(groups, "{:?} {} {}", g.name, g.first, g.last);
+        }
+        fn entries(list: &[LibraryEntry], out: &mut String) {
+            for e in list {
+                let _ = writeln!(out, "{} {} {:?} {:?}", e.id, e.kind, e.group, e.label);
+                entries(&e.children, out);
+            }
+        }
+        entries(&load_library(&loc, &title), &mut library);
+        let sums = [("text", text), ("topics", topics), ("fonts", fonts), ("groups", groups), ("library", library)]
+            .map(|(name, s)| (name, fnv1a(&s)));
+        let expected = [
+            ("text", 0x21e3_69a3_b3ee_1ccf),
+            ("topics", 0x2033_32a6_56b1_041f),
+            ("fonts", 0x58be_5766_f31d_17db),
+            ("groups", 0x0629_448f_2f09_01a7),
+            ("library", 0x374d_2960_007f_fccf),
+        ];
+        assert_eq!(sums, expected);
+    }
+}

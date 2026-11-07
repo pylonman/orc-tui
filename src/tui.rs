@@ -577,9 +577,8 @@ mod tests_with_data {
     #[test]
     #[ignore]
     fn opening_data_from_options_saves_the_place_first() {
-        let folder = PathBuf::from(std::env::var_os("ORC_DATA").expect("set ORC_DATA to the folder holding OBJ.aaa"));
-        let loc = orc::locate_title(&folder).expect("ORC data in ORC_DATA");
-        let title = Title::open(&loc.title).expect("readable title");
+        let (loc, title) = orc::test_data();
+        let folder = loc.title.parent().expect("OBJ.aaa's folder");
         let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
         let mut term = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
         // Open a chapter and scroll, then switch data before the place has been saved.
@@ -593,15 +592,13 @@ mod tests_with_data {
         b.on_key(key(KeyCode::Enter));
         assert!(b.reload.is_some());
         assert!(!b.place_unsaved());
-        assert_eq!(b.settings.data_folder().map(PathBuf::from), loc.title.parent().map(Path::to_path_buf));
+        assert_eq!(b.settings.data_folder().map(PathBuf::from).as_deref(), Some(folder));
     }
 
     #[test]
     #[ignore]
     fn places_at_the_end_of_a_chapter_show_at_the_top() {
-        let folder = PathBuf::from(std::env::var_os("ORC_DATA").expect("set ORC_DATA to the folder holding OBJ.aaa"));
-        let loc = orc::locate_title(&folder).expect("ORC data in ORC_DATA");
-        let title = Title::open(&loc.title).expect("readable title");
+        let (loc, title) = orc::test_data();
         let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
         let mut term = Terminal::new(TestBackend::new(110, 40)).expect("test terminal");
         let groups: Vec<String> = library_order(&b.library.entries).into_keys().collect();
@@ -630,9 +627,7 @@ mod tests_with_data {
     #[test]
     #[ignore]
     fn every_screen_draws_in_small_windows() {
-        let folder = PathBuf::from(std::env::var_os("ORC_DATA").expect("set ORC_DATA to the folder holding OBJ.aaa"));
-        let loc = orc::locate_title(&folder).expect("ORC data in ORC_DATA");
-        let title = Title::open(&loc.title).expect("readable title");
+        let (loc, title) = orc::test_data();
         let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
         // Bookmarks in two books: two in a chapter and one in the next, for the grouped list.
         fn books(entries: &[LibraryEntry], out: &mut Vec<String>) {
