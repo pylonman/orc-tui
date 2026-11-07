@@ -24,7 +24,7 @@ use crate::settings::Settings;
 use ratatui::{DefaultTerminal, Frame};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseEventKind};
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use std::io;
@@ -37,7 +37,7 @@ use locate::{data_search_folders, display_path, locate_screen};
 use mouse::{Clicks, MouseButtons};
 use options::Prefs;
 use tree::Tree;
-use widgets::{dim_background, fit_hints, too_small, unofficial_tag, TextInput};
+use widgets::{dim_background, draw_frame, fit_hints, too_small, TextInput};
 
 const APP_NAME: &str = "ORC-TUI";
 
@@ -153,22 +153,11 @@ impl<'a> Browser<'a> {
         if too_small(f, theme.base) {
             return;
         }
-        f.render_widget(Block::new().style(theme.base), area);
         self.clicks.clear();
-
-        let [header, rule1, body, rule2, footer] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .areas(area);
+        // The same title bar on every screen; the book and chapter show in the text itself.
+        let (body, footer) = draw_frame(f, APP_NAME, &theme);
         self.body_height = usize::from(body.height).max(1);
         self.body_top = body.y;
-        let rule = "─".repeat(usize::from(area.width));
-        f.render_widget(Paragraph::new(rule.as_str()).style(theme.rule), rule1);
-        f.render_widget(Paragraph::new(rule.as_str()).style(theme.rule), rule2);
 
         // Width taken by the reader's position indicator at the right of the footer.
         let mut indicator_width = 0;
@@ -208,10 +197,6 @@ impl<'a> Browser<'a> {
                 }
             }
         };
-        // The same title bar on every screen; the book and chapter show in the text itself. It makes
-        // clear this isn't part of the original product.
-        f.render_widget(Paragraph::new(format!(" {APP_NAME}")).style(theme.header), header);
-        unofficial_tag(f, header, APP_NAME.len() + 1, &theme);
         let hints = Rect { width: footer.width.saturating_sub(indicator_width), ..footer };
         match &self.status {
             Some((msg, error)) => {
@@ -228,36 +213,19 @@ impl<'a> Browser<'a> {
         if self.overlay.is_some() {
             self.clicks.clear();
         }
+        // The theme picker isn't dimmed: the screen behind it previews the theme.
+        if self.overlay.as_ref().is_some_and(|o| !matches!(o, Overlay::Themes { .. })) {
+            dim_background(f.buffer_mut(), &theme);
+        }
         match self.overlay {
-            Some(Overlay::Options { sel }) => {
-                dim_background(f.buffer_mut(), &theme);
-                self.render_options(f, area, &theme, sel);
-            }
+            Some(Overlay::Options { sel }) => self.render_options(f, area, &theme, sel),
             Some(Overlay::Themes { .. }) => self.render_picker(f, area, &theme),
-            Some(Overlay::About { .. }) => {
-                dim_background(f.buffer_mut(), &theme);
-                self.render_about(f, area, &theme);
-            }
-            Some(Overlay::Help { .. }) => {
-                dim_background(f.buffer_mut(), &theme);
-                self.render_help(f, area, &theme);
-            }
-            Some(Overlay::Bookmarks) => {
-                dim_background(f.buffer_mut(), &theme);
-                self.render_bookmarks(f, area, &theme);
-            }
-            Some(Overlay::Find) => {
-                dim_background(f.buffer_mut(), &theme);
-                self.render_find(f, area, &theme);
-            }
-            Some(Overlay::Results) => {
-                dim_background(f.buffer_mut(), &theme);
-                self.render_results(f, area, &theme);
-            }
-            Some(Overlay::DataFolder { .. }) => {
-                dim_background(f.buffer_mut(), &theme);
-                self.render_data_folder(f, area, &theme);
-            }
+            Some(Overlay::About { .. }) => self.render_about(f, area, &theme),
+            Some(Overlay::Help { .. }) => self.render_help(f, area, &theme),
+            Some(Overlay::Bookmarks) => self.render_bookmarks(f, area, &theme),
+            Some(Overlay::Find) => self.render_find(f, area, &theme),
+            Some(Overlay::Results) => self.render_results(f, area, &theme),
+            Some(Overlay::DataFolder { .. }) => self.render_data_folder(f, area, &theme),
             None => {}
         }
     }
