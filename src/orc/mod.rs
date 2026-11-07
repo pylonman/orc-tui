@@ -13,3 +13,12 @@ mod title;
 pub use contents::{load_library, LibraryEntry};
 pub use find_files::{default_search_folders, locate_title, TitleLocation};
 pub use title::{Align, Paragraph, Span, Title, Topic};
+
+/// The CD's data, for the tests marked `#[ignore]`: set ORC_DATA to the folder holding OBJ.aaa.
+#[cfg(test)]
+pub fn test_data() -> (TitleLocation, Title) {
+    let folder = std::env::var_os("ORC_DATA").expect("set ORC_DATA to the folder holding OBJ.aaa");
+    let loc = locate_title(std::path::Path::new(&folder)).expect("ORC data in ORC_DATA");
+    let title = Title::open(&loc.title).expect("readable title");
+    (loc, title)
+}
