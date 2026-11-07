@@ -363,11 +363,9 @@ impl Browser<'_> {
     }
 
     /// The next (1) or previous (-1) match, wrapping around.
-    pub(super) fn next_match(&mut self, delta: isize) {
+    pub(super) fn next_match(&mut self, delta: i64) {
         let Some(s) = &self.search else { return };
-        let n = s.hits.len() as isize;
-        let i = (s.current as isize + delta).rem_euclid(n.max(1)) as usize;
-        self.go_to_hit(i);
+        self.go_to_hit(step_round(s.current, delta, s.hits.len()));
     }
 
     /// Highlights the last search's matches on screen; the current match stands out.

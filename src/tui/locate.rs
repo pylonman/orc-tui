@@ -4,16 +4,16 @@ use crate::orc::{self, Title, TitleLocation};
 use crate::settings::Settings;
 use ratatui::{DefaultTerminal, Frame};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Paragraph;
 use std::io;
 use std::path::{Path, PathBuf};
 use super::{APP_NAME, Browser, Overlay};
 use super::mouse::Target;
 use super::options::{option_index, Opt, Prefs};
 use super::theme::Theme;
-use super::widgets::{row_rect, too_small, unofficial_tag, wrap_plain, TextInput};
+use super::widgets::{draw_frame, row_rect, too_small, wrap_plain, TextInput};
 
 /// Width of the explanatory text on the locate-your-data screen.
 const MAX_PROSE_WIDTH: usize = 76;
@@ -123,24 +123,10 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal) -> io::Result<Option
     let mut message: Option<String> = None;
     loop {
         terminal.draw(|f| {
-            let area = f.area();
             if too_small(f, theme.base) {
                 return;
             }
-            f.render_widget(Block::new().style(theme.base), area);
-            let [header, rule1, body, rule2, footer] = Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Min(0),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .areas(area);
-            let rule = "─".repeat(usize::from(area.width));
-            f.render_widget(Paragraph::new(format!(" {APP_NAME} · Locate your ORC data")).style(theme.header), header);
-            unofficial_tag(f, header, APP_NAME.len() + 24, theme);
-            f.render_widget(Paragraph::new(rule.as_str()).style(theme.rule), rule1);
-            f.render_widget(Paragraph::new(rule.as_str()).style(theme.rule), rule2);
+            let (body, footer) = draw_frame(f, &format!("{APP_NAME} · Locate your ORC data"), theme);
             f.render_widget(Paragraph::new(" Enter open  Esc quit").style(theme.footer), footer);
 
             let width = usize::from(body.width).saturating_sub(4).min(MAX_PROSE_WIDTH);

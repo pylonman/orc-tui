@@ -12,7 +12,7 @@ use super::input::{closes, directions};
 use super::locate::display_path;
 use super::mouse::Target;
 use super::theme::{self, ColorMode, Theme};
-use super::widgets::{cut_end, follow, row_rect, TextInput};
+use super::widgets::{cut_end, follow, row_rect, step_round, TextInput};
 
 /// Reading column widths offered in the options menu: (settings value, columns, label).
 /// None means the full terminal width.
@@ -238,16 +238,14 @@ impl Browser<'_> {
     }
 
     /// Steps through the themes (wrapping round) from the options menu, and saves the choice.
-    fn cycle_theme(&mut self, delta: isize) {
-        let n = self.prefs.themes.len() as isize;
-        self.prefs.theme = (self.prefs.theme as isize + delta).rem_euclid(n) as usize;
+    fn cycle_theme(&mut self, delta: i64) {
+        self.prefs.theme = step_round(self.prefs.theme, delta, self.prefs.themes.len());
         self.save_prefs();
     }
 
     /// Steps through the text widths (wrapping round); the reader re-wraps when next drawn.
-    fn cycle_text_width(&mut self, delta: isize) {
-        let n = TEXT_WIDTHS.len() as isize;
-        self.prefs.text_width = (self.prefs.text_width as isize + delta).rem_euclid(n) as usize;
+    fn cycle_text_width(&mut self, delta: i64) {
+        self.prefs.text_width = step_round(self.prefs.text_width, delta, TEXT_WIDTHS.len());
         self.save_prefs();
     }
 

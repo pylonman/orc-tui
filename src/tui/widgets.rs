@@ -3,10 +3,10 @@
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Alignment, Position, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::{Block, Paragraph, Wrap};
 use std::cell::Cell;
 use super::APP_NAME;
 use super::theme::{self, Theme};
@@ -31,9 +31,28 @@ pub(super) fn too_small(f: &mut Frame, style: Style) -> bool {
     true
 }
 
+/// Draws what every screen has around its body: the background, the title bar and the rules
+/// above and below the body. Returns the body and footer areas.
+pub(super) fn draw_frame(f: &mut Frame, title: &str, theme: &Theme) -> (Rect, Rect) {
+    let area = f.area();
+    f.render_widget(Block::new().style(theme.base), area);
+    let [header, rule1, body, rule2, footer] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0), Constraint::Length(1), Constraint::Length(1)])
+            .areas(area);
+    let title = format!(" {title}");
+    f.render_widget(Paragraph::new(title.as_str()).style(theme.header), header);
+    unofficial_tag(f, header, title.chars().count(), theme);
+    let rule = "─".repeat(usize::from(area.width));
+    for row in [rule1, rule2] {
+        f.render_widget(Paragraph::new(rule.as_str()).style(theme.rule), row);
+    }
+    (body, footer)
+}
+
 /// Draws the "unofficial reader" tag at the right of the title bar, whose first `used` columns hold
-/// the title: the whole tag if it fits, else the short one, else nothing.
-pub(super) fn unofficial_tag(f: &mut Frame, header: Rect, used: usize, theme: &Theme) {
+/// the title: the whole tag if it fits, else the short one, else nothing. It makes clear this
+/// isn't part of the original product.
+fn unofficial_tag(f: &mut Frame, header: Rect, used: usize, theme: &Theme) {
     let room = usize::from(header.width).saturating_sub(used + 3);
     if let Some(tag) = [UNOFFICIAL, UNOFFICIAL_SHORT].into_iter().find(|t| t.chars().count() <= room) {
         f.render_widget(Paragraph::new(tag).alignment(Alignment::Right).style(theme.footer), header);
