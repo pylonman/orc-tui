@@ -6,7 +6,8 @@ license = "MIT"
 description = "Unofficial third-party terminal reader for the Objectivism Research CD-ROM's data files (OBJ.aaa and CNT.IDX); requires the original CD's files"
 
 [dependencies]
-ratatui = "0.29"
+# Only the crossterm backend: the defaults add widgets, macros and underline colors that aren't used.
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
 
 [profile.release]
 lto = true
