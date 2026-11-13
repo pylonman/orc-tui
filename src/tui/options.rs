@@ -165,7 +165,7 @@ impl Browser<'_> {
     /// Closes the picker, keeping the highlighted theme and saving it.
     fn commit_picker(&mut self) {
         self.after_picker();
-        let name = self.prefs.current_theme().name.clone();
+        let name = &self.prefs.current_theme().name;
         self.prefs.store(&mut self.settings);
         self.status = Some(match self.settings.save() {
             Ok(path) => (format!("Theme \"{name}\" saved to {}", display_path(&path)), false),

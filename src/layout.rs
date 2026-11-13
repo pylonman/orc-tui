@@ -27,6 +27,19 @@ impl Run {
         Run { text: text.into(), ..Run::default() }
     }
 
+    /// A run of `text` in this run's style.
+    fn with_text(&self, text: String) -> Run {
+        Run {
+            text,
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+            link: self.link,
+            page_marker: self.page_marker,
+            color: self.color,
+        }
+    }
+
     fn same_style(&self, o: &Run) -> bool {
         self.bold == o.bold
             && self.italic == o.italic
@@ -152,7 +165,7 @@ fn apply_page_markers(word: &mut Word, hide: bool) -> bool {
         if marker && hide {
             continue;
         }
-        let style = Run { text: String::new(), page_marker: marker, ..word.frags[fi].clone() };
+        let style = Run { page_marker: marker, ..word.frags[fi].with_text(String::new()) };
         match frags.last_mut() {
             Some(last) if last.same_style(&style) => last.text.push(c),
             _ => frags.push(Run { text: c.to_string(), ..style }),
@@ -283,7 +296,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
             }
             if !at_start && w.space_before {
                 // Only carry link/underline styling across the gap when both sides have it.
-                let mut space = Run { text: " ".into(), ..w.frags[0].clone() };
+                let mut space = w.frags[0].with_text(" ".into());
                 if !cur.runs.last().is_some_and(|r| r.same_style(&space)) {
                     space = Run::plain(" ");
                 }
@@ -302,13 +315,13 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                 p.len += n as u16;
                 placed += n;
             };
-            for f in &w.frags {
+            for f in w.frags {
                 // Almost every fragment fits as it is; skip the character copy below for those.
                 let len = columns(&f.text);
                 if cur_width + len <= width {
                     note(&mut pos, cur_width, len, f.page_marker);
                     cur_width += len;
-                    cur.push(f.clone());
+                    cur.push(f);
                     continue;
                 }
                 // Hard-split words longer than the line. Each new line starts at the indent, which
@@ -319,7 +332,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                     let head: String = rest.drain(..room).collect();
                     note(&mut pos, cur_width, room, f.page_marker);
                     if !head.is_empty() {
-                        cur.push(Run { text: head, ..f.clone() });
+                        cur.push(f.with_text(head));
                     }
                     cur.words.extend(pos.take());
                     out.push((std::mem::replace(&mut cur, start_line(left)), indent_now));
@@ -329,7 +342,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                 }
                 note(&mut pos, cur_width, rest.len(), f.page_marker);
                 cur_width += rest.len();
-                cur.push(Run { text: rest.into_iter().collect(), ..f.clone() });
+                cur.push(f.with_text(rest.into_iter().collect()));
             }
             cur.words.extend(pos.take());
         }

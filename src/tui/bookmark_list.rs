@@ -39,7 +39,7 @@ pub(super) fn bookmark_order(library: &[LibraryEntry], bookmarks: &[Bookmark]) -
     let mut order: Vec<usize> = (0..bookmarks.len()).collect();
     order.sort_by_cached_key(|&i| {
         let b = &bookmarks[i];
-        (books.get(&b.book.to_ascii_uppercase()).copied().unwrap_or(usize::MAX), b.book.clone(), b.topic, b.anchor)
+        (books.get(&b.book.to_ascii_uppercase()).copied().unwrap_or(usize::MAX), b.book.as_str(), b.topic, b.anchor)
     });
     order
 }
