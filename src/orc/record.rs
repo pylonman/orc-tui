@@ -22,7 +22,7 @@ pub(super) fn decode(commands: &[u8], text: &[u8], table: bool, out: &mut Vec<Pa
             d.push(" ");
         }
         if !d.para.is_empty() {
-            d.out.push(d.para.clone());
+            d.out.push(d.para);
         }
     }
 }
@@ -193,6 +193,11 @@ impl<'a> Decoder<'a> {
         &mut self.para.spans.last_mut().expect("a span was just added").text
     }
 
+    /// Moves the paragraph's text to the output, leaving its settings for the next paragraph.
+    fn finish_paragraph(&mut self) {
+        self.out.push(Paragraph { spans: std::mem::take(&mut self.para.spans), ..self.para });
+    }
+
     /// Runs commands up to and including 0xFF, the end of a paragraph's or table cell's list.
     fn run_command_list(&mut self, c: &mut Cursor) -> Result<()> {
         loop {
@@ -207,8 +212,7 @@ impl<'a> Decoder<'a> {
                     if self.table {
                         self.push(" ");
                     } else {
-                        self.out.push(self.para.clone());
-                        self.para.spans.clear();
+                        self.finish_paragraph();
                     }
                 }
                 0x83 => self.push("    "), // tab
@@ -233,7 +237,7 @@ impl<'a> Decoder<'a> {
             read_paragraph_info(c, &mut self.para)?;
             self.run_command_list(c)?;
             if !self.para.is_empty() {
-                self.out.push(self.para.clone());
+                self.finish_paragraph();
             }
             return Ok(());
         }
@@ -281,7 +285,6 @@ impl<'a> Decoder<'a> {
         self.para.left_indent = first_cell.left_indent;
         self.para.first_indent = first_cell.first_indent;
         self.para.table_row = true;
-        self.out.push(self.para.clone());
-        self.para.spans.clear();
+        self.finish_paragraph();
     }
 }
