@@ -77,6 +77,7 @@ impl Browser<'_> {
             View::Chapters => self.book.sel = step(self.book.sel, delta, self.book.chapters.len()),
             View::Reader => {
                 self.reader.scroll = (self.reader.scroll as i64 + delta).clamp(0, self.max_scroll() as i64) as usize;
+                self.reader.landed = None;
             }
         }
     }
@@ -120,6 +121,7 @@ impl Browser<'_> {
     /// Handles a key press; returns true to quit.
     pub(super) fn on_key(&mut self, k: KeyEvent) -> bool {
         self.status = None;
+        self.reader.landed = None;
         let ch = |c: char| k.code == KeyCode::Char(c);
         if ch('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
             self.save_place();
@@ -199,6 +201,10 @@ impl Browser<'_> {
             } else {
                 self.open_bookmarks();
             }
+            return false;
+        }
+
+        if self.view == View::Reader && self.on_link_key(&k) {
             return false;
         }
 

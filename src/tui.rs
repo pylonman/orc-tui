@@ -1,6 +1,7 @@
 //! Terminal browser: library (books) -> chapters -> reader, with popups over them. This file holds
 //! the `Browser` state, draws the frame and runs the event loop; each feature lives in a submodule:
-//! `browse` (library, chapter list, reader), `input` (keys), `mouse`, `find`, `bookmark_list`,
+//! `browse` (library, chapter list, reader), `links` (following links), `input` (keys), `mouse`,
+//! `find`, `bookmark_list`,
 //! `options` (menu and theme picker), `theme` (colour themes), `help` (help and About), `locate`
 //! (finding the ORC data), `tree` (grouped lists) and `widgets` (shared drawing helpers and the
 //! text box).
@@ -10,6 +11,7 @@ mod browse;
 mod find;
 mod help;
 mod input;
+mod links;
 mod locate;
 mod mouse;
 mod options;
@@ -161,14 +163,14 @@ impl<'a> Browser<'a> {
 
         // Width taken by the reader's position indicator at the right of the footer.
         let mut indicator_width = 0;
-        let keys: &[&str] = match self.view {
+        let keys: Vec<&str> = match self.view {
             View::Library => {
                 self.render_library(f, body, &theme);
-                &["↑↓ move", "Enter open", "b bookmarks", "f find", "o options", "h help", "q quit"]
+                vec!["↑↓ move", "Enter open", "b bookmarks", "f find", "o options", "h help", "q quit"]
             }
             View::Chapters => {
                 self.render_chapters(f, body, &theme);
-                &["↑↓ move", "Enter read", "Esc back", "b bookmarks", "f find", "o options", "h help", "q quit"]
+                vec!["↑↓ move", "Enter read", "Esc back", "b bookmarks", "f find", "o options", "h help", "q quit"]
             }
             View::Reader => {
                 let width = self.reader_width(area.width);
@@ -190,10 +192,20 @@ impl<'a> Browser<'a> {
                 f.render_widget(Paragraph::new(indicator).alignment(Alignment::Right), footer);
                 match &self.search {
                     Some(s) if s.scope != FindScope::Chapter => {
-                        &["↑↓ scroll", "n/N next/prev match", "f results", "Esc end search", "o options", "h help", "q quit"]
+                        vec!["↑↓ scroll", "n/N next/prev match", "f results", "Esc end search", "o options", "h help", "q quit"]
                     }
-                    Some(_) => &["↑↓ scroll", "n/N next/prev match", "f refine", "Esc end search", "o options", "h help", "q quit"],
-                    None => &["↑↓ scroll", "←→ chapter", "b bookmark", "f find", "Esc library", "o options", "h help", "q quit"],
+                    Some(_) => vec!["↑↓ scroll", "n/N next/prev match", "f refine", "Esc end search", "o options", "h help", "q quit"],
+                    None => {
+                        // Links get a hint only in chapters that have them.
+                        let link = match self.selected_link() {
+                            Some(_) => Some("Enter follow"),
+                            None => (!self.reader.links.is_empty()).then_some("Tab link"),
+                        };
+                        let mut keys = vec!["↑↓ scroll", "←→ chapter"];
+                        keys.extend(link);
+                        keys.extend(["b bookmark", "f find", "Esc library", "o options", "h help", "q quit"]);
+                        keys
+                    }
                 }
             }
         };
@@ -204,7 +216,7 @@ impl<'a> Browser<'a> {
                 f.render_widget(Paragraph::new(format!(" {msg}")).style(style), hints);
             }
             None => {
-                let text = fit_hints(keys, usize::from(hints.width));
+                let text = fit_hints(&keys, usize::from(hints.width));
                 self.clicks.add_hints(&text, "  ", hints);
                 f.render_widget(Paragraph::new(text).style(theme.footer), hints);
             }
@@ -664,5 +676,80 @@ mod tests_with_data {
                 }
             }
         }
+    }
+
+    /// Follows every link as Enter does: each lands with its word on screen, and each page
+    /// number in a book's index lands on the word just after that page's marker.
+    #[test]
+    #[ignore]
+    fn every_link_lands_on_its_page() {
+        let (loc, title) = orc::test_data();
+        let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
+        let mut term = Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
+        fn books(entries: &[LibraryEntry], out: &mut Vec<String>) {
+            for e in entries {
+                if e.kind != '+' {
+                    out.push(e.group.clone());
+                }
+                books(&e.children, out);
+            }
+        }
+        let mut groups = Vec::new();
+        books(&b.library.entries, &mut groups);
+        let (mut links, mut index_links) = (0, 0);
+        for group in groups {
+            let Some(g) = title.group(&group).cloned() else { continue };
+            for topic in (g.first..=g.last).filter(|&t| title.topic(t).is_some()) {
+                assert!(b.go_to(&group, topic, (0, 0)));
+                term.draw(|f| b.render(f)).expect("draw");
+                let spots = b.reader.links.clone();
+                let texts: Vec<String> = spots
+                    .iter()
+                    .map(|s| {
+                        let line = |n: usize| b.reader.lines[n].runs.iter().flat_map(|r| r.text.chars()).collect::<Vec<char>>();
+                        s.parts.iter().flat_map(|&(n, col, w)| line(n)[usize::from(col)..usize::from(col + w)].to_vec()).collect()
+                    })
+                    .collect();
+                let index = title.topic(topic).is_some_and(|t| t.title.contains("Index"));
+                for (i, text) in texts.iter().enumerate() {
+                    // Back on the link's chapter, without laying it out again.
+                    b.book.group.clone_from(&group);
+                    b.reader.links.clone_from(&spots);
+                    b.follow_link(i);
+                    term.draw(|f| b.render(f)).expect("draw");
+                    let landed = b.reader.landed.unwrap_or_else(|| panic!("{group} {topic}: {text:?} went nowhere"));
+                    let line = b.line_of(landed);
+                    assert!((b.reader.scroll..b.reader.scroll + b.body_height).contains(&line), "{group} {topic}: {text:?} off screen");
+                    links += 1;
+                    let page = text.trim();
+                    if index && !page.is_empty() && page.bytes().all(|c| c.is_ascii_digit()) {
+                        index_links += 1;
+                        // Every word up to the landing one, which may start a paragraph.
+                        let words: Vec<String> = b.reader.paragraphs[..=landed.0]
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(n, p)| {
+                                let text: String = p.spans.iter().map(|s| s.text.as_str()).collect();
+                                let words: Vec<String> =
+                                    text.split([' ', '\n', '\t']).filter(|w| !w.is_empty()).map(String::from).collect();
+                                let keep = if n == landed.0 { landed.1 + 1 } else { words.len() };
+                                words.into_iter().take(keep)
+                            })
+                            .collect();
+                        // The marker is the word before, or starts the word itself when nothing separates them.
+                        let (before, word) = match words.as_slice() {
+                            [.., before, word] => (before.as_str(), word.as_str()),
+                            _ => ("", ""),
+                        };
+                        let marker = format!("_{page}>");
+                        assert!(
+                            before.ends_with(&marker) || word.starts_with('<') && word.contains(&marker),
+                            "{group} {topic}: {page} landed on {before:?} {word:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!((links, index_links), (9_920, 9_341));
     }
 }

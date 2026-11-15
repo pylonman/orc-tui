@@ -10,6 +10,7 @@ use ratatui::widgets::Paragraph;
 use std::collections::HashSet;
 use super::{Browser, View};
 use super::bookmark_list::BOOKMARK_MARK;
+use super::links::{find_links, LinkSpot};
 use super::theme::Theme;
 use super::widgets::{follow, row_rect};
 
@@ -61,6 +62,12 @@ pub(super) struct Reader {
     /// scroll is unchanged this is the reading position, so resizing back and forth (which moves
     /// that word to mid-line in a narrow window) doesn't creep upwards.
     pub(super) placed: Option<(usize, Anchor)>,
+    /// The links in `lines`, in reading order.
+    pub(super) links: Vec<LinkSpot>,
+    /// The link Tab last selected, as an index into `links`.
+    pub(super) link: Option<usize>,
+    /// The word a followed link led to, highlighted until the next key.
+    pub(super) landed: Option<Anchor>,
 }
 
 /// Lays out a chapter for the reader: wrapped to `width`, with a blank row after every line of
@@ -117,7 +124,7 @@ fn run_style(r: &Run, theme: &Theme) -> Style {
     }
     let colour = if r.page_marker {
         theme.page_marker
-    } else if r.link {
+    } else if r.link.is_some() {
         theme.link
     } else {
         match r.color {
@@ -230,6 +237,7 @@ impl Browser<'_> {
             f.render_widget(Paragraph::new(render_line(line, theme)), row_rect(column, k));
         }
         self.highlight_matches(f, column, theme);
+        self.draw_links(f, column, theme);
         // The ruler: faint lines one column outside each edge of the text.
         if self.prefs.ruler && column.x >= body.x + 2 {
             let right = column.x + width + 1;
@@ -259,6 +267,7 @@ impl Browser<'_> {
         self.reader.lines =
             reader_lines(self.title, &self.reader.paragraphs, width, self.prefs.hide_page_markers, self.prefs.double_spacing);
         self.reader.layout_width = Some(width);
+        self.reader.links = find_links(&self.reader.lines);
         self.reader.scroll = anchor.map_or(0, |a| self.line_of(a));
         self.reader.placed = anchor.map(|a| (self.reader.scroll, a));
         if self.reader.pending_context > 0 {

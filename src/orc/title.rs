@@ -455,7 +455,6 @@ impl Title {
     }
 
     /// Where a link (`Span::link`) leads, or None if |CONTEXT doesn't have its target.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the reader will follow links"))]
     pub fn link_target(&self, link: u32) -> Option<LinkTarget> {
         let &at = self.links.get(&link)?;
         let i = self.text_offsets.partition_point(|&(start, ..)| start <= at).checked_sub(1)?;

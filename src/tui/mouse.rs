@@ -33,6 +33,8 @@ pub(super) enum Target {
     FindItem(usize),
     /// A text box whose text starts in column `x`: a click there puts the cursor under it.
     Text(u16),
+    /// Link `i` of the chapter being read: a click follows it.
+    Link(usize),
 }
 
 /// The parts of the screen that can be clicked, recorded while a frame is drawn. Later entries
@@ -201,6 +203,10 @@ impl Browser<'_> {
             Some(Target::Row(i)) => self.click_row(i),
             Some(Target::FindOption(i)) => self.find.click_option(i),
             Some(Target::FindItem(i)) => self.find.click_item(i),
+            Some(Target::Link(i)) => {
+                self.reader.link = Some(i);
+                self.follow_link(i);
+            }
             Some(Target::Text(start)) => {
                 let at = x.checked_sub(start).map(usize::from);
                 match &mut self.overlay {

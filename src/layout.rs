@@ -16,7 +16,8 @@ pub struct Run {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
-    pub link: bool,
+    /// Inside a link: its target (see `Title::link_target`).
+    pub link: Option<u32>,
     /// Printed-edition page reference such as `<an_12>`.
     pub page_marker: bool,
     pub color: RunColor,
@@ -94,6 +95,24 @@ impl Line {
     }
 }
 
+/// The word at character `offset` of a paragraph's text, numbered as an `Anchor` numbers them: the
+/// word holding that character, or the next word if it falls between words.
+pub fn word_at(para: &Paragraph, offset: usize) -> usize {
+    let (mut word, mut in_word) = (0, false);
+    for (i, ch) in para.spans.iter().flat_map(|s| s.text.chars()).enumerate() {
+        // The same breaks as `words`; a non-breaking space stays inside a word.
+        let gap = matches!(ch, '\n' | ' ' | '\t');
+        if i == offset {
+            return if gap && in_word { word + 1 } else { word };
+        }
+        if gap && in_word {
+            word += 1;
+        }
+        in_word = !gap;
+    }
+    word + usize::from(in_word)
+}
+
 /// Number of terminal columns a string occupies (one per character).
 pub fn columns(s: &str) -> usize {
     s.chars().count()
@@ -108,15 +127,7 @@ fn style_for(title: &Title, span: &Span) -> Run {
     } else {
         RunColor::Default
     };
-    Run {
-        text: String::new(),
-        bold: f.bold,
-        italic: f.italic,
-        underline: f.underline,
-        link: span.link.is_some(),
-        page_marker: false,
-        color,
-    }
+    Run { text: String::new(), bold: f.bold, italic: f.italic, underline: f.underline, link: span.link, page_marker: false, color }
 }
 
 /// A word may change style part-way through (e.g. an italic title followed by "'s").
@@ -434,6 +445,16 @@ mod tests {
 
     fn para(text: &str, align: Align, left_indent: i32) -> Paragraph {
         Paragraph { spans: vec![Span { text: text.into(), font: 0, link: None }], align, left_indent, ..Paragraph::default() }
+    }
+
+    #[test]
+    fn finds_the_word_at_a_character() {
+        // Words: Hello 0, world 1, "foo bar" 2 (a non-breaking space), <an_1> 3, next 4.
+        let p = para("Hello  world\nfoo\u{A0}bar <an_1> next", Align::Left, 0);
+        let at = |offset| word_at(&p, offset);
+        assert_eq!([at(0), at(2), at(5), at(6), at(7)], [0, 0, 1, 1, 1], "in and after a word");
+        assert_eq!([at(12), at(13), at(17)], [2, 2, 2], "after a line break, and past a non-breaking space");
+        assert_eq!([at(21), at(27), at(28), at(99)], [3, 4, 4, 5], "a page marker, the word after it, past the end");
     }
 
     fn text_of(l: &Line) -> String {

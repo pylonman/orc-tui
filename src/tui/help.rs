@@ -39,6 +39,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "Reading",
         &[
             ("→ D  ← A", "Next or previous chapter"),
+            ("Tab  Shift+Tab", "Select the next or previous link: the page numbers in a book's index or contents"),
+            ("Enter", "Go to the selected link's page"),
             ("Backspace", "Back to the chapter list"),
             ("Esc", "Back to the library"),
         ],
@@ -48,6 +50,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Wheel", "Scroll"),
             ("Left click", "Interact; click a list row once to highlight it, again to open it"),
+            ("Left click", "On a link while reading: go to its page"),
             ("Right click", "Go back, like Esc"),
             ("Hold L, click R", "Page down"),
             ("Hold R, click L", "Page up"),

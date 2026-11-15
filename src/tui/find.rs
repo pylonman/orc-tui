@@ -181,8 +181,8 @@ pub(super) fn hit_keys(hits: &[Hit]) -> Vec<(&str, i32)> {
     hits.iter().map(|h| (h.group.as_str(), h.topic)).collect()
 }
 
-/// Lines of text kept above a match when jumping to it.
-const MATCH_CONTEXT: usize = 2;
+/// Lines of text kept above a match, or the page a link leads to, when jumping to it.
+pub(super) const JUMP_CONTEXT: usize = 2;
 
 impl Browser<'_> {
     /// Opens the find prompt for the current screen: the library searches ticked books, the
@@ -333,11 +333,11 @@ impl Browser<'_> {
         if in_open_chapter {
             let line = self.line_of(anchor);
             if line < self.reader.scroll || line >= self.reader.scroll + self.body_height {
-                self.reader.scroll = line.saturating_sub(MATCH_CONTEXT);
+                self.reader.scroll = line.saturating_sub(JUMP_CONTEXT);
                 self.reader.placed = None;
             }
         } else if self.go_to(&h.group, h.topic, anchor) {
-            self.reader.pending_context = MATCH_CONTEXT;
+            self.reader.pending_context = JUMP_CONTEXT;
         }
         self.status = Some((format!("{progress} · n/N next/prev · {then}"), false));
     }
