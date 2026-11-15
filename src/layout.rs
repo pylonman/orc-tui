@@ -108,7 +108,15 @@ fn style_for(title: &Title, span: &Span) -> Run {
     } else {
         RunColor::Default
     };
-    Run { text: String::new(), bold: f.bold, italic: f.italic, underline: f.underline, link: span.link, page_marker: false, color }
+    Run {
+        text: String::new(),
+        bold: f.bold,
+        italic: f.italic,
+        underline: f.underline,
+        link: span.link.is_some(),
+        page_marker: false,
+        color,
+    }
 }
 
 /// A word may change style part-way through (e.g. an italic title followed by "'s").
@@ -425,7 +433,7 @@ mod tests {
     }
 
     fn para(text: &str, align: Align, left_indent: i32) -> Paragraph {
-        Paragraph { spans: vec![Span { text: text.into(), font: 0, link: false }], align, left_indent, ..Paragraph::default() }
+        Paragraph { spans: vec![Span { text: text.into(), font: 0, link: None }], align, left_indent, ..Paragraph::default() }
     }
 
     fn text_of(l: &Line) -> String {

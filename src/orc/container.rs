@@ -5,7 +5,8 @@
 //! - header: u32 magic 0x00035F3F, i32 directory_start, i32 first_free_block, i32 entire_file_size
 //! - internal file: i32 reserved_space, i32 used_space, u8 flags, then used_space bytes of data
 //! - directory: an internal file holding a B-tree (magic 0x293B) whose keys are NUL-terminated
-//!   file names and whose values are i32 file offsets.
+//!   file names and whose values are i32 file offsets. Other internal files are B-trees too, such
+//!   as |CONTEXT (`read_btree`).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -69,13 +70,18 @@ impl DataFile {
         }
         // entire_file_size (offset 12) is the original size; copies with the padding stripped are
         // shorter, which is fine as long as the files being read lie before the cut.
-        df.directory = df.read_btree(u32_at(&hdr, 4), |leaf, pos| {
+        df.directory = df.btree_at(u32_at(&hdr, 4), |leaf, pos| {
+            let Some(len) = leaf[*pos..].iter().position(|&b| b == 0) else {
+                return err("unterminated directory entry");
+            };
+            let name = String::from_utf8_lossy(&leaf[*pos..*pos + len]).into_owned();
+            *pos += len + 1;
             if *pos + 4 > leaf.len() {
                 return err("truncated directory entry");
             }
             let offset = u32_at(leaf, *pos);
             *pos += 4;
-            Ok(offset)
+            Ok((name, offset))
         })?;
         Ok(df)
     }
@@ -99,13 +105,23 @@ impl DataFile {
         self.read_at(u64::from(off) + 9, u64::from(u32_at(&header, 4)))
     }
 
-    /// Reads an internal file that is a B-tree (the directory). `read_value` reads one value
-    /// from a leaf page at `*pos` and moves `*pos` past it.
-    fn read_btree<V>(
+    /// Reads an internal file that is a B-tree. `read_entry` reads one key and value from a leaf
+    /// page at `*pos` and moves `*pos` past them.
+    pub fn read_btree<K: Ord, V>(
+        &mut self,
+        name: &str,
+        read_entry: impl FnMut(&[u8], &mut usize) -> Result<(K, V)>,
+    ) -> Result<BTreeMap<K, V>> {
+        let off = self.offset_of(name)?;
+        self.btree_at(off, read_entry)
+    }
+
+    /// Reads the B-tree whose internal file header is at `file_offset`.
+    fn btree_at<K: Ord, V>(
         &mut self,
         file_offset: u32,
-        mut read_value: impl FnMut(&[u8], &mut usize) -> Result<V>,
-    ) -> Result<BTreeMap<String, V>> {
+        mut read_entry: impl FnMut(&[u8], &mut usize) -> Result<(K, V)>,
+    ) -> Result<BTreeMap<K, V>> {
         let header = self.read_at(u64::from(file_offset), 9)?;
         let data = self.read_at(u64::from(file_offset) + 9, u64::from(u32_at(&header, 4)))?;
         // B-tree header (38 bytes): u16 magic 0x293B, u16 page size at 4, i16 root page at 26,
@@ -139,7 +155,7 @@ impl DataFile {
         }
 
         // Walk the leaf chain. Leaf page: u16 unused, i16 entry count, i16 previous page, i16 next
-        // page, then the entries, each a NUL-terminated key and its value.
+        // page, then the entries.
         // A damaged file could link the chain in a loop, so no more pages than exist are read.
         let mut out = BTreeMap::new();
         let mut pages_left = (data.len() - BTREE_HEADER_SIZE) / page_size;
@@ -152,12 +168,7 @@ impl DataFile {
             let entries = i16_at(leaf, 2);
             let mut pos = 8;
             for _ in 0..entries {
-                let Some(len) = leaf[pos..].iter().position(|&b| b == 0) else {
-                    return err("unterminated B-tree key");
-                };
-                let key = String::from_utf8_lossy(&leaf[pos..pos + len]).into_owned();
-                pos += len + 1;
-                let value = read_value(leaf, &mut pos)?;
+                let (key, value) = read_entry(leaf, &mut pos)?;
                 out.insert(key, value);
             }
             cur = i16_at(leaf, 6);

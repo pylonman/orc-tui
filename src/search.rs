@@ -241,7 +241,7 @@ mod tests {
     use crate::orc::Span;
 
     fn para(text: &str) -> Paragraph {
-        Paragraph { spans: vec![Span { text: text.into(), font: 0, link: false }], ..Paragraph::default() }
+        Paragraph { spans: vec![Span { text: text.into(), font: 0, link: None }], ..Paragraph::default() }
     }
 
     fn find(text: &str, query: &str, opts: Options) -> Vec<Hit> {
