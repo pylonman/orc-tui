@@ -17,6 +17,8 @@ own copy of the CD.
 - Find words or phrases in the whole library, in the books you tick, or in the chapter you're
   reading, with match case and whole word only. Step through the matches with `n` and `N`.
 - Bookmark any place, and pick up where you left off: ORC-TUI remembers your last reading place.
+- Follow the page numbers in a book's index or contents to that page: `Tab` selects one and `Enter`
+  (or a click) goes there.
 - Twelve colour themes, or your terminal's own colours.
 - Mouse support: scroll with the wheel, click rows, checkboxes and text boxes, and click the keys
   shown in the footer or at the bottom of a window to press them. Right click goes back.
