@@ -12,10 +12,15 @@
 //!    |Phrases (`unphrase`).
 //! 4. `record::decode` runs LinkData1's commands, taking the next NUL-terminated string of the
 //!    text before each, and builds `Paragraph`s of styled `Span`s.
+//!
+//! Links (the page numbers of the books' indexes and contents pages) carry a target, which
+//! |CONTEXT maps to a text offset: block number << 15, plus the count of text bytes from the start
+//! of the first paragraph or table row that starts in that block. Topic headers' text isn't
+//! counted. `link_target` turns one into a paragraph and character.
 
 use super::container::{err, i16_at, i32_at, u16_at, u32_at, DataFile, Error, Result};
 use super::record;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::Path;
 
@@ -34,8 +39,8 @@ pub struct FontInfo {
 pub struct Span {
     pub text: String,
     pub font: u16,
-    /// Inside a hotspot (cross-reference).
-    pub link: bool,
+    /// Inside a hotspot (cross-reference): its target, which `Title::link_target` looks up.
+    pub link: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -71,6 +76,14 @@ pub struct Topic {
     pub title: String,
 }
 
+/// Where a link leads: a topic, a paragraph of its `text` and a character in that paragraph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkTarget {
+    pub topic: i32,
+    pub paragraph: usize,
+    pub offset: usize,
+}
+
 /// A group in OBJ.aaa: the set of topics making up one book.
 #[derive(Clone)]
 pub struct Group {
@@ -103,6 +116,11 @@ pub struct Title {
     topic_index: HashMap<i32, usize>,
     /// Each topic's text records, parallel to `topics`.
     topic_records: Vec<Vec<Record>>,
+    /// The text offset (see the module notes) where each text record starts, with its topic and
+    /// record indexes into `topic_records`, in stream order.
+    text_offsets: Vec<(u32, u32, u32)>,
+    /// |CONTEXT: link target -> text offset.
+    links: BTreeMap<u32, u32>,
     groups: Vec<Group>,
 }
 
@@ -177,6 +195,8 @@ impl Title {
             topics: Vec::new(),
             topic_index: HashMap::new(),
             topic_records: Vec::new(),
+            text_offsets: Vec::new(),
+            links: BTreeMap::new(),
             groups: Vec::new(),
         }
     }
@@ -188,6 +208,7 @@ impl Title {
         t.load_phrases(&mut file)?;
         t.load_fonts(&mut file)?;
         t.load_topics(&mut file)?;
+        t.load_links(&mut file)?;
         t.load_groups(&mut file)?;
         Ok(t)
     }
@@ -306,6 +327,9 @@ impl Title {
             Ok(block_start[block] + off - 12)
         };
 
+        // Text offsets count the text of the paragraphs and table rows since the first one that
+        // starts in the block.
+        let (mut block, mut text_count) = (usize::MAX, 0);
         let mut pos = i32_at(&topic, 4); // block 0's first record
         let mut records_left = 10_000_000; // in case a damaged file links records in a loop
         while pos != -1 && records_left > 0 {
@@ -329,6 +353,10 @@ impl Title {
                 return err("corrupt topic record");
             }
             let (size, commands_end, text_len) = (size as usize, commands_end as usize, text_len.max(0) as usize);
+            if pos as usize / BLOCK_SPAN != block {
+                block = pos as usize / BLOCK_SPAN;
+                text_count = 0;
+            }
 
             if kind == 0x02 {
                 // Topic header: topic number at LinkData1 + 12, title in LinkData2.
@@ -339,7 +367,10 @@ impl Title {
                 self.topics.push(Topic { number, title: cp1252_to_string(&title[..len]) });
                 self.topic_records.push(Vec::new());
             } else if kind == 0x20 || kind == 0x23 {
+                let topics = self.topic_records.len();
                 if let Some(records) = self.topic_records.last_mut() {
+                    let text_offset = (block << 15 | text_count) as u32;
+                    self.text_offsets.push((text_offset, (topics - 1) as u32, records.len() as u32));
                     records.push(Record {
                         commands: at + 21..at + commands_end,
                         text: at + commands_end..at + size,
@@ -347,12 +378,26 @@ impl Title {
                         table: kind == 0x23,
                     });
                 }
+                text_count += text_len;
             }
             if next != -1 && next <= pos {
                 break; // links only move forward
             }
             pos = next;
         }
+        Ok(())
+    }
+
+    /// |CONTEXT, a B-tree whose entries are a u32 link target and the u32 text offset it leads to.
+    fn load_links(&mut self, file: &mut DataFile) -> Result<()> {
+        self.links = file.read_btree("|CONTEXT", |leaf, pos| {
+            if *pos + 8 > leaf.len() {
+                return err("truncated |CONTEXT entry");
+            }
+            let entry = (u32_at(leaf, *pos), u32_at(leaf, *pos + 4));
+            *pos += 8;
+            Ok(entry)
+        })?;
         Ok(())
     }
 
@@ -403,16 +448,37 @@ impl Title {
         let mut out = Vec::new();
         if let Some(&i) = self.topic_index.get(&topic_number) {
             for rec in &self.topic_records[i] {
-                self.decode_record(rec, &mut out);
+                self.decode_record(rec, &mut out, None);
             }
         }
         out
     }
 
-    /// Decodes a text record (0x20) or table row (0x23) into `out`.
-    fn decode_record(&self, rec: &Record, out: &mut Vec<Paragraph>) {
+    /// Where a link (`Span::link`) leads, or None if |CONTEXT doesn't have its target.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the reader will follow links"))]
+    pub fn link_target(&self, link: u32) -> Option<LinkTarget> {
+        let &at = self.links.get(&link)?;
+        let i = self.text_offsets.partition_point(|&(start, ..)| start <= at).checked_sub(1)?;
+        let (start, topic, record) = self.text_offsets[i];
+        let (topic, record) = (topic as usize, record as usize);
+        let records = &self.topic_records[topic];
+        let offset = (at - start) as usize;
+        if start >> 15 != at >> 15 || offset > records[record].text_len {
+            return None;
+        }
+        let mut out = Vec::new();
+        for rec in &records[..record] {
+            self.decode_record(rec, &mut out, None);
+        }
+        let (paragraph, offset) = self.decode_record(&records[record], &mut out, Some(offset))?;
+        Some(LinkTarget { topic: self.topics[topic].number, paragraph, offset })
+    }
+
+    /// Decodes a text record (0x20) or table row (0x23) into `out`. With `mark`, a byte of the
+    /// record's text, returns where it lands: (index into `out` of its paragraph, character).
+    fn decode_record(&self, rec: &Record, out: &mut Vec<Paragraph>, mark: Option<usize>) -> Option<(usize, usize)> {
         let text = self.unphrase(&self.stream[rec.text.clone()], rec.text_len);
-        record::decode(&self.stream[rec.commands.clone()], &text, rec.table, out);
+        record::decode(&self.stream[rec.commands.clone()], &text, rec.table, out, mark)
     }
 }
 
@@ -439,7 +505,7 @@ mod tests {
             for p in title.text(t.number) {
                 let _ = write!(text, "{} {} {} {} {}|", p.align as u8, p.left_indent, p.first_indent, p.space_above, p.table_row);
                 for s in &p.spans {
-                    let _ = write!(text, "[{} {} {:?}]", s.font, s.link, s.text);
+                    let _ = write!(text, "[{} {} {:?}]", s.font, s.link.is_some(), s.text);
                 }
                 text.push('\n');
             }
@@ -467,5 +533,44 @@ mod tests {
             ("library", 0x374d_2960_007f_fccf),
         ];
         assert_eq!(sums, expected);
+    }
+
+    /// Every link on the CD leads somewhere, and each page number in a book's index leads to just
+    /// after that page's marker, such as 44 to "<cui_44> ".
+    #[test]
+    #[ignore]
+    fn links_lead_to_their_pages() {
+        let (_, title) = test_data();
+        let mut texts = std::collections::HashMap::new();
+        let (mut links, mut index_links) = (0, 0);
+        for topic in &title.topics {
+            for para in title.text(topic.number) {
+                // Neighbouring spans with the same target are one link.
+                let mut runs: Vec<(u32, String)> = Vec::new();
+                let mut prev = None;
+                for s in &para.spans {
+                    match s.link {
+                        Some(l) if prev == Some(l) => runs.last_mut().expect("a run").1.push_str(&s.text),
+                        Some(l) => runs.push((l, s.text.clone())),
+                        None => {}
+                    }
+                    prev = s.link;
+                }
+                for (link, text) in runs {
+                    links += 1;
+                    let to = title.link_target(link).unwrap_or_else(|| panic!("{:?}: {text:?} leads nowhere", topic.title));
+                    let paragraphs = texts.entry(to.topic).or_insert_with(|| title.text(to.topic));
+                    let para = paragraphs.get(to.paragraph).expect("target paragraph");
+                    let before: Vec<char> = para.spans.iter().flat_map(|s| s.text.chars()).take(to.offset).collect();
+                    let page = text.trim();
+                    if topic.title.contains("Index") && !page.is_empty() && page.bytes().all(|b| b.is_ascii_digit()) {
+                        index_links += 1;
+                        let before: String = before[before.len().saturating_sub(40)..].iter().collect();
+                        assert!(before.trim_end().ends_with(&format!("_{page}>")), "{:?}: {page} leads to …{before}", topic.title);
+                    }
+                }
+            }
+        }
+        assert_eq!((links, index_links), (9_920, 9_341));
     }
 }

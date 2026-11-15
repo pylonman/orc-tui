@@ -10,9 +10,12 @@ use super::container::{err, u16_at, u32_at, Result};
 use super::title::{push_cp1252, Align, Paragraph, Span};
 
 /// Decodes a record's LinkData1 (`commands`) and expanded LinkData2 (`text`) into `out`.
-pub(super) fn decode(commands: &[u8], text: &[u8], table: bool, out: &mut Vec<Paragraph>) {
+///
+/// With `mark`, a byte of `text`, also returns where that byte lands: (index into `out` of its
+/// paragraph, character in that paragraph).
+pub(super) fn decode(commands: &[u8], text: &[u8], table: bool, out: &mut Vec<Paragraph>, mark: Option<usize>) -> Option<(usize, usize)> {
     let para = Paragraph { table_row: table, ..Paragraph::default() };
-    let mut d = Decoder { text, text_pos: 0, para, font: 0, link: false, table, out };
+    let mut d = Decoder { text, text_pos: 0, para, font: 0, link: None, table, out, mark, marked: None };
     let mut c = Cursor { data: commands, pos: 0 };
     if d.decode(&mut c).is_err() {
         // Keep whatever was decoded, plus any remaining text, rather than losing the paragraph.
@@ -25,6 +28,7 @@ pub(super) fn decode(commands: &[u8], text: &[u8], table: bool, out: &mut Vec<Pa
             d.out.push(d.para);
         }
     }
+    d.marked
 }
 
 /// Reads LinkData1. Its packed integers take 1 or 2 bytes (or 2 or 4): the first byte's low
@@ -156,11 +160,15 @@ struct Decoder<'a> {
     text_pos: usize,
     /// The paragraph being built.
     para: Paragraph,
-    /// Current font and hotspot state, applied to text as it is added.
+    /// Current font and hotspot (link target) state, applied to text as it is added.
     font: u16,
-    link: bool,
+    link: Option<u32>,
     table: bool,
     out: &'a mut Vec<Paragraph>,
+    /// A byte of `text` to find, and once its string is reached, where it lands: (index into
+    /// `out` of the paragraph being built, character in that paragraph).
+    mark: Option<usize>,
+    marked: Option<(usize, usize)>,
 }
 
 impl<'a> Decoder<'a> {
@@ -170,6 +178,11 @@ impl<'a> Decoder<'a> {
         let start = self.text_pos.min(text.len());
         let end = text[start..].iter().position(|&b| b == 0).map_or(text.len(), |i| start + i);
         self.text_pos = end + 1;
+        if let Some(mark) = self.mark.filter(|m| (start..=end).contains(m) && self.marked.is_none()) {
+            // Windows-1252 text is one character per byte.
+            let before: usize = self.para.spans.iter().map(|s| s.text.chars().count()).sum();
+            self.marked = Some((self.out.len(), before + mark - start));
+        }
         &text[start..end]
     }
 
@@ -215,13 +228,10 @@ impl<'a> Decoder<'a> {
                         self.finish_paragraph();
                     }
                 }
-                0x83 => self.push("    "), // tab
-                0x89 => self.link = false, // end of hotspot
-                0x8C => self.push("-"),    // non-breaking hyphen
-                0xE3 => {
-                    c.skip(4)?; // start of hotspot (cross-reference); skip its jump target
-                    self.link = true;
-                }
+                0x83 => self.push("    "),          // tab
+                0x89 => self.link = None,           // end of hotspot
+                0x8C => self.push("-"),             // non-breaking hyphen
+                0xE3 => self.link = Some(c.u32()?), // start of hotspot (cross-reference) and its target
                 _ => return err("unknown formatting command"),
             }
         }
