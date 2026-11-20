@@ -24,7 +24,7 @@ pub(super) fn decode(commands: &[u8], text: &[u8], table: bool, out: &mut Vec<Pa
             d.append(s);
             d.push(" ");
         }
-        if !d.para.is_empty() {
+        if !d.para.is_blank() {
             d.out.push(d.para);
         }
     }
@@ -246,7 +246,7 @@ impl<'a> Decoder<'a> {
         if !self.table {
             read_paragraph_info(c, &mut self.para)?;
             self.run_command_list(c)?;
-            if !self.para.is_empty() {
+            if !self.para.is_blank() {
                 self.finish_paragraph();
             }
             return Ok(());
@@ -276,7 +276,7 @@ impl<'a> Decoder<'a> {
                 self.end_row(&first_cell);
             }
             let row_start = self.para.spans.is_empty();
-            if col != prev_col && !self.para.is_empty() {
+            if col != prev_col && !self.para.is_blank() {
                 self.push("\u{A0}\u{A0}\u{A0}"); // non-breaking, so the gap survives wrapping
             }
             read_paragraph_info(c, &mut self.para)?;

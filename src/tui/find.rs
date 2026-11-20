@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay, Status, View};
 use super::browse::chapter_label;
-use super::input::{closes, directions, paging};
+use super::input::{closes, directions, paging, Directions};
 use super::mouse::Target;
 use super::theme::Theme;
 use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
@@ -37,13 +37,24 @@ enum Focus {
     Checklist,
 }
 
-/// The find options, in the order they're listed: (label, Alt key).
-const OPTIONS: [(&str, &str); 2] = [("Match case", "Alt+C"), ("Whole word only", "Alt+W")];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FindOption {
+    MatchCase,
+    WholeWord,
+}
+
+/// The find options, in the order they're listed: (option, label, Alt key).
+const OPTIONS: [(FindOption, &str, &str); 2] =
+    [(FindOption::MatchCase, "Match case", "Alt+C"), (FindOption::WholeWord, "Whole word only", "Alt+W")];
+
+/// The click target of "Alt+A all/none" in the checklist's heading.
+const ALL_NONE: &str = "Alt+A all/none";
 
 /// A book or chapter in the find prompt's checklist.
 pub(super) struct FindItem {
     label: String,
-    group: String,
+    /// The book's group name in the title.
+    book: String,
     topics: Vec<i32>,
     checked: bool,
 }
@@ -79,27 +90,33 @@ impl FindPrompt {
         order[if forward { (i + 1) % n } else { (i + n - 1) % n }]
     }
 
-    fn toggle_option(&mut self, i: usize) {
-        let o = &mut self.opts;
-        if i == 0 {
-            o.match_case = !o.match_case;
-        } else {
-            o.whole_word = !o.whole_word;
+    fn option_on(&self, o: FindOption) -> bool {
+        match o {
+            FindOption::MatchCase => self.opts.match_case,
+            FindOption::WholeWord => self.opts.whole_word,
         }
     }
 
-    /// A click on the query, `at` columns into the text (None on the label): the query gets the
-    /// focus.
-    pub(super) fn click_query(&mut self, at: Option<usize>) {
+    fn toggle_option(&mut self, o: FindOption) {
+        match o {
+            FindOption::MatchCase => self.opts.match_case = !self.opts.match_case,
+            FindOption::WholeWord => self.opts.whole_word = !self.opts.whole_word,
+        }
+    }
+
+    /// A click at screen column `x` of the query's row: the query gets the focus, and a click on
+    /// the text moves the cursor there.
+    pub(super) fn click_query(&mut self, x: u16) {
         self.focus = Focus::Query;
-        self.query.click(at);
+        self.query.click(x);
     }
 
     /// A click on option `i`: it gets the focus and is ticked or unticked.
     pub(super) fn click_option(&mut self, i: usize) {
+        let Some(&(option, ..)) = OPTIONS.get(i) else { return };
         self.focus = Focus::Options;
         self.option = i;
-        self.toggle_option(i);
+        self.toggle_option(option);
         self.message = None;
     }
 
@@ -119,11 +136,11 @@ impl FindPrompt {
         if matches!(k.code, KeyCode::Char(_)) && !types_char(k) {
             return;
         }
-        let (up, down, left, right) = directions(k);
+        let Directions { up, down, left, right } = directions(k);
         if up || down {
             self.option = step_round(self.option, if up { -1 } else { 1 }, OPTIONS.len());
         } else if left || right || k.code == KeyCode::Char(' ') {
-            self.toggle_option(self.option);
+            self.toggle_option(OPTIONS[self.option].0);
         }
     }
 
@@ -133,7 +150,7 @@ impl FindPrompt {
         if matches!(k.code, KeyCode::Char(_)) && !types_char(k) {
             return;
         }
-        let (up, down, left, right) = directions(k);
+        let Directions { up, down, left, right } = directions(k);
         if left || right || k.code == KeyCode::Char(' ') {
             if let Some(item) = self.items.get_mut(self.sel) {
                 item.checked = !item.checked;
@@ -178,7 +195,7 @@ fn snippet_spans(h: &Hit, room: usize, muted: Style, base: Style) -> Vec<Span<'s
 
 /// The (book, chapter) keys of search matches, which come in book order.
 pub(super) fn hit_keys(hits: &[Hit]) -> Vec<(&str, i32)> {
-    hits.iter().map(|h| (h.group.as_str(), h.topic)).collect()
+    hits.iter().map(|h| (h.book.as_str(), h.topic)).collect()
 }
 
 /// Lines of text kept above a match, or the page a link leads to, when jumping to it.
@@ -196,7 +213,7 @@ impl Browser<'_> {
                         .filter_map(|e| {
                             let g = title.group(&e.group)?;
                             let topics = (g.first..=g.last).filter(|&n| title.topic(n).is_some()).collect();
-                            Some(FindItem { label: e.label.clone(), group: g.name.clone(), topics, checked: true })
+                            Some(FindItem { label: e.label.clone(), book: g.name.clone(), topics, checked: true })
                         })
                         .collect();
                     self.find.sel = 0;
@@ -212,7 +229,7 @@ impl Browser<'_> {
                         .iter()
                         .map(|&t| FindItem {
                             label: self.title.topic(t).map(chapter_label).unwrap_or_default(),
-                            group: self.book.group.clone(),
+                            book: self.book.group.clone(),
                             topics: vec![t],
                             checked: true,
                         })
@@ -252,8 +269,8 @@ impl Browser<'_> {
         match k.code {
             KeyCode::Tab | KeyCode::BackTab => p.focus = p.next_focus(k.code == KeyCode::Tab),
             KeyCode::Char(c) if alt && matches!(c.to_ascii_lowercase(), 'c' | 'w' | 'a') => match c.to_ascii_lowercase() {
-                'c' => p.toggle_option(0),
-                'w' => p.toggle_option(1),
+                'c' => p.toggle_option(FindOption::MatchCase),
+                'w' => p.toggle_option(FindOption::WholeWord),
                 _ => {
                     let all = p.items.iter().all(|i| i.checked);
                     p.items.iter_mut().for_each(|i| i.checked = !all);
@@ -283,7 +300,7 @@ impl Browser<'_> {
                 vec![(self.book.group.clone(), self.book.chapters[self.reader.chapter])]
             }
             FindScope::Chapter => Vec::new(),
-            _ => p.items.iter().filter(|i| i.checked).flat_map(|i| i.topics.iter().map(|&t| (i.group.clone(), t))).collect(),
+            _ => p.items.iter().filter(|i| i.checked).flat_map(|i| i.topics.iter().map(|&t| (i.book.clone(), t))).collect(),
         };
         if targets.is_empty() {
             self.find.message = Some("Nothing is ticked to search in".into());
@@ -323,14 +340,14 @@ impl Browser<'_> {
         let in_open_chapter = self.view == View::Reader
             && !self.reader.lines.is_empty()
             && self.book.chapters.get(self.reader.chapter) == Some(&h.topic)
-            && self.book.group.eq_ignore_ascii_case(&h.group);
+            && self.book.group.eq_ignore_ascii_case(&h.book);
         if in_open_chapter {
             let line = self.line_of(anchor);
             if line < self.reader.scroll || line >= self.reader.scroll + self.body_height {
                 self.reader.scroll = line.saturating_sub(JUMP_CONTEXT);
                 self.reader.placed = None;
             }
-        } else if self.go_to(&h.group, h.topic, anchor) {
+        } else if self.go_to(&h.book, h.topic, anchor) {
             self.reader.pending_context = JUMP_CONTEXT;
         }
         self.status = Some(Status::info(format!("{progress} · n/N next/prev · {then}")));
@@ -338,7 +355,7 @@ impl Browser<'_> {
 
     /// Keys in the list of matches, after moving and paging.
     pub(super) fn on_results_key(&mut self, k: &KeyEvent) {
-        let (_, _, left, right) = directions(k);
+        let Directions { left, right, .. } = directions(k);
         let enter = k.code == KeyCode::Enter;
         if left || right || enter {
             let Some(s) = &mut self.search else { return };
@@ -367,7 +384,7 @@ impl Browser<'_> {
         let Some(s) = &self.search else { return };
         let Some(&topic) = self.book.chapters.get(self.reader.chapter) else { return };
         let hits: Vec<(usize, &Hit)> =
-            s.hits.iter().enumerate().filter(|(_, h)| h.topic == topic && h.group.eq_ignore_ascii_case(&self.book.group)).collect();
+            s.hits.iter().enumerate().filter(|(_, h)| h.topic == topic && h.book.eq_ignore_ascii_case(&self.book.group)).collect();
         if hits.is_empty() {
             return;
         }
@@ -432,7 +449,8 @@ impl Browser<'_> {
         let selected = theme.popup.patch(theme.selected);
         let query_focus = p.focus == Focus::Query;
         let row = row_rect(inner, 1);
-        self.clicks.add(row, Target::Text(row.x + 8));
+        // The whole row can be clicked: on the label, it gives the query the focus.
+        self.clicks.add(row, Target::Text);
         let label = if query_focus { selected } else { theme.popup.patch(theme.header) };
         f.render_widget(Paragraph::new(" Find:").style(label), Rect { x: row.x + 1, width: row.width.min(6), ..row });
         let row = Rect { x: row.x + 7, width: row.width.saturating_sub(7), ..row };
@@ -445,8 +463,8 @@ impl Browser<'_> {
         }
 
         let check = |on: bool| if on { "[x]" } else { "[ ]" };
-        for (i, &(label, key)) in OPTIONS.iter().enumerate() {
-            let on = if i == 0 { p.opts.match_case } else { p.opts.whole_word };
+        for (i, &(option, label, key)) in OPTIONS.iter().enumerate() {
+            let on = p.option_on(option);
             let highlighted = p.focus == Focus::Options && i == p.option;
             let (style, key_style) = if highlighted { (selected, selected) } else { (theme.popup, muted) };
             let line = Line::from(vec![Span::raw(format!("  {} {label:<17}", check(on))), Span::styled(key, key_style)]);
@@ -458,11 +476,12 @@ impl Browser<'_> {
         }
 
         let ticked = p.items.iter().filter(|i| i.checked).count();
-        let heading = format!("  Search in: {ticked} of {} ticked   (Alt+A all/none)", p.items.len());
+        let heading = format!("  Search in: {ticked} of {} ticked   ({ALL_NONE})", p.items.len());
         f.render_widget(Paragraph::new(heading.as_str()).style(muted), row_rect(inner, 6));
-        // "Alt+A all/none" can be clicked.
-        let (key, row) = (heading.chars().count() - 15, row_rect(inner, 6));
-        let width = 14.min(row.width.saturating_sub(key as u16));
+        // "Alt+A all/none" can be clicked: it ends the heading, before the ")".
+        let (all_none, row) = (ALL_NONE.chars().count(), row_rect(inner, 6));
+        let key = heading.chars().count() - all_none - 1;
+        let width = (all_none as u16).min(row.width.saturating_sub(key as u16));
         let alt_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT);
         self.clicks.add(Rect { x: row.x + key as u16, width, ..row }, Target::Key(alt_a));
         let visible = usize::from(inner.height).saturating_sub(7).max(1);

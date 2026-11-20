@@ -65,7 +65,8 @@ pub struct Paragraph {
 }
 
 impl Paragraph {
-    pub fn is_empty(&self) -> bool {
+    /// True if the paragraph has no text but spaces and line breaks.
+    pub fn is_blank(&self) -> bool {
         self.spans.iter().all(|s| s.text.chars().all(|c| c == ' ' || c == '\n'))
     }
 }

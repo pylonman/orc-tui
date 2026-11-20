@@ -31,8 +31,8 @@ pub(super) enum Target {
     FindOption(usize),
     /// Book or chapter `i` of the find window's checklist, ticked by a click.
     FindItem(usize),
-    /// A text box whose text starts in column `x`: a click there puts the cursor under it.
-    Text(u16),
+    /// The open window's text box: a click on its text puts the cursor there.
+    Text,
     /// Link `i` of the chapter being read: a click follows it.
     Link(usize),
 }
@@ -207,14 +207,11 @@ impl Browser<'_> {
                 self.reader.link = Some(i);
                 self.follow_link(i);
             }
-            Some(Target::Text(start)) => {
-                let at = x.checked_sub(start).map(usize::from);
-                match &mut self.overlay {
-                    Some(Overlay::Find) => self.find.click_query(at),
-                    Some(Overlay::DataFolder { input, .. }) => input.click(at),
-                    _ => {}
-                }
-            }
+            Some(Target::Text) => match &mut self.overlay {
+                Some(Overlay::Find) => self.find.click_query(x),
+                Some(Overlay::DataFolder { input, .. }) => input.click(x),
+                _ => {}
+            },
             None if self.overlay.is_none() => self.click_list(y),
             None => {}
         }

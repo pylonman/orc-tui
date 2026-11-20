@@ -103,7 +103,7 @@ impl Browser<'_> {
         let width = usize::from(area.width).saturating_sub(4).clamp(56, 80);
         let inner = self.popup(f, area, "Data folder", "Enter open · Esc cancel", width, 7);
         input.render(f, row_rect(inner, 1), "  Folder: ", theme.popup.patch(theme.header), theme.popup);
-        self.clicks.add(row_rect(inner, 1), Target::Text(row_rect(inner, 1).x + 10));
+        self.clicks.add(row_rect(inner, 1), Target::Text);
         if let Some(msg) = message {
             f.render_widget(Paragraph::new(format!("  {msg}")).style(theme.popup.patch(theme.error)), row_rect(inner, 2));
         }

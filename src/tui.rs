@@ -160,7 +160,7 @@ impl<'a> Browser<'a> {
         b.rebuild_rows();
         if let Some(place) = b.saved_place() {
             let chapter = title.topic(place.topic).map(chapter_label).unwrap_or_default();
-            b.status = Some(Status::info(format!("Press m to return to {} — {}", b.label_for(&place.group), chapter)));
+            b.status = Some(Status::info(format!("Press m to return to {} — {}", b.label_for(&place.book), chapter)));
         }
         b
     }
@@ -282,7 +282,7 @@ impl<'a> Browser<'a> {
     /// The book, chapter and position being read; None outside the reader.
     fn reading_place(&self) -> Option<Place> {
         let &topic = self.book.chapters.get(self.reader.chapter).filter(|_| self.view == View::Reader)?;
-        Some(Place { group: self.book.group.clone(), topic, anchor: self.current_anchor() })
+        Some(Place { book: self.book.group.clone(), topic, anchor: self.current_anchor() })
     }
 
     /// True while reading somewhere other than the place last saved.
@@ -297,7 +297,7 @@ impl<'a> Browser<'a> {
         if self.saved_place.as_ref() == Some(&place) {
             return;
         }
-        self.settings.set("last_place.book", &place.group);
+        self.settings.set("last_place.book", &place.book);
         self.settings.set("last_place.topic", &place.topic.to_string());
         self.settings.set("last_place.paragraph", &place.anchor.paragraph.to_string());
         self.settings.set("last_place.word", &place.anchor.word.to_string());
@@ -313,7 +313,7 @@ impl<'a> Browser<'a> {
             return None;
         }
         let num = |k: &str| self.settings.get(k).and_then(|v| v.parse().ok()).unwrap_or(0);
-        Some(Place { group: group.name.clone(), topic, anchor: Anchor::new(num("last_place.paragraph"), num("last_place.word")) })
+        Some(Place { book: group.name.clone(), topic, anchor: Anchor::new(num("last_place.paragraph"), num("last_place.word")) })
     }
 }
 
@@ -634,7 +634,7 @@ mod tests_with_data {
             .take(2)
             .flat_map(|(g, first)| {
                 [(first, 0), (first, 1), (first + 1, 0)].map(|(topic, p)| Bookmark {
-                    place: Place { group: g.clone(), topic, anchor: Anchor::new(p, 0) },
+                    place: Place { book: g.clone(), topic, anchor: Anchor::new(p, 0) },
                     excerpt: "Excerpt".into(),
                 })
             })

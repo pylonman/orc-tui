@@ -23,7 +23,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     /// The book's group name in the title.
-    pub group: String,
+    pub book: String,
     /// The chapter's topic number.
     pub topic: i32,
     pub anchor: Anchor,
@@ -53,8 +53,8 @@ fn parse(text: &str) -> Vec<Bookmark> {
     let mut out = Vec::new();
     let mut cur: Option<Partial> = None;
     let mut flush = |cur: &mut Option<Partial>| {
-        if let Some(Partial { book: Some(group), topic: Some(topic), paragraph, word, excerpt }) = cur.take() {
-            out.push(Bookmark { place: Place { group, topic, anchor: Anchor::new(paragraph, word) }, excerpt });
+        if let Some(Partial { book: Some(book), topic: Some(topic), paragraph, word, excerpt }) = cur.take() {
+            out.push(Bookmark { place: Place { book, topic, anchor: Anchor::new(paragraph, word) }, excerpt });
         }
     };
     for line in text.lines().map(str::trim) {
@@ -83,7 +83,7 @@ fn format(bookmarks: &[Bookmark]) -> String {
     for b in bookmarks {
         text.push_str(&format!(
             "\n[[bookmark]]\nbook = {}\ntopic = {}\nparagraph = {}\nword = {}\nexcerpt = {}\n",
-            quote(&b.place.group),
+            quote(&b.place.book),
             quote(&b.place.topic.to_string()),
             quote(&b.place.anchor.paragraph.to_string()),
             quote(&b.place.anchor.word.to_string()),
@@ -107,8 +107,8 @@ pub fn save(bookmarks: &[Bookmark]) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn mark(group: &str, topic: i32, paragraph: usize, word: usize, excerpt: &str) -> Bookmark {
-        Bookmark { place: Place { group: group.into(), topic, anchor: Anchor::new(paragraph, word) }, excerpt: excerpt.into() }
+    fn mark(book: &str, topic: i32, paragraph: usize, word: usize, excerpt: &str) -> Bookmark {
+        Bookmark { place: Place { book: book.into(), topic, anchor: Anchor::new(paragraph, word) }, excerpt: excerpt.into() }
     }
 
     #[test]
