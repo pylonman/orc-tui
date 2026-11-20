@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use super::Browser;
 use super::browse::chapter_label;
+use super::widgets::cut_end;
 
 /// A row of a list grouped by book, then chapter: the bookmarks and the find results. Entries
 /// are numbered in the order the list shows them.
@@ -182,7 +183,7 @@ impl Browser<'_> {
         let lead = format!("{}{mark} ", " ".repeat(1 + 2 * row.depth()));
         let count = format!("{count}  ");
         let room = width.saturating_sub(lead.chars().count() + count.len() + 1);
-        let name: String = name.chars().take(room).collect();
+        let name = cut_end(&name, room);
         let pad = width.saturating_sub(lead.chars().count() + name.chars().count() + count.len());
         format!("{lead}{name}{}{count}", " ".repeat(pad))
     }

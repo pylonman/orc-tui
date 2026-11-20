@@ -14,7 +14,7 @@ use super::input::{closes, directions, paging, Directions};
 use super::mouse::Target;
 use super::theme::Theme;
 use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
-use super::widgets::{follow, row_rect, step, step_round, types_char, TextInput};
+use super::widgets::{cut_end, follow, row_rect, step, step_round, types_char, TextInput};
 
 /// What a find searches, set by the screen it is started from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -522,7 +522,7 @@ impl Browser<'_> {
                 }
                 // The chapter's name, then as much of the match's snippet as fits.
                 TreeRow::Single(i) => {
-                    let name: String = self.chapter_name(s.hits[i].topic).chars().take(text_width / 2).collect();
+                    let name = cut_end(&self.chapter_name(s.hits[i].topic), text_width / 2);
                     let room = text_width.saturating_sub(name.chars().count() + 3);
                     let mut spans = vec![Span::raw(format!("{}{name} — ", " ".repeat(TREE_SINGLE_INDENT)))];
                     spans.extend(snippet_spans(&s.hits[i], room, muted, base));

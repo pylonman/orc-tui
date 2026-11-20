@@ -76,16 +76,19 @@ pub(super) fn dim_background(buf: &mut Buffer, theme: &Theme) {
     }
 }
 
-/// `text` cut to `room` characters, ending in "…" if it was cut. For a path, the start (the
-/// drive or home folder) tells more about where it is than its last folder, and the full path
-/// is shown when the entry is opened.
+/// `text` cut to `room` characters, ending in "…" if it was cut. Spaces and an ellipsis left at
+/// the cut are dropped, so it never ends in " …" or "……". For a path, the start (the drive or
+/// home folder) tells more about where it is than its last folder, and the full path is shown
+/// when the entry is opened.
 pub(super) fn cut_end(text: &str, room: usize) -> String {
     if text.chars().count() <= room {
         return text.to_string();
     }
-    let mut cut: String = text.chars().take(room.saturating_sub(1)).collect();
-    cut.push('…');
-    cut
+    if room == 0 {
+        return String::new();
+    }
+    let cut: String = text.chars().take(room - 1).collect();
+    format!("{}…", cut.trim_end_matches(|c: char| c.is_whitespace() || c == '…'))
 }
 
 /// The footer's key hints in `room` columns. Whole hints are dropped from the right until the
@@ -342,6 +345,10 @@ mod tests {
         assert_eq!(cut_end("~/ORC", 28), "~/ORC");
         assert_eq!(cut_end("~/ORC", 5), "~/ORC");
         assert_eq!(cut_end("~/ORC", 4), "~/O…");
+        assert_eq!(cut_end("~/ORC", 0), "");
+        // No space or second ellipsis before the one added.
+        assert_eq!(cut_end("one two three", 5), "one…");
+        assert_eq!(cut_end("wait… what then", 7), "wait…");
     }
 
     #[test]
