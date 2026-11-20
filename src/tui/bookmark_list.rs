@@ -14,7 +14,7 @@ use super::input::{closes, directions, Directions};
 use super::mouse::Target;
 use super::theme::Theme;
 use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
-use super::widgets::{follow, row_rect};
+use super::widgets::{cut_end, follow, row_rect};
 
 /// Each book's place in the library, by upper-case group name.
 pub(super) fn library_order(entries: &[LibraryEntry]) -> HashMap<String, usize> {
@@ -74,7 +74,8 @@ impl Browser<'_> {
         out
     }
 
-    /// The text of the first line on screen that has some, minus page markers, for the list.
+    /// The text of the first line on screen that has some, minus page markers and cut to 80
+    /// characters, for the list.
     fn excerpt(&self) -> String {
         const MAX: usize = 80;
         let text = self.reader.lines.iter().skip(self.reader.scroll).find_map(|l| {
@@ -82,12 +83,7 @@ impl Browser<'_> {
             let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
             (!t.is_empty()).then_some(t)
         });
-        let text = text.unwrap_or_default();
-        if text.chars().count() > MAX {
-            format!("{}…", text.chars().take(MAX).collect::<String>().trim_end())
-        } else {
-            text
-        }
+        cut_end(&text.unwrap_or_default(), MAX)
     }
 
     /// The `b` key while reading: removes the bookmark whose star is showing (the one nearest
@@ -222,20 +218,14 @@ impl Browser<'_> {
             // A chapter's only bookmark: the chapter's name and the line, as the excerpt mostly
             // repeats the chapter's title.
             if let TreeRow::Single(_) = row {
-                let name: String = self.chapter_name(b.place.topic).chars().take(text_width.saturating_sub(line.len() + 2)).collect();
+                let name = cut_end(&self.chapter_name(b.place.topic), text_width.saturating_sub(line.len() + 2));
                 let pad = text_width.saturating_sub(name.chars().count() + line.chars().count());
                 let text = format!("{}{name}{}{line}  ", " ".repeat(TREE_SINGLE_INDENT), " ".repeat(pad + 2));
                 f.render_widget(Paragraph::new(text).style(base), row_rect(inner, k - top));
                 continue;
             }
-            // Cut long excerpts at a word-ish boundary with an ellipsis.
             let room = text_width.saturating_sub(line.chars().count() + 4);
-            let excerpt = if b.excerpt.chars().count() > room {
-                let cut: String = b.excerpt.chars().take(room.saturating_sub(1)).collect();
-                format!("{}…", cut.trim_end().trim_end_matches('…'))
-            } else {
-                b.excerpt.clone()
-            };
+            let excerpt = cut_end(&b.excerpt, room);
             let excerpt = if excerpt.is_empty() { String::new() } else { format!("“{excerpt}”") };
             let pad = text_width.saturating_sub(excerpt.chars().count() + line.chars().count());
             let text = format!("{}{excerpt}{}{line}  ", " ".repeat(TREE_ITEM_INDENT), " ".repeat(pad));
