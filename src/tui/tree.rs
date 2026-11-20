@@ -278,8 +278,8 @@ mod tests {
             },
             book("2", "TF"),
         ];
-        let mark = |group: &str, topic, (p, w)| Bookmark {
-            place: Place { group: group.into(), topic, anchor: Anchor::new(p, w) },
+        let mark = |book: &str, topic, (p, w)| Bookmark {
+            place: Place { book: book.into(), topic, anchor: Anchor::new(p, w) },
             excerpt: String::new(),
         };
         // Newest first, as stored.

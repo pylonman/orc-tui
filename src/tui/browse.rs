@@ -1,6 +1,6 @@
 //! The library, chapter list and reader: drawing them and moving between books and chapters.
 
-use crate::layout::{layout, Anchor, Line as TextLine, Run, RunColor};
+use crate::layout::{layout, Anchor, TextLine, Run, RunColor};
 use crate::orc::{books, LibraryEntry, Paragraph as TextParagraph, Title, Topic};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -46,7 +46,7 @@ pub(super) struct Book {
 /// The open chapter: its text, laid out for the screen, and where it is scrolled to.
 #[derive(Default)]
 pub(super) struct Reader {
-    /// Index into `Browser::chapters`.
+    /// Index into `Book::chapters`.
     pub(super) chapter: usize,
     pub(super) paragraphs: Vec<TextParagraph>,
     pub(super) lines: Vec<TextLine>,
@@ -159,7 +159,8 @@ pub(super) fn line_of(anchors: impl Iterator<Item = Option<Anchor>>, target: Anc
 pub(super) struct Row {
     pub(super) id: String,
     folder: bool,
-    group: String,
+    /// The book's group name in the title; empty for a folder.
+    book: String,
     label: String,
     depth: usize,
     has_children: bool,
@@ -172,7 +173,7 @@ impl Browser<'_> {
                 rows.push(Row {
                     id: e.id.clone(),
                     folder: e.is_folder(),
-                    group: e.group.clone(),
+                    book: e.group.clone(),
                     label: e.label.clone(),
                     depth,
                     has_children: !e.children.is_empty(),
@@ -287,22 +288,22 @@ impl Browser<'_> {
             self.rebuild_rows();
             return;
         }
-        let (group, label) = (row.group.clone(), row.label.clone());
-        self.open_book(&group, &label);
+        let (book, label) = (row.book.clone(), row.label.clone());
+        self.open_book(&book, &label);
     }
 
-    /// Shows a book's chapter list. Returns false if the title has no such group.
-    fn open_book(&mut self, group: &str, label: &str) -> bool {
-        let Some(g) = self.title.group(group) else { return false };
+    /// Shows a book's chapter list. Returns false if the title has no such book.
+    fn open_book(&mut self, book: &str, label: &str) -> bool {
+        let Some(g) = self.title.group(book) else { return false };
         let chapters = (g.first..=g.last).filter(|&n| self.title.topic(n).is_some()).collect();
         self.book = Book { label: label.to_string(), group: g.name.clone(), chapters, ..Book::default() };
         self.view = View::Chapters;
         true
     }
 
-    /// The library label of the book backed by `group`, or the group name if it isn't listed.
-    pub(super) fn label_for(&self, group: &str) -> String {
-        books(&self.library.entries).find(|e| e.group.eq_ignore_ascii_case(group)).map_or_else(|| group.to_string(), |e| e.label.clone())
+    /// The library label of `book` (a group name), or the group name if it isn't listed.
+    pub(super) fn label_for(&self, book: &str) -> String {
+        books(&self.library.entries).find(|e| e.group.eq_ignore_ascii_case(book)).map_or_else(|| book.to_string(), |e| e.label.clone())
     }
 
     /// The text position at the top of line `line`: the first word on it, or on the next line
@@ -342,39 +343,39 @@ impl Browser<'_> {
             self.status = Some(Status::info("No saved place yet; it's recorded as you read."));
             return;
         };
-        self.go_to(&place.group, place.topic, place.anchor);
+        self.go_to(&place.book, place.topic, place.anchor);
     }
 
     /// Opens a book at a chapter, scrolled to a text position. Returns false if the book or
     /// chapter isn't in this title.
-    pub(super) fn go_to(&mut self, group: &str, topic: i32, anchor: Anchor) -> bool {
-        let label = self.label_for(group);
-        let Some(g) = self.title.group(group) else { return false };
+    pub(super) fn go_to(&mut self, book: &str, topic: i32, anchor: Anchor) -> bool {
+        let label = self.label_for(book);
+        let Some(g) = self.title.group(book) else { return false };
         if topic < g.first || topic > g.last || self.title.topic(topic).is_none() {
             return false;
         }
-        self.open_book(group, &label);
+        self.open_book(book, &label);
         let Some(index) = self.book.chapters.iter().position(|&t| t == topic) else { return false };
-        self.open_chapter(index as i64);
+        self.open_chapter(index);
         self.book.sel = index;
         self.reader.pending_anchor = Some(anchor);
         // Highlight the book in the library so Esc lands on it.
-        if let Some(i) = self.book_row(group) {
+        if let Some(i) = self.book_row(book) {
             self.library.sel = i;
         }
         true
     }
 
     /// The library row of a book, first opening any collapsed folders it is in.
-    pub(super) fn book_row(&mut self, group: &str) -> Option<usize> {
+    pub(super) fn book_row(&mut self, book: &str) -> Option<usize> {
         /// Pushes onto `path` the folders holding the book, outermost first; false if not found.
-        fn folders(entries: &[LibraryEntry], group: &str, path: &mut Vec<String>) -> bool {
+        fn folders(entries: &[LibraryEntry], book: &str, path: &mut Vec<String>) -> bool {
             entries.iter().any(|e| {
                 if !e.is_folder() {
-                    return e.group.eq_ignore_ascii_case(group);
+                    return e.group.eq_ignore_ascii_case(book);
                 }
                 path.push(e.id.clone());
-                if folders(&e.children, group, path) {
+                if folders(&e.children, book, path) {
                     return true;
                 }
                 path.pop();
@@ -382,7 +383,7 @@ impl Browser<'_> {
             })
         }
         let mut path = Vec::new();
-        if folders(&self.library.entries, group, &mut path) {
+        if folders(&self.library.entries, book, &mut path) {
             let mut opened = false;
             for id in &path {
                 opened |= self.library.collapsed.remove(id);
@@ -391,7 +392,7 @@ impl Browser<'_> {
                 self.rebuild_rows();
             }
         }
-        self.library.rows.iter().position(|r| !r.folder && r.group.eq_ignore_ascii_case(group))
+        self.library.rows.iter().position(|r| !r.folder && r.book.eq_ignore_ascii_case(book))
     }
 
     /// Opens a closed folder (an open one is left alone) or opens a book.
@@ -419,8 +420,7 @@ impl Browser<'_> {
     }
 
     /// Opens chapter `index` of the open book; returns false if there is no such chapter.
-    pub(super) fn open_chapter(&mut self, index: i64) -> bool {
-        let Ok(index) = usize::try_from(index) else { return false };
+    pub(super) fn open_chapter(&mut self, index: usize) -> bool {
         let Some(&topic) = self.book.chapters.get(index) else { return false };
         self.reader = Reader { chapter: index, paragraphs: self.title.text(topic), ..Reader::default() };
         self.view = View::Reader;

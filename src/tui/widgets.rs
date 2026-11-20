@@ -148,11 +148,13 @@ pub(super) struct TextInput {
     pub(super) cursor: usize,
     /// First character shown when the text is wider than the box; set while drawing.
     scroll: Cell<usize>,
+    /// Screen column where the text starts, after the label; set while drawing.
+    text_x: Cell<u16>,
 }
 
 impl TextInput {
     pub(super) fn new(text: &str) -> TextInput {
-        TextInput { text: text.to_string(), cursor: text.chars().count(), scroll: Cell::new(0) }
+        TextInput { text: text.to_string(), cursor: text.chars().count(), ..TextInput::default() }
     }
 
     /// Byte index of character `i` (the text's length when past the end).
@@ -244,11 +246,11 @@ impl TextInput {
         true
     }
 
-    /// A click on the text, `at` columns from where it starts: the cursor goes under it. A
-    /// click left of the text (None) leaves the cursor.
-    pub(super) fn click(&mut self, at: Option<usize>) {
-        if let Some(at) = at {
-            self.cursor = (self.scroll.get() + at).min(self.len());
+    /// A click at screen column `x`: on the text, the cursor goes under it; left of the text, on
+    /// the label, the cursor stays.
+    pub(super) fn click(&mut self, x: u16) {
+        if let Some(at) = x.checked_sub(self.text_x.get()) {
+            self.cursor = (self.scroll.get() + usize::from(at)).min(self.len());
         }
     }
 
@@ -276,6 +278,7 @@ impl TextInput {
         let label_width = label.chars().count();
         let room = usize::from(area.width).saturating_sub(label_width + 2).max(1);
         let start = self.view_start(room);
+        self.text_x.set(area.x + label_width as u16);
         let shown: String = self.text.chars().skip(start).take(room).collect();
         let line = Line::from(vec![Span::styled(label.to_string(), label_style), Span::styled(shown, style)]);
         f.render_widget(Paragraph::new(line), area);

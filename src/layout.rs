@@ -89,7 +89,7 @@ pub struct WordPos {
 }
 
 #[derive(Clone, Default, Debug)]
-pub struct Line {
+pub struct TextLine {
     pub runs: Vec<Run>,
     /// The first word on the line; None for blank lines.
     pub anchor: Option<Anchor>,
@@ -97,7 +97,7 @@ pub struct Line {
     pub words: Vec<WordPos>,
 }
 
-impl Line {
+impl TextLine {
     pub fn is_blank(&self) -> bool {
         self.runs.is_empty()
     }
@@ -274,12 +274,12 @@ fn words(title: &Title, para: &Paragraph, hide_page_markers: bool) -> Vec<Word> 
 /// Wraps paragraphs to `width` columns. Paragraphs are separated by one blank line (table rows
 /// are kept together), indents are scaled to columns and centred paragraphs are centred. With
 /// `hide_page_markers`, printed-edition page references are left out.
-pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_markers: bool) -> Vec<Line> {
+pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_markers: bool) -> Vec<TextLine> {
     let width = width.max(10);
-    let mut lines: Vec<Line> = Vec::new();
-    fn blank_line(lines: &mut Vec<Line>) {
+    let mut lines: Vec<TextLine> = Vec::new();
+    fn blank_line(lines: &mut Vec<TextLine>) {
         if lines.last().is_some_and(|l| !l.is_blank()) {
-            lines.push(Line::default());
+            lines.push(TextLine::default());
         }
     }
 
@@ -304,7 +304,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
         let left = left as usize;
 
         let start_line = |indent: usize| {
-            let mut l = Line::default();
+            let mut l = TextLine::default();
             if indent > 0 {
                 l.runs.push(Run::plain(" ".repeat(indent)));
             }
@@ -312,7 +312,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
         };
 
         // Each line with the indent it starts with.
-        let mut out: Vec<(Line, usize)> = Vec::new();
+        let mut out: Vec<(TextLine, usize)> = Vec::new();
         let mut cur = start_line(first);
         let mut cur_width = first;
         let mut indent_now = first;
@@ -413,7 +413,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
             lines.push(l);
         }
     }
-    while lines.last().is_some_and(Line::is_blank) {
+    while lines.last().is_some_and(TextLine::is_blank) {
         lines.pop();
     }
     let lead = lines.iter().take_while(|l| l.is_blank()).count();
@@ -475,7 +475,7 @@ mod tests {
         assert_eq!([at(21), at(27), at(28), at(99)], [3, 4, 4, 5], "a page marker, the word after it, past the end");
     }
 
-    fn text_of(l: &Line) -> String {
+    fn text_of(l: &TextLine) -> String {
         l.runs.iter().map(|r| r.text.as_str()).collect()
     }
 

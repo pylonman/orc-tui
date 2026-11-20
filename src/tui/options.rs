@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use crate::settings::Settings;
 use super::{Browser, Overlay, Status};
-use super::input::{closes, directions};
+use super::input::{closes, directions, Directions};
 use super::locate::display_path;
 use super::mouse::Target;
 use super::theme::{self, ColorMode, Theme};
@@ -193,7 +193,7 @@ impl Browser<'_> {
 
     /// Keys in the options menu, with entry `sel` highlighted, after moving up and down.
     pub(super) fn on_options_key(&mut self, k: &KeyEvent, sel: usize) {
-        let (_, _, left, right) = directions(k);
+        let Directions { left, right, .. } = directions(k);
         let activate = matches!(k.code, KeyCode::Enter | KeyCode::Char(' '));
         let step = if left { -1 } else { 1 };
         // ←/→ change the value on every row that has one, and → opens the others, so ←

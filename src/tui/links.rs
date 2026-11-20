@@ -1,7 +1,7 @@
 //! Links while reading: the page numbers in the books' indexes and contents pages, each leading to
 //! that page's marker in the text. Tab and Shift+Tab select one, and Enter or a click follows it.
 
-use crate::layout::{columns, word_at, Anchor, Line as TextLine};
+use crate::layout::{columns, word_at, Anchor, TextLine};
 use crate::orc::books;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -114,11 +114,11 @@ impl Browser<'_> {
     pub(super) fn follow_link(&mut self, i: usize) {
         let Some(spot) = self.reader.links.get(i) else { return };
         let to = self.title.link_target(spot.target);
-        let Some((to, group)) = to.and_then(|to| Some((to, self.book_of(to.topic)?))) else {
+        let Some((to, book)) = to.and_then(|to| Some((to, self.book_of(to.topic)?))) else {
             self.status = Some(Status::error("That link doesn't lead anywhere in this title"));
             return;
         };
-        if !self.go_to(&group, to.topic, Anchor::default()) {
+        if !self.go_to(&book, to.topic, Anchor::default()) {
             return;
         }
         // A page marker can end its paragraph: the word after it then starts the next one.
@@ -137,7 +137,7 @@ impl Browser<'_> {
 
     /// The book holding `topic`: the open one if it does, else the first in the library that does.
     fn book_of(&self, topic: i32) -> Option<String> {
-        let holds = |group: &str| self.title.group(group).is_some_and(|g| (g.first..=g.last).contains(&topic));
+        let holds = |book: &str| self.title.group(book).is_some_and(|g| (g.first..=g.last).contains(&topic));
         if holds(&self.book.group) {
             return Some(self.book.group.clone());
         }

@@ -7,14 +7,22 @@ use super::find::{hit_keys, FindScope};
 use super::options::OPTIONS;
 use super::widgets::step;
 
-/// Arrow keys and WASD, which act alike: (up, down, left, right).
-pub(super) fn directions(k: &KeyEvent) -> (bool, bool, bool, bool) {
-    (
-        matches!(k.code, KeyCode::Up | KeyCode::Char('w' | 'W')),
-        matches!(k.code, KeyCode::Down | KeyCode::Char('s' | 'S')),
-        matches!(k.code, KeyCode::Left | KeyCode::Char('a' | 'A')),
-        matches!(k.code, KeyCode::Right | KeyCode::Char('d' | 'D')),
-    )
+/// Which way a key points, if it's an arrow key or one of WASD, which act alike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Directions {
+    pub(super) up: bool,
+    pub(super) down: bool,
+    pub(super) left: bool,
+    pub(super) right: bool,
+}
+
+pub(super) fn directions(k: &KeyEvent) -> Directions {
+    Directions {
+        up: matches!(k.code, KeyCode::Up | KeyCode::Char('w' | 'W')),
+        down: matches!(k.code, KeyCode::Down | KeyCode::Char('s' | 'S')),
+        left: matches!(k.code, KeyCode::Left | KeyCode::Char('a' | 'A')),
+        right: matches!(k.code, KeyCode::Right | KeyCode::Char('d' | 'D')),
+    }
 }
 
 /// The paging keys, the same on every screen and list: how far they move with `page` rows to a
@@ -31,7 +39,7 @@ pub(super) fn paging(k: &KeyEvent, page: i64) -> Option<i64> {
 
 /// Keys that close a popup: ← (and A), Esc, Backspace and q.
 pub(super) fn closes(k: &KeyEvent) -> bool {
-    directions(k).2 || matches!(k.code, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q'))
+    directions(k).left || matches!(k.code, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q'))
 }
 
 impl Browser<'_> {
@@ -91,7 +99,7 @@ impl Browser<'_> {
         if matches!(self.overlay, Some(Overlay::DataFolder { .. })) {
             return self.on_data_folder_key(k);
         }
-        let (up, down, _, _) = directions(&k);
+        let Directions { up, down, .. } = directions(&k);
         if up {
             return self.move_by(-1);
         }
@@ -131,7 +139,7 @@ impl Browser<'_> {
             self.on_overlay_key(k);
             return false;
         }
-        let (up, down, left, right) = directions(&k);
+        let Directions { up, down, left, right } = directions(&k);
         let esc = k.code == KeyCode::Esc;
         let backspace = k.code == KeyCode::Backspace;
         let escape = esc || backspace;
@@ -223,7 +231,7 @@ impl Browser<'_> {
             }
             View::Chapters => {
                 if forward {
-                    if self.open_chapter(self.book.sel as i64) {
+                    if self.open_chapter(self.book.sel) {
                         self.save_place();
                     }
                 } else if back {
@@ -234,11 +242,11 @@ impl Browser<'_> {
                 // Left/right page through the book's chapters; left on the first chapter (or
                 // Backspace) goes up to the chapter list, and Esc goes straight to the library.
                 if right {
-                    if self.open_chapter(self.reader.chapter as i64 + 1) {
+                    if self.open_chapter(self.reader.chapter + 1) {
                         self.save_place();
                     }
                 } else if left && self.reader.chapter > 0 {
-                    if self.open_chapter(self.reader.chapter as i64 - 1) {
+                    if self.open_chapter(self.reader.chapter - 1) {
                         self.save_place();
                     }
                 } else if esc {
@@ -294,7 +302,7 @@ mod tests {
         // starts open: rows are the book, a chapter with two bookmarks, and two chapters' only
         // bookmarks.
         let mark = |topic, paragraph| Bookmark {
-            place: Place { group: "B".into(), topic, anchor: Anchor::new(paragraph, 0) },
+            place: Place { book: "B".into(), topic, anchor: Anchor::new(paragraph, 0) },
             excerpt: String::new(),
         };
         b.bookmarks = vec![mark(0, 0), mark(0, 1), mark(1, 0), mark(2, 0)];

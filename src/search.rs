@@ -23,7 +23,8 @@ pub struct CharPos {
 
 #[derive(Clone, Debug)]
 pub struct Hit {
-    pub group: String,
+    /// The book's group name in the title.
+    pub book: String,
     pub topic: i32,
     /// First and last characters of the match.
     pub start: CharPos,
@@ -161,7 +162,7 @@ fn snippet(chars: &[char], start: usize, end: usize) -> (String, (usize, usize))
 }
 
 /// Matches in one paragraph list (a chapter's text), appended to `hits` up to COLLECT.
-fn search_paragraphs(paragraphs: &[Paragraph], group: &str, topic: i32, needle: &[char], opts: Options, hits: &mut Vec<Hit>) {
+fn search_paragraphs(paragraphs: &[Paragraph], book: &str, topic: i32, needle: &[char], opts: Options, hits: &mut Vec<Hit>) {
     let mut s = Searchable::default();
     for (pi, para) in paragraphs.iter().enumerate() {
         s.fill(para, opts.match_case);
@@ -172,7 +173,7 @@ fn search_paragraphs(paragraphs: &[Paragraph], group: &str, topic: i32, needle: 
             let last = start + needle.len() - 1;
             let at = |i: usize| CharPos { anchor: Anchor::new(pi, s.pos[i].0), offset: s.pos[i].1 };
             let (snippet, snippet_match) = snippet(&s.chars, start, last + 1);
-            hits.push(Hit { group: group.to_string(), topic, start: at(start), last: at(last), snippet, snippet_match });
+            hits.push(Hit { book: book.to_string(), topic, start: at(start), last: at(last), snippet, snippet_match });
         }
     }
 }
@@ -189,9 +190,9 @@ pub fn search(title: &Title, targets: &[(String, i32)], query: &str, opts: Optio
     let needle = needle(query, opts);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(MAX_THREADS);
     cap(in_order(targets.len(), threads, |i| {
-        let (group, topic) = &targets[i];
+        let (book, topic) = &targets[i];
         let mut hits = Vec::new();
-        search_paragraphs(&title.text(*topic), group, *topic, &needle, opts, &mut hits);
+        search_paragraphs(&title.text(*topic), book, *topic, &needle, opts, &mut hits);
         hits
     }))
 }
@@ -303,7 +304,7 @@ mod tests {
     #[test]
     fn threads_keep_order_and_the_cut_off() {
         let hit = |item: usize, k: usize| Hit {
-            group: String::new(),
+            book: String::new(),
             topic: item as i32,
             start: pos(k, 0, 0),
             last: pos(k, 0, 0),
