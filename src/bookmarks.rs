@@ -3,15 +3,16 @@
 //! ```toml
 //! [[bookmark]]
 //! book = "ATLASSHRUGGED"
-//! topic = "19"
-//! paragraph = "12"
-//! word = "34"
+//! topic = 19
+//! paragraph = 12
+//! word = 34
 //! excerpt = "It began with a few lights. As a train of the Taggart line..."
 //! ```
 //!
 //! `paragraph` and `word` locate the first word on screen in the chapter's text (see
 //! `layout::Anchor`), so a bookmark lands on the same sentence at any window width and whether
-//! page markers are shown or not. The list is kept newest first.
+//! page markers are shown or not. The list is kept newest first. Numbers in quotes, as files
+//! written by earlier versions have them, are read too.
 
 use crate::layout::Anchor;
 use crate::settings::{self, quote, unquote};
@@ -84,9 +85,9 @@ fn format(bookmarks: &[Bookmark]) -> String {
         text.push_str(&format!(
             "\n[[bookmark]]\nbook = {}\ntopic = {}\nparagraph = {}\nword = {}\nexcerpt = {}\n",
             quote(&b.place.book),
-            quote(&b.place.topic.to_string()),
-            quote(&b.place.anchor.paragraph.to_string()),
-            quote(&b.place.anchor.word.to_string()),
+            b.place.topic,
+            b.place.anchor.paragraph,
+            b.place.anchor.word,
             quote(&b.excerpt)
         ));
     }
@@ -119,6 +120,14 @@ mod tests {
             mark("TF", 55, 7, 1, "line one\nexcerpt = \"not a field\""),
         ];
         assert_eq!(parse(&format(&list)), list);
+    }
+
+    #[test]
+    fn numbers_are_written_bare_and_read_either_way() {
+        let text = format(&[mark("TF", 55, 7, 1, "")]);
+        assert!(text.contains("topic = 55\nparagraph = 7\nword = 1\n"), "{text}");
+        let quoted = "[[bookmark]]\nbook = \"TF\"\ntopic = \"55\"\nparagraph = \"7\"\nword = \"1\"\nexcerpt = \"\"\n";
+        assert_eq!(parse(quoted), parse(&text));
     }
 
     #[test]

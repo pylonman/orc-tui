@@ -9,10 +9,9 @@ use ratatui::widgets::Paragraph;
 use crate::settings::Settings;
 use super::{Browser, Overlay, Status};
 use super::input::{closes, directions, Directions};
-use super::locate::display_path;
 use super::mouse::Target;
 use super::theme::{self, ColorMode, Theme};
-use super::widgets::{cut_end, follow, row_rect, step_round, TextInput};
+use super::widgets::{cut_end, display_path, follow, row_rect, step_round, TextInput};
 
 /// Reading column widths offered in the options menu: (settings value, columns, label).
 /// None means the full terminal width.
@@ -264,10 +263,9 @@ impl Browser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::Settings;
     use crate::orc::Title;
+    use crate::tui::test_support::browser;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use std::path::Path;
 
     fn press(b: &mut Browser, code: KeyCode) {
         b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -298,7 +296,7 @@ mod tests {
     #[test]
     fn arrows_change_values_and_never_close_the_menu() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let mut b = browser(&title, Vec::new());
         press(&mut b, KeyCode::Char('o'));
         assert!(on_row(&b, Opt::Theme));
 

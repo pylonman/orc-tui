@@ -9,10 +9,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay};
 use super::input::closes;
-use super::locate::display_path;
 use super::options::{option_index, Opt};
 use super::theme::Theme;
-use super::widgets::{row_rect, wrap_plain};
+use super::widgets::{display_path, row_rect, wrap_plain};
 
 /// The help window: sections of (keys, what they do), moving around first.
 #[rustfmt::skip]

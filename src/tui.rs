@@ -35,11 +35,11 @@ use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
 use browse::{chapter_label, Book, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
-use locate::{data_search_folders, display_path, locate_screen};
+use locate::{data_search_folders, locate_screen};
 use mouse::{Clicks, MouseButtons};
 use options::Prefs;
 use tree::Tree;
-use widgets::{dim_background, draw_frame, fit_hints, too_small, TextInput};
+use widgets::{dim_background, display_path, draw_frame, fit_hints, too_small, TextInput};
 
 const APP_NAME: &str = "ORC-TUI";
 
@@ -335,24 +335,28 @@ pub fn run() -> io::Result<()> {
 }
 
 fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    let settings = Settings::load();
+    // Read once. The locate screen and then each browser change and save them, and a browser
+    // hands them back when it ends.
+    let mut settings = Settings::load();
     let mut data =
         data_search_folders(&settings).filter_map(|f| orc::locate_title(&f)).find_map(|loc| Title::open(&loc.title).ok().map(|t| (t, loc)));
     let mut status = None;
     loop {
         let (title, loc) = match data.take() {
             Some(d) => d,
-            None => match locate_screen(terminal)? {
+            None => match locate_screen(terminal, &mut settings)? {
                 Some(d) => d,
                 None => return Ok(()),
             },
         };
         let library = orc::load_library(&loc, &title);
-        let mut browser = Browser::new(&title, &loc.title, library, Settings::load());
+        let mut browser = Browser::new(&title, &loc.title, library, std::mem::take(&mut settings));
         if status.is_some() {
             browser.status = status.take();
         }
-        match browse(terminal, &mut browser)? {
+        let next = browse(terminal, &mut browser)?;
+        settings = std::mem::take(&mut browser.settings);
+        match next {
             Some(next) => {
                 let opened = Status::info(format!("Opened {}", display_path(&next.1.title)));
                 status = Some(browser.status.take().unwrap_or(opened));
@@ -404,9 +408,31 @@ fn browse(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<O
     }
 }
 
+/// Helpers for the tests of this module and its submodules.
+#[cfg(test)]
+mod test_support {
+    use super::*;
+
+    /// A browser with no data file behind it, for `Title::empty()` and a made-up library.
+    pub(super) fn browser(title: &Title, library: Vec<LibraryEntry>) -> Browser<'_> {
+        Browser::new(title, Path::new("OBJ.aaa"), library, Settings::default())
+    }
+
+    /// A browser on the CD's data, from `orc::test_data`.
+    pub(super) fn data_browser<'a>(loc: &TitleLocation, title: &'a Title) -> Browser<'a> {
+        Browser::new(title, &loc.title, orc::load_library(loc, title), Settings::default())
+    }
+
+    /// A folder of the library.
+    pub(super) fn folder(id: &str, children: Vec<LibraryEntry>) -> LibraryEntry {
+        LibraryEntry { id: id.into(), kind: '+', group: String::new(), label: id.into(), children }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::test_support::browser;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -422,7 +448,7 @@ mod tests {
     #[test]
     fn title_bar_is_the_same_on_every_screen() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let mut b = browser(&title, Vec::new());
         b.status = None;
         let startup = screen_row(&mut b, 0);
         assert!(startup.contains(APP_NAME) && startup.contains(UNOFFICIAL.trim()), "{startup}");
@@ -434,7 +460,7 @@ mod tests {
     #[test]
     fn narrow_windows_show_the_short_tag() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let mut b = browser(&title, Vec::new());
         for (width, tag) in [(100, Some(UNOFFICIAL)), (62, Some(UNOFFICIAL_SHORT)), (29, Some(UNOFFICIAL_SHORT)), (28, None)] {
             let mut term = Terminal::new(TestBackend::new(width, 20)).expect("test terminal");
             term.draw(|f| b.render(f)).expect("draw");
@@ -450,7 +476,7 @@ mod tests {
     #[test]
     fn h_opens_the_help_and_the_footer_says_so() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let mut b = browser(&title, Vec::new());
         b.status = None;
         let footer = screen_row(&mut b, 19);
         assert!(footer.contains("h help") && !footer.contains("last place"), "{footer}");
@@ -469,7 +495,7 @@ mod tests {
     #[test]
     fn ending_a_search_shows_the_usual_key_hints() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let mut b = browser(&title, Vec::new());
         b.view = View::Reader;
         b.search = Some(SearchResults {
             scope: FindScope::Chapter,
@@ -489,7 +515,7 @@ mod tests {
     #[test]
     fn the_find_prompt_names_the_book_it_searches() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let mut b = browser(&title, Vec::new());
         b.view = View::Chapters;
         (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
         b.open_find();
@@ -502,7 +528,7 @@ mod tests {
     #[test]
     fn tab_moves_the_find_prompt_between_the_text_the_options_and_the_checklist() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let mut b = browser(&title, Vec::new());
         b.view = View::Chapters;
         (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
         b.open_find();
@@ -566,6 +592,8 @@ mod tests_with_data {
     use crate::orc::books;
     use super::bookmark_list::library_order;
     use super::browse::reader_lines;
+    use super::options::{option_index, Opt};
+    use super::test_support::data_browser;
 
     fn key(c: KeyCode) -> KeyEvent {
         KeyEvent::new(c, KeyModifiers::NONE)
@@ -576,7 +604,7 @@ mod tests_with_data {
     fn opening_data_from_options_saves_the_place_first() {
         let (loc, title) = orc::test_data();
         let folder = loc.title.parent().expect("OBJ.aaa's folder");
-        let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
+        let mut b = data_browser(&loc, &title);
         let mut term = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
         // Open a chapter and scroll, then switch data before the place has been saved.
         for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter, KeyCode::PageDown] {
@@ -596,7 +624,7 @@ mod tests_with_data {
     #[ignore]
     fn places_at_the_end_of_a_chapter_show_at_the_top() {
         let (loc, title) = orc::test_data();
-        let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
+        let mut b = data_browser(&loc, &title);
         let mut term = Terminal::new(TestBackend::new(110, 40)).expect("test terminal");
         let groups: Vec<String> = library_order(&b.library.entries).into_keys().collect();
         let mut chapters = 0;
@@ -625,7 +653,7 @@ mod tests_with_data {
     #[ignore]
     fn every_screen_draws_in_small_windows() {
         let (loc, title) = orc::test_data();
-        let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
+        let mut b = data_browser(&loc, &title);
         // Bookmarks in two books: two in a chapter and one in the next, for the grouped list.
         let groups: Vec<String> = books(&b.library.entries).map(|e| e.group.clone()).collect();
         b.bookmarks = groups
@@ -660,7 +688,7 @@ mod tests_with_data {
             ("reader", reader.clone()),
             ("reader at the end", reader_end),
             ("reader match", [reader, vec![key(KeyCode::Char('f')), key(KeyCode::Char('e')), enter]].concat()),
-            ("data folder", vec![key(KeyCode::Char('o')), key(KeyCode::Up), key(KeyCode::Up), enter]),
+            ("data folder", [vec![key(KeyCode::Char('o'))], vec![down; option_index(Opt::DataFolder)], vec![enter]].concat()),
         ];
         // Around the "too small" limit, and a few ordinary sizes.
         let widths = [1, 2, 3, 10, 23, 24, 25, 30, 46, 80];
@@ -680,6 +708,9 @@ mod tests_with_data {
                     }
                     term.draw(|f| b.render(f)).unwrap_or_else(|e| panic!("{name} at {w}x{h}: {e}"));
                 }
+                if *name == "data folder" {
+                    assert!(matches!(b.overlay, Some(Overlay::DataFolder { .. })), "{name} at {w}x{h}");
+                }
             }
         }
     }
@@ -690,7 +721,7 @@ mod tests_with_data {
     #[ignore]
     fn every_link_lands_on_its_page() {
         let (loc, title) = orc::test_data();
-        let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
+        let mut b = data_browser(&loc, &title);
         let mut term = Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
         let groups: Vec<String> = books(&b.library.entries).map(|e| e.group.clone()).collect();
         let (mut links, mut index_links) = (0, 0);
