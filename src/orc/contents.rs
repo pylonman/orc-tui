@@ -11,7 +11,8 @@ pub struct LibraryEntry {
     /// Dotted hierarchy, e.g. "0020.0001".
     pub id: String,
     pub kind: char,
-    /// Group name for books.
+    /// For a book, the name of its group in OBJ.aaa, spelled as OBJ.aaa spells it (CNT.IDX's own
+    /// spelling often differs in case), so book names can be compared with `==`.
     pub group: String,
     pub label: String,
     pub children: Vec<LibraryEntry>,
@@ -87,15 +88,17 @@ pub fn load_library(loc: &TitleLocation, title: &Title) -> Vec<LibraryEntry> {
             i += 1;
             continue;
         }
-        let e = LibraryEntry {
+        let mut e = LibraryEntry {
             id: text(i + 1),
             kind: lines[i + 2].first().map_or('+', |&c| char::from(c)),
             group: text(i + 3),
             label: cp1252_to_string(&lines[i + 7]),
             children: Vec::new(),
         };
-        // Skip index entries with no group in OBJ.aaa.
-        if e.is_folder() || title.group(&e.group).is_some() {
+        // Books take OBJ.aaa's spelling of their group; index entries with no group in OBJ.aaa are
+        // skipped.
+        let keep = e.is_folder() || title.group(&e.group).map(|g| e.group.clone_from(&g.name)).is_some();
+        if keep {
             insert(&mut roots, e);
         }
         i += 12;

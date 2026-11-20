@@ -16,12 +16,12 @@ use super::theme::Theme;
 use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
 use super::widgets::{cut_end, follow, row_rect};
 
-/// Each book's place in the library, by upper-case group name.
+/// Each book's place in the library, by group name.
 pub(super) fn library_order(entries: &[LibraryEntry]) -> HashMap<String, usize> {
     let mut order = HashMap::new();
     for e in books(entries) {
         let n = order.len();
-        order.entry(e.group.to_ascii_uppercase()).or_insert(n);
+        order.entry(e.group.clone()).or_insert(n);
     }
     order
 }
@@ -33,7 +33,7 @@ pub(super) fn bookmark_order(library: &[LibraryEntry], bookmarks: &[Bookmark]) -
     let mut order: Vec<usize> = (0..bookmarks.len()).collect();
     order.sort_by_cached_key(|&i| {
         let p = &bookmarks[i].place;
-        (books.get(&p.book.to_ascii_uppercase()).copied().unwrap_or(usize::MAX), p.book.as_str(), p.topic, p.anchor)
+        (books.get(&p.book).copied().unwrap_or(usize::MAX), p.book.as_str(), p.topic, p.anchor)
     });
     order
 }
@@ -65,7 +65,7 @@ impl Browser<'_> {
             .bookmarks
             .iter()
             .enumerate()
-            .filter(|(_, b)| b.place.topic == topic && b.place.book.eq_ignore_ascii_case(&self.book.group))
+            .filter(|(_, b)| b.place.topic == topic && b.place.book == self.book.group)
             .map(|(i, b)| (i, self.line_of(b.place.anchor)))
             .filter(|&(_, l)| l >= self.reader.scroll && l < self.reader.scroll + self.body_height)
             .map(|(i, l)| (i, l - self.reader.scroll))

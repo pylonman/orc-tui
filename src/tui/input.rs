@@ -368,7 +368,7 @@ mod tests {
         b.library.collapsed.extend(["A".to_string(), "A.1".to_string(), "B".to_string()]);
         b.rebuild_rows();
         assert_eq!(b.library.rows.len(), 2);
-        let i = b.book_row("atlas").expect("the book's row");
+        let i = b.book_row("ATLAS").expect("the book's row");
         assert_eq!(b.library.rows[i].id, "A.1.1");
         assert!(b.library.collapsed.contains("B"), "other folders stay as they were");
         assert_eq!(b.book_row("NOPE"), None);
