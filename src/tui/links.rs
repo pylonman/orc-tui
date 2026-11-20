@@ -1,12 +1,12 @@
 //! Links while reading: the page numbers in the books' indexes and contents pages, each leading to
 //! that page's marker in the text. Tab and Shift+Tab select one, and Enter or a click follows it.
 
-use crate::layout::{columns, word_at, Line as TextLine};
-use crate::orc::LibraryEntry;
+use crate::layout::{columns, word_at, Anchor, Line as TextLine};
+use crate::orc::books;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
-use super::Browser;
+use super::{Browser, Status};
 use super::find::JUMP_CONTEXT;
 use super::mouse::Target;
 use super::theme::Theme;
@@ -16,8 +16,16 @@ use super::theme::Theme;
 pub(super) struct LinkSpot {
     /// Its target, for `Title::link_target`.
     pub(super) target: u32,
-    /// (line, first column, width) of each part: one per line it's on.
-    pub(super) parts: Vec<(usize, u16, u16)>,
+    /// One part per line it's on.
+    pub(super) parts: Vec<LinkPart>,
+}
+
+/// The part of a link on one line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LinkPart {
+    pub(super) line: usize,
+    pub(super) col: u16,
+    pub(super) width: u16,
 }
 
 /// The links in a chapter's lines, in reading order. A link's runs carry on across spaces and a
@@ -33,12 +41,12 @@ pub(super) fn find_links(lines: &[TextLine]) -> Vec<LinkSpot> {
                 Some(t) if open == Some(t) => {
                     let spot = out.last_mut().expect("the open link");
                     match spot.parts.last_mut() {
-                        Some(part) if part.0 == n => part.2 = col + width - part.1,
-                        _ => spot.parts.push((n, col, width)),
+                        Some(part) if part.line == n => part.width = col + width - part.col,
+                        _ => spot.parts.push(LinkPart { line: n, col, width }),
                     }
                 }
                 Some(t) => {
-                    out.push(LinkSpot { target: t, parts: vec![(n, col, width)] });
+                    out.push(LinkSpot { target: t, parts: vec![LinkPart { line: n, col, width }] });
                     open = Some(t);
                 }
                 None if !run.text.trim().is_empty() => open = None,
@@ -73,7 +81,7 @@ impl Browser<'_> {
 
     fn link_on_screen(&self, i: usize) -> bool {
         let top = self.reader.scroll;
-        self.reader.links.get(i).is_some_and(|s| s.parts.iter().any(|p| p.0 >= top && p.0 < top + self.body_height))
+        self.reader.links.get(i).is_some_and(|s| s.parts.iter().any(|p| p.line >= top && p.line < top + self.body_height))
     }
 
     /// Selects the next or previous link, scrolling just enough to show it. With none selected
@@ -84,11 +92,11 @@ impl Browser<'_> {
         let next = match self.selected_link() {
             Some(i) if forward => Some(i + 1).filter(|&n| n < links.len()),
             Some(i) => i.checked_sub(1),
-            None if forward => links.iter().position(|s| s.parts.last().is_some_and(|p| p.0 >= top)),
-            None => links.iter().rposition(|s| s.parts[0].0 < bottom),
+            None if forward => links.iter().position(|s| s.parts.last().is_some_and(|p| p.line >= top)),
+            None => links.iter().rposition(|s| s.parts[0].line < bottom),
         };
         let Some(i) = next else { return };
-        let (first, last) = (links[i].parts[0].0, links[i].parts.last().map_or(0, |p| p.0));
+        let (first, last) = (links[i].parts[0].line, links[i].parts.last().map_or(0, |p| p.line));
         self.reader.link = Some(i);
         let scroll = if first < top {
             first
@@ -107,17 +115,21 @@ impl Browser<'_> {
         let Some(spot) = self.reader.links.get(i) else { return };
         let to = self.title.link_target(spot.target);
         let Some((to, group)) = to.and_then(|to| Some((to, self.book_of(to.topic)?))) else {
-            self.status = Some(("That link doesn't lead anywhere in this title".into(), true));
+            self.status = Some(Status::error("That link doesn't lead anywhere in this title"));
             return;
         };
-        if !self.go_to(&group, to.topic, (0, 0)) {
+        if !self.go_to(&group, to.topic, Anchor::default()) {
             return;
         }
         // A page marker can end its paragraph: the word after it then starts the next one.
         let paragraphs = &self.reader.paragraphs;
         let word = paragraphs.get(to.paragraph).map_or(0, |p| word_at(p, to.offset));
         let past_end = paragraphs.get(to.paragraph).is_some_and(|p| word == word_at(p, usize::MAX));
-        let anchor = if past_end && to.paragraph + 1 < paragraphs.len() { (to.paragraph + 1, 0) } else { (to.paragraph, word) };
+        let anchor = if past_end && to.paragraph + 1 < paragraphs.len() {
+            Anchor::new(to.paragraph + 1, 0)
+        } else {
+            Anchor::new(to.paragraph, word)
+        };
         self.reader.pending_anchor = Some(anchor);
         self.reader.pending_context = JUMP_CONTEXT;
         self.reader.landed = Some(anchor);
@@ -126,13 +138,10 @@ impl Browser<'_> {
     /// The book holding `topic`: the open one if it does, else the first in the library that does.
     fn book_of(&self, topic: i32) -> Option<String> {
         let holds = |group: &str| self.title.group(group).is_some_and(|g| (g.first..=g.last).contains(&topic));
-        fn find(entries: &[LibraryEntry], holds: &dyn Fn(&str) -> bool) -> Option<String> {
-            entries.iter().find_map(|e| if e.kind != '+' && holds(&e.group) { Some(e.group.clone()) } else { find(&e.children, holds) })
-        }
         if holds(&self.book.group) {
             return Some(self.book.group.clone());
         }
-        find(&self.library.entries, &holds)
+        books(&self.library.entries).find(|e| holds(&e.group)).map(|e| e.group.clone())
     }
 
     /// Makes the links on screen clickable, and highlights the selected link and the word a
@@ -145,7 +154,7 @@ impl Browser<'_> {
             row(line).map(|y| Rect::new(column.x + col, y, width, 1)).filter(|r| !r.is_empty())
         };
         for (i, spot) in self.reader.links.iter().enumerate() {
-            for &(line, col, width) in &spot.parts {
+            for &LinkPart { line, col, width } in &spot.parts {
                 let Some(area) = paint(line, col, width) else { continue };
                 self.clicks.add(area, Target::Link(i));
                 if self.reader.link == Some(i) {
@@ -187,7 +196,10 @@ mod tests {
             ..Paragraph::default()
         };
         let lines = layout(&Title::empty(), &[index, note], 20, false);
-        let spot = |target, parts: &[(usize, u16, u16)]| LinkSpot { target, parts: parts.to_vec() };
+        let spot = |target, parts: &[(usize, u16, u16)]| LinkSpot {
+            target,
+            parts: parts.iter().map(|&(line, col, width)| LinkPart { line, col, width }).collect(),
+        };
         // Lines: 0 "Alienation, 244," 1 "270-96" 2 (blank) 3 "See The Virtue of" 4 "Selfishness and"
         // 5 "again".
         assert_eq!(

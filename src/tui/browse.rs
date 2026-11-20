@@ -1,14 +1,14 @@
 //! The library, chapter list and reader: drawing them and moving between books and chapters.
 
 use crate::layout::{layout, Anchor, Line as TextLine, Run, RunColor};
-use crate::orc::{LibraryEntry, Paragraph as TextParagraph, Title, Topic};
+use crate::orc::{books, LibraryEntry, Paragraph as TextParagraph, Title, Topic};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::collections::HashSet;
-use super::{Browser, View};
+use super::{Browser, Status, View};
 use super::bookmark_list::BOOKMARK_MARK;
 use super::links::{find_links, LinkSpot};
 use super::theme::Theme;
@@ -158,7 +158,7 @@ pub(super) fn line_of(anchors: impl Iterator<Item = Option<Anchor>>, target: Anc
 
 pub(super) struct Row {
     pub(super) id: String,
-    kind: char,
+    folder: bool,
     group: String,
     label: String,
     depth: usize,
@@ -171,7 +171,7 @@ impl Browser<'_> {
             for e in entries {
                 rows.push(Row {
                     id: e.id.clone(),
-                    kind: e.kind,
+                    folder: e.is_folder(),
                     group: e.group.clone(),
                     label: e.label.clone(),
                     depth,
@@ -205,7 +205,7 @@ impl Browser<'_> {
         follow(self.library.sel, self.body_height, &mut self.library.top);
         for (k, i) in (self.library.top..self.library.rows.len()).take(self.body_height).enumerate() {
             let r = &self.library.rows[i];
-            let folder = r.kind == '+';
+            let folder = r.folder;
             let mark = match (folder, self.library.collapsed.contains(&r.id)) {
                 (false, _) => "  ",
                 (true, true) => "▸ ",
@@ -279,7 +279,7 @@ impl Browser<'_> {
 
     pub(super) fn open_row(&mut self) {
         let Some(row) = self.library.rows.get(self.library.sel) else { return };
-        if row.kind == '+' {
+        if row.folder {
             let id = row.id.clone();
             if !self.library.collapsed.remove(&id) {
                 self.library.collapsed.insert(id);
@@ -302,16 +302,7 @@ impl Browser<'_> {
 
     /// The library label of the book backed by `group`, or the group name if it isn't listed.
     pub(super) fn label_for(&self, group: &str) -> String {
-        fn find(entries: &[LibraryEntry], group: &str) -> Option<String> {
-            entries.iter().find_map(|e| {
-                if e.kind != '+' && e.group.eq_ignore_ascii_case(group) {
-                    Some(e.label.clone())
-                } else {
-                    find(&e.children, group)
-                }
-            })
-        }
-        find(&self.library.entries, group).unwrap_or_else(|| group.to_string())
+        books(&self.library.entries).find(|e| e.group.eq_ignore_ascii_case(group)).map_or_else(|| group.to_string(), |e| e.label.clone())
     }
 
     /// The text position at the top of line `line`: the first word on it, or on the next line
@@ -319,7 +310,7 @@ impl Browser<'_> {
     fn anchor_at(&self, line: usize) -> Anchor {
         let after = self.reader.lines.iter().skip(line).find_map(|l| l.anchor);
         let before = || self.reader.lines.iter().take(line).rev().find_map(|l| l.anchor);
-        after.or_else(before).unwrap_or((0, 0))
+        after.or_else(before).unwrap_or_default()
     }
 
     /// The furthest the reader scrolls: until the last line is the top one, so a place near the
@@ -347,11 +338,11 @@ impl Browser<'_> {
 
     /// Returns to the saved place (the `m` key).
     pub(super) fn resume(&mut self) {
-        let Some((group, topic, anchor)) = self.saved_place() else {
-            self.status = Some(("No saved place yet; it's recorded as you read.".into(), false));
+        let Some(place) = self.saved_place() else {
+            self.status = Some(Status::info("No saved place yet; it's recorded as you read."));
             return;
         };
-        self.go_to(&group, topic, anchor);
+        self.go_to(&place.group, place.topic, place.anchor);
     }
 
     /// Opens a book at a chapter, scrolled to a text position. Returns false if the book or
@@ -379,7 +370,7 @@ impl Browser<'_> {
         /// Pushes onto `path` the folders holding the book, outermost first; false if not found.
         fn folders(entries: &[LibraryEntry], group: &str, path: &mut Vec<String>) -> bool {
             entries.iter().any(|e| {
-                if e.kind != '+' {
+                if !e.is_folder() {
                     return e.group.eq_ignore_ascii_case(group);
                 }
                 path.push(e.id.clone());
@@ -400,13 +391,13 @@ impl Browser<'_> {
                 self.rebuild_rows();
             }
         }
-        self.library.rows.iter().position(|r| r.kind != '+' && r.group.eq_ignore_ascii_case(group))
+        self.library.rows.iter().position(|r| !r.folder && r.group.eq_ignore_ascii_case(group))
     }
 
     /// Opens a closed folder (an open one is left alone) or opens a book.
     pub(super) fn expand_row(&mut self) {
         let Some(row) = self.library.rows.get(self.library.sel) else { return };
-        if row.kind != '+' {
+        if !row.folder {
             self.open_row();
         } else if self.library.collapsed.remove(&row.id) {
             self.rebuild_rows();
@@ -416,7 +407,7 @@ impl Browser<'_> {
     /// On a book, jumps to its folder; on an open folder, collapses it.
     pub(super) fn collapse_row(&mut self) {
         let Some(row) = self.library.rows.get(self.library.sel) else { return };
-        if row.kind == '+' && row.has_children && !self.library.collapsed.contains(&row.id) {
+        if row.folder && row.has_children && !self.library.collapsed.contains(&row.id) {
             self.library.collapsed.insert(row.id.clone());
             self.rebuild_rows();
             return;
@@ -445,13 +436,14 @@ mod tests {
     fn finds_the_line_holding_a_word() {
         // Paragraph 0 wraps over lines 0-1 (words 0-3 and 4-6), a blank line, then paragraph 1
         // whose long first word is hard-split over lines 3-4.
-        let anchors = [Some((0, 0)), Some((0, 4)), None, Some((1, 0)), Some((1, 0)), Some((1, 1))];
-        let at = |a| line_of(anchors.iter().copied(), a);
-        assert_eq!(at((0, 0)), 0);
-        assert_eq!(at((0, 3)), 0);
-        assert_eq!(at((0, 5)), 1);
-        assert_eq!(at((1, 0)), 3); // a split word: the line it starts on
-        assert_eq!(at((1, 7)), 5);
-        assert_eq!(at((9, 0)), 5); // past the end: the last line
+        let a = Anchor::new;
+        let anchors = [Some(a(0, 0)), Some(a(0, 4)), None, Some(a(1, 0)), Some(a(1, 0)), Some(a(1, 1))];
+        let at = |p, w| line_of(anchors.iter().copied(), a(p, w));
+        assert_eq!(at(0, 0), 0);
+        assert_eq!(at(0, 3), 0);
+        assert_eq!(at(0, 5), 1);
+        assert_eq!(at(1, 0), 3); // a split word: the line it starts on
+        assert_eq!(at(1, 7), 5);
+        assert_eq!(at(9, 0), 5); // past the end: the last line
     }
 }

@@ -1,9 +1,9 @@
 //! Finding text in chapters. Each paragraph is searched as its words joined by single spaces,
 //! with page markers left out, so a phrase interrupted by a marker (`unfair <vi> to`) or a line
-//! break still matches. Words are split exactly as `layout` splits them, so a match's position
-//! (paragraph, word, character) lines up with the words on screen for highlighting.
+//! break still matches. Words are split with `layout::is_word_break`, as layout splits them, so a
+//! match's position (paragraph, word, character) lines up with the words on screen.
 
-use crate::layout::page_marker_ranges;
+use crate::layout::{is_word_break, page_marker_ranges, Anchor};
 use crate::orc::{Paragraph, Title};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -13,9 +13,13 @@ pub struct Options {
     pub whole_word: bool,
 }
 
-/// A character in a chapter's text: (paragraph, word, character within the word, counted with
-/// page markers removed).
-pub type CharPos = (usize, usize, usize);
+/// A character in a chapter's text: a word, and a character of it counted with page markers
+/// removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CharPos {
+    pub anchor: Anchor,
+    pub offset: usize,
+}
 
 #[derive(Clone, Debug)]
 pub struct Hit {
@@ -52,13 +56,12 @@ impl Searchable {
         self.chars.clear();
         self.pos.clear();
         self.word.clear();
-        // Split into words the way layout does: on spaces, tabs and line breaks. A non-breaking
-        // space is part of its word.
+        // Split into words the way layout does. A non-breaking space is part of its word.
         let mut wi = 0;
         for span in &para.spans {
             for ch in span.text.chars() {
                 match ch {
-                    ' ' | '\t' | '\n' => {
+                    c if is_word_break(c) => {
                         if !self.word.is_empty() {
                             self.add_word(wi);
                             wi += 1;
@@ -167,15 +170,9 @@ fn search_paragraphs(paragraphs: &[Paragraph], group: &str, topic: i32, needle: 
                 return;
             }
             let last = start + needle.len() - 1;
+            let at = |i: usize| CharPos { anchor: Anchor::new(pi, s.pos[i].0), offset: s.pos[i].1 };
             let (snippet, snippet_match) = snippet(&s.chars, start, last + 1);
-            hits.push(Hit {
-                group: group.to_string(),
-                topic,
-                start: (pi, s.pos[start].0, s.pos[start].1),
-                last: (pi, s.pos[last].0, s.pos[last].1),
-                snippet,
-                snippet_match,
-            });
+            hits.push(Hit { group: group.to_string(), topic, start: at(start), last: at(last), snippet, snippet_match });
         }
     }
 }
@@ -244,6 +241,10 @@ mod tests {
         Paragraph { spans: vec![Span { text: text.into(), font: 0, link: None }], ..Paragraph::default() }
     }
 
+    fn pos(paragraph: usize, word: usize, offset: usize) -> CharPos {
+        CharPos { anchor: Anchor::new(paragraph, word), offset }
+    }
+
     fn find(text: &str, query: &str, opts: Options) -> Vec<Hit> {
         let mut hits = Vec::new();
         search_paragraphs(&[para(text)], "B", 1, &needle(query, opts), opts, &mut hits);
@@ -255,9 +256,9 @@ mod tests {
         let hits = find("I was unfair <vi>  to the ideals", "unfair to", Options::default());
         assert_eq!(hits.len(), 1, "matches across the page marker");
         // Words: I(0) was(1) unfair(2) <vi>(3) to(4): the marker's word index is still counted.
-        assert_eq!((hits[0].start, hits[0].last), ((0, 2, 0), (0, 4, 1)));
+        assert_eq!((hits[0].start, hits[0].last), (pos(0, 2, 0), pos(0, 4, 1)));
         let hits = find("<nonfict_99>Americans are", "americans", Options::default());
-        assert_eq!(hits[0].start, (0, 0, 0), "offsets skip a glued marker");
+        assert_eq!(hits[0].start, pos(0, 0, 0), "offsets skip a glued marker");
     }
 
     #[test]
@@ -291,7 +292,11 @@ mod tests {
         let found: Vec<_> = hits.iter().map(|h| (h.start, h.last, h.snippet.as_str())).collect();
         assert_eq!(
             found,
-            [((0, 1, 0), (0, 1, 3), "alpha beta gamma delta"), ((1, 0, 0), (1, 0, 3), "beta"), ((2, 1, 0), (2, 1, 3), "beta")]
+            [
+                (pos(0, 1, 0), pos(0, 1, 3), "alpha beta gamma delta"),
+                (pos(1, 0, 0), pos(1, 0, 3), "beta"),
+                (pos(2, 1, 0), pos(2, 1, 3), "beta")
+            ]
         );
     }
 
@@ -300,12 +305,12 @@ mod tests {
         let hit = |item: usize, k: usize| Hit {
             group: String::new(),
             topic: item as i32,
-            start: (k, 0, 0),
-            last: (k, 0, 0),
+            start: pos(k, 0, 0),
+            last: pos(k, 0, 0),
             snippet: String::new(),
             snippet_match: (0, 0),
         };
-        let key = |hits: &[Hit]| hits.iter().map(|h| (h.topic, h.start.0)).collect::<Vec<_>>();
+        let key = |hits: &[Hit]| hits.iter().map(|h| (h.topic, h.start.anchor.paragraph)).collect::<Vec<_>>();
         // (items, matches in item i): few matches, exactly MAX_HITS, and far more than MAX_HITS.
         for (case, count) in [40, 40, 50].into_iter().enumerate() {
             let matches = |i: usize| [i % 3, MAX_HITS / 40, 100 + i % 7][case];

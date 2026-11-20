@@ -7,7 +7,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use crate::settings::Settings;
-use super::{Browser, Overlay};
+use super::{Browser, Overlay, Status};
 use super::input::{closes, directions};
 use super::locate::display_path;
 use super::mouse::Target;
@@ -168,8 +168,8 @@ impl Browser<'_> {
         let name = &self.prefs.current_theme().name;
         self.prefs.store(&mut self.settings);
         self.status = Some(match self.settings.save() {
-            Ok(path) => (format!("Theme \"{name}\" saved to {}", display_path(&path)), false),
-            Err(e) => (format!("Couldn't save settings: {e}"), true),
+            Ok(path) => Status::info(format!("Theme \"{name}\" saved to {}", display_path(&path))),
+            Err(e) => Status::error(format!("Couldn't save settings: {e}")),
         });
     }
 
@@ -220,7 +220,7 @@ impl Browser<'_> {
     fn save_prefs(&mut self) {
         self.prefs.store(&mut self.settings);
         if let Err(e) = self.settings.save() {
-            self.status = Some((format!("Couldn't save settings: {e}"), true));
+            self.status = Some(Status::error(format!("Couldn't save settings: {e}")));
         }
     }
 

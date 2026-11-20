@@ -191,7 +191,8 @@ impl Browser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bookmarks::Bookmark;
+    use crate::bookmarks::{Bookmark, Place};
+    use crate::layout::Anchor;
     use crate::orc::LibraryEntry;
     use crate::tui::bookmark_list::bookmark_order;
 
@@ -277,7 +278,10 @@ mod tests {
             },
             book("2", "TF"),
         ];
-        let mark = |book: &str, topic, anchor| Bookmark { book: book.into(), topic, anchor, excerpt: String::new() };
+        let mark = |group: &str, topic, (p, w)| Bookmark {
+            place: Place { group: group.into(), topic, anchor: Anchor::new(p, w) },
+            excerpt: String::new(),
+        };
         // Newest first, as stored.
         let marks = [mark("TF", 9, (0, 0)), mark("AS", 5, (3, 0)), mark("WE", 2, (0, 0)), mark("AS", 5, (1, 4)), mark("AS", 4, (9, 9))];
         assert_eq!(bookmark_order(&library, &marks), [2, 4, 3, 1, 0]);

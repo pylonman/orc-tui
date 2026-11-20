@@ -9,7 +9,7 @@ use ratatui::style::Style;
 use ratatui::widgets::Paragraph;
 use std::io;
 use std::path::{Path, PathBuf};
-use super::{APP_NAME, Browser, Overlay};
+use super::{APP_NAME, Browser, Overlay, Status};
 use super::mouse::Target;
 use super::options::{option_index, Opt, Prefs};
 use super::theme::Theme;
@@ -85,7 +85,7 @@ impl Browser<'_> {
                     // This browser is dropped on the switch, so write down the reading place now.
                     self.save_place();
                     if let Err(e) = remember_data_folder(&mut self.settings, &data.1) {
-                        self.status = Some((format!("Opened, but couldn't remember the folder: {e}"), true));
+                        self.status = Some(Status::error(format!("Opened, but couldn't remember the folder: {e}")));
                     }
                     self.reload = Some(data);
                 }

@@ -10,7 +10,7 @@ mod find_files;
 mod record;
 mod title;
 
-pub use contents::{load_library, LibraryEntry};
+pub use contents::{books, load_library, LibraryEntry};
 pub use find_files::{default_search_folders, locate_title, TitleLocation};
 pub use title::{Align, Paragraph, Span, Title, Topic};
 
