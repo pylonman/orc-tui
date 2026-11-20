@@ -261,22 +261,17 @@ impl Browser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orc::{LibraryEntry, Title};
-    use crate::settings::Settings;
+    use crate::orc::Title;
     use crate::tui::Status;
+    use crate::tui::test_support::{browser, folder};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use std::path::Path;
-
-    fn folder(id: &str, children: Vec<LibraryEntry>) -> LibraryEntry {
-        LibraryEntry { id: id.into(), kind: '+', group: String::new(), label: id.into(), children }
-    }
 
     #[test]
     fn clicks_highlight_then_open_list_rows() {
         let title = Title::empty();
         let library = vec![folder("A", vec![folder("A.1", vec![])]), folder("B", vec![]), folder("C", vec![])];
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), library, Settings::default());
+        let mut b = browser(&title, library);
         b.body_top = 2;
         b.body_height = 10;
         let top = b.body_top;
@@ -303,7 +298,7 @@ mod tests {
     fn scrolling_and_clicks_clear_the_footer_message() {
         let title = Title::empty();
         let library = vec![folder("A", vec![]), folder("B", vec![]), folder("C", vec![])];
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), library, Settings::default());
+        let mut b = browser(&title, library);
         b.body_top = 2;
         b.body_height = 10;
         let mouse = |kind, row| MouseEvent { kind, column: 5, row, modifiers: KeyModifiers::NONE };
@@ -328,7 +323,7 @@ mod tests {
     fn clicking_one_button_while_holding_the_other_pages() {
         let title = Title::empty();
         let library: Vec<_> = (0..40).map(|i| folder(&i.to_string(), vec![])).collect();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), library, Settings::default());
+        let mut b = browser(&title, library);
         b.body_top = 2;
         b.body_height = 10;
         let send = |b: &mut Browser, kind| b.on_mouse(MouseEvent { kind, column: 5, row: 4, modifiers: KeyModifiers::NONE });
@@ -425,7 +420,7 @@ mod tests {
     #[test]
     fn clicking_a_hint_presses_its_key() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), vec![folder("A", vec![])], Settings::default());
+        let mut b = browser(&title, vec![folder("A", vec![])]);
         b.status = None;
         click_on(&mut b, "f find");
         assert!(matches!(b.overlay, Some(Overlay::Find)), "the footer's f find opens the find window");
@@ -443,7 +438,7 @@ mod tests {
     #[test]
     fn clicks_in_the_find_window() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let mut b = browser(&title, Vec::new());
         b.view = View::Chapters;
         (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
         b.open_find();
@@ -474,7 +469,7 @@ mod tests {
     #[test]
     fn clicks_in_window_lists() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), vec![folder("A", vec![])], Settings::default());
+        let mut b = browser(&title, vec![folder("A", vec![])]);
         b.on_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
         // A checkbox ticks with one click; other rows are highlighted first, then opened.
         let ruler = b.prefs.ruler;

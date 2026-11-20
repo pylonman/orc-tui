@@ -274,14 +274,13 @@ mod tests {
     use crate::bookmarks::{Bookmark, Place};
     use crate::layout::Anchor;
     use crate::orc::{LibraryEntry, Title};
-    use crate::settings::Settings;
     use crate::tui::options::{option_index, Opt};
-    use std::path::Path;
+    use crate::tui::test_support::{browser, folder};
 
     #[test]
     fn z_and_x_page_like_page_up_and_down() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let mut b = browser(&title, Vec::new());
         let press = |b: &mut Browser, code| b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
         let scroll = |b: &Browser| match b.overlay {
             Some(Overlay::About { scroll, .. }) => scroll,
@@ -327,7 +326,7 @@ mod tests {
     #[test]
     fn popups_share_the_paging_keys_except_options() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let mut b = browser(&title, Vec::new());
         let press = |b: &mut Browser, code| b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
         // Lists page 5 rows; g and G go to the ends.
         b.prefs.theme = 0;
@@ -360,16 +359,12 @@ mod tests {
         }
     }
 
-    fn folder(id: &str, children: Vec<LibraryEntry>) -> LibraryEntry {
-        LibraryEntry { id: id.into(), kind: '+', group: String::new(), label: id.into(), children }
-    }
-
     #[test]
     fn a_book_in_collapsed_folders_gets_its_row_back() {
         let title = Title::empty();
         let book = LibraryEntry { id: "A.1.1".into(), kind: '1', group: "ATLAS".into(), label: "Atlas".into(), children: vec![] };
         let library = vec![folder("A", vec![folder("A.1", vec![book])]), folder("B", vec![])];
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), library, Settings::default());
+        let mut b = browser(&title, library);
         b.library.collapsed.extend(["A".to_string(), "A.1".to_string(), "B".to_string()]);
         b.rebuild_rows();
         assert_eq!(b.library.rows.len(), 2);

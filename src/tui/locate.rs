@@ -8,12 +8,12 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::widgets::Paragraph;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use super::{APP_NAME, Browser, Overlay, Status};
 use super::mouse::Target;
 use super::options::{option_index, Opt, Prefs};
 use super::theme::Theme;
-use super::widgets::{draw_frame, row_rect, too_small, wrap_plain, TextInput};
+use super::widgets::{display_path, draw_frame, row_rect, too_small, wrap_plain, TextInput};
 
 /// Width of the explanatory text on the locate-your-data screen.
 const MAX_PROSE_WIDTH: usize = 76;
@@ -63,16 +63,6 @@ pub(super) fn data_search_folders(settings: &Settings) -> impl Iterator<Item = P
     })
 }
 
-/// Shortens a path under the home directory to "~/...".
-pub(super) fn display_path(p: &Path) -> String {
-    match std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        Some(home) if !cfg!(windows) && p.starts_with(&home) => {
-            format!("~/{}", p.strip_prefix(&home).unwrap_or(p).display())
-        }
-        _ => p.display().to_string(),
-    }
-}
-
 impl Browser<'_> {
     /// Keys in the data-folder prompt: Enter opens the folder (the app then switches to it), Esc
     /// goes back to the options menu.
@@ -113,12 +103,11 @@ impl Browser<'_> {
 }
 
 /// Shown when the data can't be found: asks for its folder until it opens (remembering the
-/// choice) or the user quits with Esc.
-pub(super) fn locate_screen(terminal: &mut DefaultTerminal) -> io::Result<Option<(Title, TitleLocation)>> {
-    let mut settings = Settings::load();
-    let prefs = Prefs::load(&settings);
+/// choice in `settings`) or the user quits with Esc.
+pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Settings) -> io::Result<Option<(Title, TitleLocation)>> {
+    let prefs = Prefs::load(settings);
     let theme = prefs.current_theme();
-    let searched: Vec<String> = data_search_folders(&settings).map(|p| display_path(&p)).collect();
+    let searched: Vec<String> = data_search_folders(settings).map(|p| display_path(&p)).collect();
     let mut input = TextInput::new(settings.data_folder().unwrap_or_default());
     let mut message: Option<String> = None;
     loop {
@@ -169,7 +158,7 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal) -> io::Result<Option
                 _ if ctrl_c => return Ok(None),
                 KeyCode::Enter => match open_data(&input.text) {
                     Ok(data) => {
-                        let _ = remember_data_folder(&mut settings, &data.1);
+                        let _ = remember_data_folder(settings, &data.1);
                         return Ok(Some(data));
                     }
                     Err(msg) => message = Some(msg),
@@ -186,11 +175,12 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal) -> io::Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::test_support::browser;
 
     #[test]
     fn a_folder_without_data_says_so_until_the_next_key() {
         let title = Title::empty();
-        let mut b = Browser::new(&title, Path::new("OBJ.aaa"), Vec::new(), Settings::default());
+        let mut b = browser(&title, Vec::new());
         b.overlay = Some(Overlay::DataFolder { input: TextInput::new("no-orc-data-here"), message: None });
         b.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(b.reload.is_none());

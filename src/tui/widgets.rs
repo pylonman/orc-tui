@@ -8,6 +8,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 use std::cell::Cell;
+use std::path::Path;
 use super::APP_NAME;
 use super::theme::{self, Theme};
 
@@ -101,6 +102,16 @@ pub(super) fn fit_hints(hints: &[&str], room: usize) -> String {
         shown.remove(i);
     }
     format!(" {}", shown.join("  "))
+}
+
+/// Shortens a path under the home directory to "~/...".
+pub(super) fn display_path(p: &Path) -> String {
+    match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        Some(home) if !cfg!(windows) && p.starts_with(&home) => {
+            format!("~/{}", p.strip_prefix(&home).unwrap_or(p).display())
+        }
+        _ => p.display().to_string(),
+    }
 }
 
 /// Keeps `sel` inside the visible window [top, top + height).
