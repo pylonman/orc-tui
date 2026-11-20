@@ -222,7 +222,7 @@ impl Browser<'_> {
                 self.find.scope = FindScope::Library;
             }
             View::Chapters => {
-                if self.find.scope != FindScope::Book || !self.find.book.eq_ignore_ascii_case(&self.book.group) {
+                if self.find.scope != FindScope::Book || self.find.book != self.book.group {
                     self.find.items = self
                         .book
                         .chapters
@@ -340,7 +340,7 @@ impl Browser<'_> {
         let in_open_chapter = self.view == View::Reader
             && !self.reader.lines.is_empty()
             && self.book.chapters.get(self.reader.chapter) == Some(&h.topic)
-            && self.book.group.eq_ignore_ascii_case(&h.book);
+            && self.book.group == h.book;
         if in_open_chapter {
             let line = self.line_of(anchor);
             if line < self.reader.scroll || line >= self.reader.scroll + self.body_height {
@@ -383,8 +383,7 @@ impl Browser<'_> {
     pub(super) fn highlight_matches(&self, f: &mut Frame, column: Rect, theme: &Theme) {
         let Some(s) = &self.search else { return };
         let Some(&topic) = self.book.chapters.get(self.reader.chapter) else { return };
-        let hits: Vec<(usize, &Hit)> =
-            s.hits.iter().enumerate().filter(|(_, h)| h.topic == topic && h.book.eq_ignore_ascii_case(&self.book.group)).collect();
+        let hits: Vec<(usize, &Hit)> = s.hits.iter().enumerate().filter(|(_, h)| h.topic == topic && h.book == self.book.group).collect();
         if hits.is_empty() {
             return;
         }

@@ -303,7 +303,7 @@ impl Browser<'_> {
 
     /// The library label of `book` (a group name), or the group name if it isn't listed.
     pub(super) fn label_for(&self, book: &str) -> String {
-        books(&self.library.entries).find(|e| e.group.eq_ignore_ascii_case(book)).map_or_else(|| book.to_string(), |e| e.label.clone())
+        books(&self.library.entries).find(|e| e.group == book).map_or_else(|| book.to_string(), |e| e.label.clone())
     }
 
     /// The text position at the top of line `line`: the first word on it, or on the next line
@@ -372,7 +372,7 @@ impl Browser<'_> {
         fn folders(entries: &[LibraryEntry], book: &str, path: &mut Vec<String>) -> bool {
             entries.iter().any(|e| {
                 if !e.is_folder() {
-                    return e.group.eq_ignore_ascii_case(book);
+                    return e.group == book;
                 }
                 path.push(e.id.clone());
                 if folders(&e.children, book, path) {
@@ -392,7 +392,7 @@ impl Browser<'_> {
                 self.rebuild_rows();
             }
         }
-        self.library.rows.iter().position(|r| !r.folder && r.book.eq_ignore_ascii_case(book))
+        self.library.rows.iter().position(|r| !r.folder && r.book == book)
     }
 
     /// Opens a closed folder (an open one is left alone) or opens a book.

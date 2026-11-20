@@ -538,7 +538,8 @@ mod tests {
             ("topics", 0x2033_32a6_56b1_041f),
             ("fonts", 0x58be_5766_f31d_17db),
             ("groups", 0x0629_448f_2f09_01a7),
-            ("library", 0x374d_2960_007f_fccf),
+            // Books' groups spelled as OBJ.aaa spells them, not as CNT.IDX does.
+            ("library", 0xf21a_4805_7c6b_194f),
         ];
         assert_eq!(sums, expected);
     }
