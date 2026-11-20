@@ -263,7 +263,8 @@ impl Browser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bookmarks::Bookmark;
+    use crate::bookmarks::{Bookmark, Place};
+    use crate::layout::Anchor;
     use crate::orc::{LibraryEntry, Title};
     use crate::settings::Settings;
     use crate::tui::options::{option_index, Opt};
@@ -292,14 +293,17 @@ mod tests {
         // In the bookmarks list x pages rather than deleting; r and Del remove. The only book
         // starts open: rows are the book, a chapter with two bookmarks, and two chapters' only
         // bookmarks.
-        let mark = |topic, paragraph| Bookmark { book: "B".into(), topic, anchor: (paragraph, 0), excerpt: String::new() };
+        let mark = |topic, paragraph| Bookmark {
+            place: Place { group: "B".into(), topic, anchor: Anchor::new(paragraph, 0) },
+            excerpt: String::new(),
+        };
         b.bookmarks = vec![mark(0, 0), mark(0, 1), mark(1, 0), mark(2, 0)];
         b.open_bookmarks();
         press(&mut b, KeyCode::Char('x'));
         assert_eq!(b.bookmarks.len(), 4);
         assert_eq!(b.bookmark_tree.sel, 3);
         press(&mut b, KeyCode::Char('r'));
-        assert_eq!(b.bookmarks.iter().map(|m| m.topic).collect::<Vec<_>>(), [0, 0, 1]);
+        assert_eq!(b.bookmarks.iter().map(|m| m.place.topic).collect::<Vec<_>>(), [0, 0, 1]);
         press(&mut b, KeyCode::Delete);
         assert_eq!(b.bookmarks.len(), 2);
         press(&mut b, KeyCode::Up);

@@ -1,6 +1,6 @@
 //! Find: the prompt, running a search, the list of matches and their highlights in the reader.
 
-use crate::orc::{LibraryEntry, Title};
+use crate::orc::books;
 use crate::search::{self, Hit};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use super::{Browser, Overlay, View};
+use super::{Browser, Overlay, Status, View};
 use super::browse::chapter_label;
 use super::input::{closes, directions, paging};
 use super::mouse::Target;
@@ -191,20 +191,14 @@ impl Browser<'_> {
         match self.view {
             View::Library => {
                 if self.find.scope != FindScope::Library || self.find.items.is_empty() {
-                    fn books(entries: &[LibraryEntry], title: &Title, out: &mut Vec<FindItem>) {
-                        for e in entries {
-                            if e.kind != '+' {
-                                if let Some(g) = title.group(&e.group) {
-                                    let topics = (g.first..=g.last).filter(|&n| title.topic(n).is_some()).collect();
-                                    out.push(FindItem { label: e.label.clone(), group: g.name.clone(), topics, checked: true });
-                                }
-                            }
-                            books(&e.children, title, out);
-                        }
-                    }
-                    let mut items = Vec::new();
-                    books(&self.library.entries, self.title, &mut items);
-                    self.find.items = items;
+                    let title = self.title;
+                    self.find.items = books(&self.library.entries)
+                        .filter_map(|e| {
+                            let g = title.group(&e.group)?;
+                            let topics = (g.first..=g.last).filter(|&n| title.topic(n).is_some()).collect();
+                            Some(FindItem { label: e.label.clone(), group: g.name.clone(), topics, checked: true })
+                        })
+                        .collect();
                     self.find.sel = 0;
                     self.find.top = 0;
                 }
@@ -302,7 +296,7 @@ impl Browser<'_> {
         }
         let scope = p.scope;
         let first = if scope == FindScope::Chapter {
-            hits.iter().position(|h| self.line_of((h.start.0, h.start.1)) >= self.reader.scroll).unwrap_or(0)
+            hits.iter().position(|h| self.line_of(h.start.anchor) >= self.reader.scroll).unwrap_or(0)
         } else {
             0
         };
@@ -325,7 +319,7 @@ impl Browser<'_> {
         s.current = i;
         let progress = format!("Match {} of {}{}", i + 1, s.hits.len(), if s.truncated { "+" } else { "" });
         let then = if s.scope == FindScope::Chapter { "Esc ends search" } else { "f results" };
-        let anchor = (h.start.0, h.start.1);
+        let anchor = h.start.anchor;
         let in_open_chapter = self.view == View::Reader
             && !self.reader.lines.is_empty()
             && self.book.chapters.get(self.reader.chapter) == Some(&h.topic)
@@ -339,7 +333,7 @@ impl Browser<'_> {
         } else if self.go_to(&h.group, h.topic, anchor) {
             self.reader.pending_context = JUMP_CONTEXT;
         }
-        self.status = Some((format!("{progress} · n/N next/prev · {then}"), false));
+        self.status = Some(Status::info(format!("{progress} · n/N next/prev · {then}")));
     }
 
     /// Keys in the list of matches, after moving and paging.
@@ -387,15 +381,15 @@ impl Browser<'_> {
         };
         for (row, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
             for (wi, wp) in line.words.iter().enumerate() {
-                let (para, word) = wp.anchor;
+                // A match lies within one paragraph, so this is its words.
                 for &(index, h) in &hits {
-                    if para != h.start.0 || word < h.start.1 || word > h.last.1 {
+                    if wp.anchor < h.start.anchor || wp.anchor > h.last.anchor {
                         continue;
                     }
                     let style = if index == s.current { theme.selected } else { other };
                     // Characters of the match within this word, then within the part on this line.
-                    let lo = if word == h.start.1 { h.start.2 } else { 0 };
-                    let hi = if word == h.last.1 { h.last.2 + 1 } else { usize::MAX };
+                    let lo = if wp.anchor == h.start.anchor { h.start.offset } else { 0 };
+                    let hi = if wp.anchor == h.last.anchor { h.last.offset + 1 } else { usize::MAX };
                     let (part_lo, part_hi) = (usize::from(wp.offset), usize::from(wp.offset + wp.len));
                     let (a, b) = (lo.max(part_lo), hi.min(part_hi));
                     if a < b {
@@ -404,7 +398,7 @@ impl Browser<'_> {
                     // A phrase continuing to the next word on this line covers the gap too.
                     if hi == usize::MAX && b == part_hi {
                         if let Some(next) = line.words.get(wi + 1) {
-                            if next.anchor.0 == para && next.anchor.1 <= h.last.1 {
+                            if next.anchor <= h.last.anchor {
                                 paint(row, wp.col + wp.len, next.col, style);
                             }
                         }

@@ -51,10 +51,29 @@ impl Run {
     }
 }
 
-/// A place in a chapter's text that doesn't depend on how it's wrapped: (paragraph index, word
-/// index within the paragraph). Word indexes count hidden page markers too, so a position means
-/// the same text whether markers are shown or not.
-pub type Anchor = (usize, usize);
+/// A place in a chapter's text that doesn't depend on how it's wrapped: a word of a paragraph.
+/// Word indexes count hidden page markers too, so a position means the same text whether markers
+/// are shown or not. Anchors order as the text does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Anchor {
+    /// Index of the paragraph in the chapter.
+    pub paragraph: usize,
+    /// Index of the word in the paragraph, as `is_word_break` splits them.
+    pub word: usize,
+}
+
+impl Anchor {
+    pub const fn new(paragraph: usize, word: usize) -> Anchor {
+        Anchor { paragraph, word }
+    }
+}
+
+/// Whether `c` separates words: a space, a tab or a line break, but not a non-breaking space,
+/// which keeps table cells and the like together. Layout, `word_at` and search all split words
+/// with this, so a word number means the same word to each.
+pub fn is_word_break(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n')
+}
 
 /// Where (part of) a word sits on a line, so search matches can be highlighted. Offsets count the
 /// word's characters with page markers removed, the same text the search looks at.
@@ -100,8 +119,7 @@ impl Line {
 pub fn word_at(para: &Paragraph, offset: usize) -> usize {
     let (mut word, mut in_word) = (0, false);
     for (i, ch) in para.spans.iter().flat_map(|s| s.text.chars()).enumerate() {
-        // The same breaks as `words`; a non-breaking space stays inside a word.
-        let gap = matches!(ch, '\n' | ' ' | '\t');
+        let gap = is_word_break(ch);
         if i == offset {
             return if gap && in_word { word + 1 } else { word };
         }
@@ -227,7 +245,7 @@ fn words(title: &Title, para: &Paragraph, hide_page_markers: bool) -> Vec<Word> 
                     pending_break = true;
                     pending_space = false;
                 }
-                ' ' | '\t' => {
+                c if is_word_break(c) => {
                     finish(&mut cur, &mut out, &mut pending_space, &mut pending_break, &mut src);
                     pending_space = true;
                 }
@@ -322,7 +340,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                 cur.push(space);
                 cur_width += 1;
             }
-            cur.anchor.get_or_insert((pi, w.src));
+            cur.anchor.get_or_insert(Anchor::new(pi, w.src));
             // Records where the word's (non-marker) characters land, line by line.
             let mut placed = 0;
             let mut pos: Option<WordPos> = None;
@@ -330,7 +348,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                 if marker || n == 0 {
                     return;
                 }
-                let p = pos.get_or_insert(WordPos { anchor: (pi, w.src), col: col as u16, offset: placed as u16, len: 0 });
+                let p = pos.get_or_insert(WordPos { anchor: Anchor::new(pi, w.src), col: col as u16, offset: placed as u16, len: 0 });
                 p.len += n as u16;
                 placed += n;
             };
@@ -355,7 +373,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                     }
                     cur.words.extend(pos.take());
                     out.push((std::mem::replace(&mut cur, start_line(left)), indent_now));
-                    cur.anchor = Some((pi, w.src));
+                    cur.anchor = Some(Anchor::new(pi, w.src));
                     cur_width = left;
                     indent_now = left;
                 }
@@ -472,9 +490,9 @@ mod tests {
         let joined: String = lines.iter().map(|l| text_of(l).trim_start().to_string()).collect();
         assert_eq!(joined, format!("{long} end"));
         let parts: Vec<(u16, u16)> =
-            lines.iter().flat_map(|l| &l.words).filter(|w| w.anchor == (0, 0)).map(|w| (w.col, w.offset)).collect();
+            lines.iter().flat_map(|l| &l.words).filter(|w| w.anchor == Anchor::new(0, 0)).map(|w| (w.col, w.offset)).collect();
         assert_eq!(parts, [(2, 0), (2, 28), (2, 56)]);
-        assert!(lines.iter().all(|l| l.anchor == Some((0, 0))), "every piece starts at the long word");
+        assert!(lines.iter().all(|l| l.anchor == Some(Anchor::new(0, 0))), "every piece starts at the long word");
     }
 
     #[test]

@@ -266,6 +266,7 @@ mod tests {
     use super::*;
     use crate::orc::{LibraryEntry, Title};
     use crate::settings::Settings;
+    use crate::tui::Status;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use std::path::Path;
@@ -309,7 +310,7 @@ mod tests {
         b.body_top = 2;
         b.body_height = 10;
         let mouse = |kind, row| MouseEvent { kind, column: 5, row, modifiers: KeyModifiers::NONE };
-        let message = || Some(("Bookmark added".to_string(), false));
+        let message = || Some(Status::info("Bookmark added"));
 
         b.status = message();
         b.on_mouse(mouse(MouseEventKind::Moved, 3));

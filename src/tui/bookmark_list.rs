@@ -1,14 +1,14 @@
 //! Bookmarks: adding and removing them while reading, and the bookmarks list.
 
-use crate::bookmarks::{self, Bookmark};
+use crate::bookmarks::{self, Bookmark, Place};
 use crate::layout::Anchor;
-use crate::orc::LibraryEntry;
+use crate::orc::{books, LibraryEntry};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use std::collections::HashMap;
-use super::{Browser, Overlay, View};
+use super::{Browser, Overlay, Status, View};
 use super::browse::{line_of, reader_lines};
 use super::input::{closes, directions};
 use super::mouse::Target;
@@ -18,17 +18,11 @@ use super::widgets::{follow, row_rect};
 
 /// Each book's place in the library, by upper-case group name.
 pub(super) fn library_order(entries: &[LibraryEntry]) -> HashMap<String, usize> {
-    fn walk(entries: &[LibraryEntry], order: &mut HashMap<String, usize>) {
-        for e in entries {
-            if e.kind != '+' {
-                let n = order.len();
-                order.entry(e.group.to_ascii_uppercase()).or_insert(n);
-            }
-            walk(&e.children, order);
-        }
-    }
     let mut order = HashMap::new();
-    walk(entries, &mut order);
+    for e in books(entries) {
+        let n = order.len();
+        order.entry(e.group.to_ascii_uppercase()).or_insert(n);
+    }
     order
 }
 
@@ -38,15 +32,15 @@ pub(super) fn bookmark_order(library: &[LibraryEntry], bookmarks: &[Bookmark]) -
     let books = library_order(library);
     let mut order: Vec<usize> = (0..bookmarks.len()).collect();
     order.sort_by_cached_key(|&i| {
-        let b = &bookmarks[i];
-        (books.get(&b.book.to_ascii_uppercase()).copied().unwrap_or(usize::MAX), b.book.as_str(), b.topic, b.anchor)
+        let p = &bookmarks[i].place;
+        (books.get(&p.group.to_ascii_uppercase()).copied().unwrap_or(usize::MAX), p.group.as_str(), p.topic, p.anchor)
     });
     order
 }
 
 /// The (book, chapter) keys of the bookmarks in `order`.
 pub(super) fn bookmark_keys<'b>(bookmarks: &'b [Bookmark], order: &[usize]) -> Vec<(&'b str, i32)> {
-    order.iter().map(|&i| (bookmarks[i].book.as_str(), bookmarks[i].topic)).collect()
+    order.iter().map(|&i| (bookmarks[i].place.group.as_str(), bookmarks[i].place.topic)).collect()
 }
 
 /// Marks bookmarked places in the reader.
@@ -71,8 +65,8 @@ impl Browser<'_> {
             .bookmarks
             .iter()
             .enumerate()
-            .filter(|(_, b)| b.topic == topic && b.book.eq_ignore_ascii_case(&self.book.group))
-            .map(|(i, b)| (i, self.line_of(b.anchor)))
+            .filter(|(_, b)| b.place.topic == topic && b.place.group.eq_ignore_ascii_case(&self.book.group))
+            .map(|(i, b)| (i, self.line_of(b.place.anchor)))
             .filter(|&(_, l)| l >= self.reader.scroll && l < self.reader.scroll + self.body_height)
             .map(|(i, l)| (i, l - self.reader.scroll))
             .collect();
@@ -105,21 +99,17 @@ impl Browser<'_> {
         if let Some(&(index, _)) = self.visible_bookmarks().first() {
             self.bookmarks.remove(index);
             self.status = Some(match bookmarks::save(&self.bookmarks) {
-                Ok(()) => ("Bookmark removed".into(), false),
-                Err(e) => (format!("Couldn't save bookmarks: {e}"), true),
+                Ok(()) => Status::info("Bookmark removed"),
+                Err(e) => Status::error(format!("Couldn't save bookmarks: {e}")),
             });
             return;
         }
-        let mark = Bookmark {
-            book: self.book.group.clone(),
-            topic: self.book.chapters[self.reader.chapter],
-            anchor: self.current_anchor(),
-            excerpt: self.excerpt(),
-        };
+        let place = Place { group: self.book.group.clone(), topic: self.book.chapters[self.reader.chapter], anchor: self.current_anchor() };
+        let mark = Bookmark { place, excerpt: self.excerpt() };
         self.bookmarks.insert(0, mark);
         self.status = Some(match bookmarks::save(&self.bookmarks) {
-            Ok(()) => ("Bookmark added; b in the library lists them".into(), false),
-            Err(e) => (format!("Couldn't save bookmarks: {e}"), true),
+            Ok(()) => Status::info("Bookmark added; b in the library lists them"),
+            Err(e) => Status::error(format!("Couldn't save bookmarks: {e}")),
         });
     }
 
@@ -129,7 +119,7 @@ impl Browser<'_> {
         }
         self.bookmarks.remove(index);
         if let Err(e) = bookmarks::save(&self.bookmarks) {
-            self.status = Some((format!("Couldn't save bookmarks: {e}"), true));
+            self.status = Some(Status::error(format!("Couldn't save bookmarks: {e}")));
         }
     }
 
@@ -142,10 +132,10 @@ impl Browser<'_> {
     }
 
     fn open_bookmark(&mut self, index: usize) {
-        let Some(b) = self.bookmarks.get(index).cloned() else { return };
+        let Some(p) = self.bookmarks.get(index).map(|b| b.place.clone()) else { return };
         self.overlay = None;
-        if !self.go_to(&b.book, b.topic, b.anchor) {
-            self.status = Some(("That bookmark's book or chapter isn't in this title".into(), true));
+        if !self.go_to(&p.group, p.topic, p.anchor) {
+            self.status = Some(Status::error("That bookmark's book or chapter isn't in this title"));
         }
     }
 
@@ -175,7 +165,7 @@ impl Browser<'_> {
 
     /// The 1-based line a bookmark is on when its chapter is shown `width` columns wide, matching
     /// the reader's footer. Chapter layouts are cached until a layout setting changes.
-    fn bookmark_line_number(&mut self, b: &Bookmark, width: usize) -> usize {
+    fn bookmark_line_number(&mut self, p: &Place, width: usize) -> usize {
         let key = (width, self.prefs.hide_page_markers, self.prefs.double_spacing);
         if self.anchor_cache.key != key {
             self.anchor_cache = AnchorCache { key, chapters: HashMap::new() };
@@ -184,9 +174,9 @@ impl Browser<'_> {
         let anchors = self
             .anchor_cache
             .chapters
-            .entry(b.topic)
-            .or_insert_with(|| reader_lines(title, &title.text(b.topic), width, hide, double).into_iter().map(|l| l.anchor).collect());
-        line_of(anchors.iter().copied(), b.anchor) + 1
+            .entry(p.topic)
+            .or_insert_with(|| reader_lines(title, &title.text(p.topic), width, hide, double).into_iter().map(|l| l.anchor).collect());
+        line_of(anchors.iter().copied(), p.anchor) + 1
     }
 
     pub(super) fn render_bookmarks(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
@@ -195,7 +185,8 @@ impl Browser<'_> {
         let title = if n == 0 { "Bookmarks".to_string() } else { format!("Bookmarks ({n})") };
         // Owned, as line numbers below need &mut self.
         let order = bookmark_order(&self.library.entries, &self.bookmarks);
-        let owned: Vec<(String, i32)> = order.iter().map(|&i| (self.bookmarks[i].book.clone(), self.bookmarks[i].topic)).collect();
+        let owned: Vec<(String, i32)> =
+            order.iter().map(|&i| (self.bookmarks[i].place.group.clone(), self.bookmarks[i].place.topic)).collect();
         let keys: Vec<(&str, i32)> = owned.iter().map(|(b, t)| (b.as_str(), *t)).collect();
         let rows = self.bookmark_tree.rows(&keys);
         let height = if n == 0 { 3 } else { rows.len() };
@@ -224,14 +215,14 @@ impl Browser<'_> {
                 continue;
             };
             let b = self.bookmarks[order[i]].clone();
-            let line = match self.title.topic(b.topic) {
-                Some(_) => format!("line {}", self.bookmark_line_number(&b, reader_width)),
+            let line = match self.title.topic(b.place.topic) {
+                Some(_) => format!("line {}", self.bookmark_line_number(&b.place, reader_width)),
                 None => String::new(),
             };
             // A chapter's only bookmark: the chapter's name and the line, as the excerpt mostly
             // repeats the chapter's title.
             if let TreeRow::Single(_) = row {
-                let name: String = self.chapter_name(b.topic).chars().take(text_width.saturating_sub(line.len() + 2)).collect();
+                let name: String = self.chapter_name(b.place.topic).chars().take(text_width.saturating_sub(line.len() + 2)).collect();
                 let pad = text_width.saturating_sub(name.chars().count() + line.chars().count());
                 let text = format!("{}{name}{}{line}  ", " ".repeat(TREE_SINGLE_INDENT), " ".repeat(pad + 2));
                 f.render_widget(Paragraph::new(text).style(base), row_rect(inner, k - top));

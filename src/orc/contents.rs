@@ -17,6 +17,27 @@ pub struct LibraryEntry {
     pub children: Vec<LibraryEntry>,
 }
 
+impl LibraryEntry {
+    pub fn is_folder(&self) -> bool {
+        self.kind == '+'
+    }
+}
+
+/// The books in a contents tree, in library order (depth-first).
+pub fn books(entries: &[LibraryEntry]) -> impl Iterator<Item = &LibraryEntry> {
+    let mut stack = vec![entries.iter()];
+    std::iter::from_fn(move || loop {
+        match stack.last_mut()?.next() {
+            Some(e) => {
+                stack.push(e.children.iter());
+                return Some(e);
+            }
+            None => _ = stack.pop(),
+        }
+    })
+    .filter(|e| !e.is_folder())
+}
+
 fn read_lines(path: &Path) -> Vec<Vec<u8>> {
     let Ok(data) = fs::read(path) else { return Vec::new() };
     data.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec()).collect()
@@ -74,7 +95,7 @@ pub fn load_library(loc: &TitleLocation, title: &Title) -> Vec<LibraryEntry> {
             children: Vec::new(),
         };
         // Skip index entries with no group in OBJ.aaa.
-        if e.kind == '+' || title.group(&e.group).is_some() {
+        if e.is_folder() || title.group(&e.group).is_some() {
             insert(&mut roots, e);
         }
         i += 12;

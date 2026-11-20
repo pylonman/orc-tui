@@ -19,12 +19,19 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Bookmark {
-    /// Group (book) name in the title.
-    pub book: String,
+/// A place in the library: a book, a chapter of it and a word of that chapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The book's group name in the title.
+    pub group: String,
+    /// The chapter's topic number.
     pub topic: i32,
     pub anchor: Anchor,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bookmark {
+    pub place: Place,
     /// Start of the bookmarked line, to tell bookmarks apart in the list.
     pub excerpt: String,
 }
@@ -46,8 +53,8 @@ fn parse(text: &str) -> Vec<Bookmark> {
     let mut out = Vec::new();
     let mut cur: Option<Partial> = None;
     let mut flush = |cur: &mut Option<Partial>| {
-        if let Some(Partial { book: Some(book), topic: Some(topic), paragraph, word, excerpt }) = cur.take() {
-            out.push(Bookmark { book, topic, anchor: (paragraph, word), excerpt });
+        if let Some(Partial { book: Some(group), topic: Some(topic), paragraph, word, excerpt }) = cur.take() {
+            out.push(Bookmark { place: Place { group, topic, anchor: Anchor::new(paragraph, word) }, excerpt });
         }
     };
     for line in text.lines().map(str::trim) {
@@ -76,10 +83,10 @@ fn format(bookmarks: &[Bookmark]) -> String {
     for b in bookmarks {
         text.push_str(&format!(
             "\n[[bookmark]]\nbook = {}\ntopic = {}\nparagraph = {}\nword = {}\nexcerpt = {}\n",
-            quote(&b.book),
-            quote(&b.topic.to_string()),
-            quote(&b.anchor.0.to_string()),
-            quote(&b.anchor.1.to_string()),
+            quote(&b.place.group),
+            quote(&b.place.topic.to_string()),
+            quote(&b.place.anchor.paragraph.to_string()),
+            quote(&b.place.anchor.word.to_string()),
             quote(&b.excerpt)
         ));
     }
@@ -100,12 +107,16 @@ pub fn save(bookmarks: &[Bookmark]) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    fn mark(group: &str, topic: i32, paragraph: usize, word: usize, excerpt: &str) -> Bookmark {
+        Bookmark { place: Place { group: group.into(), topic, anchor: Anchor::new(paragraph, word) }, excerpt: excerpt.into() }
+    }
+
     #[test]
     fn round_trip() {
         let list = vec![
-            Bookmark { book: "ATLASSHRUGGED".into(), topic: 19, anchor: (12, 34), excerpt: "It began with a \"few\" lights.".into() },
-            Bookmark { book: "ANTHEM".into(), topic: 3, anchor: (0, 0), excerpt: String::new() },
-            Bookmark { book: "TF".into(), topic: 55, anchor: (7, 1), excerpt: "line one\nexcerpt = \"not a field\"".into() },
+            mark("ATLASSHRUGGED", 19, 12, 34, "It began with a \"few\" lights."),
+            mark("ANTHEM", 3, 0, 0, ""),
+            mark("TF", 55, 7, 1, "line one\nexcerpt = \"not a field\""),
         ];
         assert_eq!(parse(&format(&list)), list);
     }
@@ -113,6 +124,6 @@ mod tests {
     #[test]
     fn skips_incomplete_entries() {
         let text = "[[bookmark]]\nbook = \"ANTHEM\"\n\n[[bookmark]]\nbook = \"TF\"\ntopic = \"55\"\nparagraph = \"7\"\n";
-        assert_eq!(parse(text), [Bookmark { book: "TF".into(), topic: 55, anchor: (7, 0), excerpt: String::new() }]);
+        assert_eq!(parse(text), [mark("TF", 55, 7, 0, "")]);
     }
 }

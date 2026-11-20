@@ -19,7 +19,7 @@ mod theme;
 mod tree;
 mod widgets;
 
-use crate::bookmarks::{self, Bookmark};
+use crate::bookmarks::{self, Bookmark, Place};
 use crate::layout::Anchor;
 use crate::orc::{self, LibraryEntry, Title, TitleLocation};
 use crate::settings::Settings;
@@ -78,6 +78,23 @@ enum Overlay {
     DataFolder { input: TextInput, message: Option<String> },
 }
 
+/// A message shown in the footer in place of the key hints until the next key press.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Status {
+    text: String,
+    error: bool,
+}
+
+impl Status {
+    fn info(text: impl Into<String>) -> Status {
+        Status { text: text.into(), error: false }
+    }
+
+    fn error(text: impl Into<String>) -> Status {
+        Status { text: text.into(), error: true }
+    }
+}
+
 struct Browser<'a> {
     title: &'a Title,
     /// OBJ.aaa, for the About dialog.
@@ -110,9 +127,8 @@ struct Browser<'a> {
     overlay: Option<Overlay>,
     settings: Settings,
     /// The reading place last written to the settings, so unchanged places aren't rewritten.
-    saved_place: Option<(String, i32, Anchor)>,
-    /// Message shown in place of the key hints until the next key press; true = error.
-    status: Option<(String, bool)>,
+    saved_place: Option<Place>,
+    status: Option<Status>,
 }
 
 impl<'a> Browser<'a> {
@@ -142,9 +158,9 @@ impl<'a> Browser<'a> {
             status: None,
         };
         b.rebuild_rows();
-        if let Some((group, topic, _)) = b.saved_place() {
-            let chapter = title.topic(topic).map(chapter_label).unwrap_or_default();
-            b.status = Some((format!("Press m to return to {} — {}", b.label_for(&group), chapter), false));
+        if let Some(place) = b.saved_place() {
+            let chapter = title.topic(place.topic).map(chapter_label).unwrap_or_default();
+            b.status = Some(Status::info(format!("Press m to return to {} — {}", b.label_for(&place.group), chapter)));
         }
         b
     }
@@ -211,9 +227,9 @@ impl<'a> Browser<'a> {
         };
         let hints = Rect { width: footer.width.saturating_sub(indicator_width), ..footer };
         match &self.status {
-            Some((msg, error)) => {
-                let style = if *error { theme.error } else { theme.footer };
-                f.render_widget(Paragraph::new(format!(" {msg}")).style(style), hints);
+            Some(status) => {
+                let style = if status.error { theme.error } else { theme.footer };
+                f.render_widget(Paragraph::new(format!(" {}", status.text)).style(style), hints);
             }
             None => {
                 let text = fit_hints(&keys, usize::from(hints.width));
@@ -264,9 +280,9 @@ impl<'a> Browser<'a> {
     }
 
     /// The book, chapter and position being read; None outside the reader.
-    fn reading_place(&self) -> Option<(String, i32, Anchor)> {
+    fn reading_place(&self) -> Option<Place> {
         let &topic = self.book.chapters.get(self.reader.chapter).filter(|_| self.view == View::Reader)?;
-        Some((self.book.group.clone(), topic, self.current_anchor()))
+        Some(Place { group: self.book.group.clone(), topic, anchor: self.current_anchor() })
     }
 
     /// True while reading somewhere other than the place last saved.
@@ -281,24 +297,23 @@ impl<'a> Browser<'a> {
         if self.saved_place.as_ref() == Some(&place) {
             return;
         }
-        let (book, topic, (paragraph, word)) = &place;
-        self.settings.set("last_place.book", book);
-        self.settings.set("last_place.topic", &topic.to_string());
-        self.settings.set("last_place.paragraph", &paragraph.to_string());
-        self.settings.set("last_place.word", &word.to_string());
+        self.settings.set("last_place.book", &place.group);
+        self.settings.set("last_place.topic", &place.topic.to_string());
+        self.settings.set("last_place.paragraph", &place.anchor.paragraph.to_string());
+        self.settings.set("last_place.word", &place.anchor.word.to_string());
         let _ = self.settings.save();
         self.saved_place = Some(place);
     }
 
-    /// The saved place, if it still exists in this title: (group, topic number, position).
-    fn saved_place(&self) -> Option<(String, i32, Anchor)> {
+    /// The saved place, if it still exists in this title.
+    fn saved_place(&self) -> Option<Place> {
         let group = self.title.group(self.settings.get("last_place.book")?)?;
         let topic: i32 = self.settings.get("last_place.topic")?.parse().ok()?;
         if topic < group.first || topic > group.last || self.title.topic(topic).is_none() {
             return None;
         }
         let num = |k: &str| self.settings.get(k).and_then(|v| v.parse().ok()).unwrap_or(0);
-        Some((group.name.clone(), topic, (num("last_place.paragraph"), num("last_place.word"))))
+        Some(Place { group: group.name.clone(), topic, anchor: Anchor::new(num("last_place.paragraph"), num("last_place.word")) })
     }
 }
 
@@ -339,7 +354,7 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
         }
         match browse(terminal, &mut browser)? {
             Some(next) => {
-                let opened = (format!("Opened {}", display_path(&next.1.title)), false);
+                let opened = Status::info(format!("Opened {}", display_path(&next.1.title)));
                 status = Some(browser.status.take().unwrap_or(opened));
                 data = Some(next);
             }
@@ -464,7 +479,7 @@ mod tests {
             current: 0,
             tree: Tree::default(),
         });
-        b.status = Some(("Match 1 of 1".into(), false));
+        b.status = Some(Status::info("Match 1 of 1"));
         b.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(b.search.is_none());
         assert!(b.status.is_none(), "no \"Search ended\" message");
@@ -547,6 +562,8 @@ mod tests_with_data {
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::path::PathBuf;
+    use crate::layout::is_word_break;
+    use crate::orc::books;
     use super::bookmark_list::library_order;
     use super::browse::reader_lines;
 
@@ -610,25 +627,14 @@ mod tests_with_data {
         let (loc, title) = orc::test_data();
         let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
         // Bookmarks in two books: two in a chapter and one in the next, for the grouped list.
-        fn books(entries: &[LibraryEntry], out: &mut Vec<String>) {
-            for e in entries {
-                if e.kind != '+' {
-                    out.push(e.group.clone());
-                }
-                books(&e.children, out);
-            }
-        }
-        let mut groups = Vec::new();
-        books(&b.library.entries, &mut groups);
+        let groups: Vec<String> = books(&b.library.entries).map(|e| e.group.clone()).collect();
         b.bookmarks = groups
             .iter()
             .filter_map(|g| title.group(g).map(|r| (g, r.first)))
             .take(2)
             .flat_map(|(g, first)| {
-                [(first, 0), (first, 1), (first + 1, 0)].map(|(t, p)| Bookmark {
-                    book: g.clone(),
-                    topic: t,
-                    anchor: (p, 0),
+                [(first, 0), (first, 1), (first + 1, 0)].map(|(topic, p)| Bookmark {
+                    place: Place { group: g.clone(), topic, anchor: Anchor::new(p, 0) },
                     excerpt: "Excerpt".into(),
                 })
             })
@@ -686,28 +692,19 @@ mod tests_with_data {
         let (loc, title) = orc::test_data();
         let mut b = Browser::new(&title, &loc.title, orc::load_library(&loc, &title), Settings::default());
         let mut term = Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
-        fn books(entries: &[LibraryEntry], out: &mut Vec<String>) {
-            for e in entries {
-                if e.kind != '+' {
-                    out.push(e.group.clone());
-                }
-                books(&e.children, out);
-            }
-        }
-        let mut groups = Vec::new();
-        books(&b.library.entries, &mut groups);
+        let groups: Vec<String> = books(&b.library.entries).map(|e| e.group.clone()).collect();
         let (mut links, mut index_links) = (0, 0);
         for group in groups {
             let Some(g) = title.group(&group).cloned() else { continue };
             for topic in (g.first..=g.last).filter(|&t| title.topic(t).is_some()) {
-                assert!(b.go_to(&group, topic, (0, 0)));
+                assert!(b.go_to(&group, topic, Anchor::default()));
                 term.draw(|f| b.render(f)).expect("draw");
                 let spots = b.reader.links.clone();
                 let texts: Vec<String> = spots
                     .iter()
                     .map(|s| {
                         let line = |n: usize| b.reader.lines[n].runs.iter().flat_map(|r| r.text.chars()).collect::<Vec<char>>();
-                        s.parts.iter().flat_map(|&(n, col, w)| line(n)[usize::from(col)..usize::from(col + w)].to_vec()).collect()
+                        s.parts.iter().flat_map(|p| line(p.line)[usize::from(p.col)..usize::from(p.col + p.width)].to_vec()).collect()
                     })
                     .collect();
                 let index = title.topic(topic).is_some_and(|t| t.title.contains("Index"));
@@ -725,14 +722,13 @@ mod tests_with_data {
                     if index && !page.is_empty() && page.bytes().all(|c| c.is_ascii_digit()) {
                         index_links += 1;
                         // Every word up to the landing one, which may start a paragraph.
-                        let words: Vec<String> = b.reader.paragraphs[..=landed.0]
+                        let words: Vec<String> = b.reader.paragraphs[..=landed.paragraph]
                             .iter()
                             .enumerate()
                             .flat_map(|(n, p)| {
                                 let text: String = p.spans.iter().map(|s| s.text.as_str()).collect();
-                                let words: Vec<String> =
-                                    text.split([' ', '\n', '\t']).filter(|w| !w.is_empty()).map(String::from).collect();
-                                let keep = if n == landed.0 { landed.1 + 1 } else { words.len() };
+                                let words: Vec<String> = text.split(is_word_break).filter(|w| !w.is_empty()).map(String::from).collect();
+                                let keep = if n == landed.paragraph { landed.word + 1 } else { words.len() };
                                 words.into_iter().take(keep)
                             })
                             .collect();

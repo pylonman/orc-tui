@@ -93,6 +93,15 @@ pub struct Group {
     pub last: i32,
 }
 
+/// Where a text record's text starts, in the text offsets that |CONTEXT's links lead to.
+struct TextOffset {
+    /// See the module notes.
+    offset: u32,
+    /// The record: indexes into `Title::topic_records` and that topic's records.
+    topic: u32,
+    record: u32,
+}
+
 /// A text record (0x20) or table row (0x23). `load_topics` has checked that both ranges are
 /// inside `stream`.
 struct Record {
@@ -116,9 +125,8 @@ pub struct Title {
     topic_index: HashMap<i32, usize>,
     /// Each topic's text records, parallel to `topics`.
     topic_records: Vec<Vec<Record>>,
-    /// The text offset (see the module notes) where each text record starts, with its topic and
-    /// record indexes into `topic_records`, in stream order.
-    text_offsets: Vec<(u32, u32, u32)>,
+    /// Where each text record starts, in stream order.
+    text_offsets: Vec<TextOffset>,
     /// |CONTEXT: link target -> text offset.
     links: BTreeMap<u32, u32>,
     groups: Vec<Group>,
@@ -369,8 +377,8 @@ impl Title {
             } else if kind == 0x20 || kind == 0x23 {
                 let topics = self.topic_records.len();
                 if let Some(records) = self.topic_records.last_mut() {
-                    let text_offset = (block << 15 | text_count) as u32;
-                    self.text_offsets.push((text_offset, (topics - 1) as u32, records.len() as u32));
+                    let offset = (block << 15 | text_count) as u32;
+                    self.text_offsets.push(TextOffset { offset, topic: (topics - 1) as u32, record: records.len() as u32 });
                     records.push(Record {
                         commands: at + 21..at + commands_end,
                         text: at + commands_end..at + size,
@@ -457,8 +465,8 @@ impl Title {
     /// Where a link (`Span::link`) leads, or None if |CONTEXT doesn't have its target.
     pub fn link_target(&self, link: u32) -> Option<LinkTarget> {
         let &at = self.links.get(&link)?;
-        let i = self.text_offsets.partition_point(|&(start, ..)| start <= at).checked_sub(1)?;
-        let (start, topic, record) = self.text_offsets[i];
+        let i = self.text_offsets.partition_point(|t| t.offset <= at).checked_sub(1)?;
+        let TextOffset { offset: start, topic, record } = self.text_offsets[i];
         let (topic, record) = (topic as usize, record as usize);
         let records = &self.topic_records[topic];
         let offset = (at - start) as usize;
