@@ -355,7 +355,7 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
         if status.is_some() {
             browser.status = status.take();
         }
-        let next = browse(terminal, &mut browser)?;
+        let next = run_browser(terminal, &mut browser)?;
         settings = std::mem::take(&mut browser.settings);
         match next {
             Some(next) => {
@@ -369,7 +369,7 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
 }
 
 /// The browser's event loop. Returns other data to switch to, or None to quit.
-fn browse(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<Option<(Title, TitleLocation)>> {
+fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<Option<(Title, TitleLocation)>> {
     // When the last event that could change the screen came in.
     let mut last_event = Instant::now();
     let mut redraw = true;

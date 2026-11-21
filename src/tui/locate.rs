@@ -92,7 +92,7 @@ impl Browser<'_> {
         let Some(Overlay::DataFolder { input, message }) = &self.overlay else { return };
         let width = usize::from(area.width).saturating_sub(4).clamp(56, 80);
         let inner = self.popup(f, area, "Data folder", "Enter open · Esc cancel", width, 7);
-        input.render(f, row_rect(inner, 1), "  Folder: ", theme.popup.patch(theme.header), theme.popup);
+        input.render(f, row_rect(inner, 1), "  Folder: ", theme.popup.patch(theme.header), theme.popup, true);
         self.clicks.add(row_rect(inner, 1), Target::Text);
         if let Some(msg) = message {
             f.render_widget(Paragraph::new(format!("  {msg}")).style(theme.popup.patch(theme.error)), row_rect(inner, 2));
@@ -145,7 +145,7 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Setti
                 }
             }
             if input_row < usize::from(column.height) {
-                input.render(f, row_rect(column, input_row), "Folder: ", theme.header, Style::default());
+                input.render(f, row_rect(column, input_row), "Folder: ", theme.header, Style::default(), true);
             }
         })?;
         // Only key presses and resizing change this screen. Mouse capture is on, so mouse movement

@@ -433,7 +433,7 @@ impl Browser<'_> {
     }
 
     pub(super) fn render_find(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
-        let width = usize::from(area.width).saturating_sub(4).clamp(56, 72);
+        let popup_width = usize::from(area.width).saturating_sub(4).clamp(56, 72);
         let list = !self.find.items.is_empty();
         let rows = 6 + if list { 1 + self.find.items.len() } else { 0 };
         let title = match self.find.scope {
@@ -448,23 +448,20 @@ impl Browser<'_> {
             (Focus::Options, true) => "Enter find · Space tick · Tab checklist · Esc cancel",
             _ => "Enter find · Space tick · Tab text box · Esc cancel",
         };
-        let inner = self.popup(f, area, &title, hint, width, rows + 2);
+        let inner = self.popup(f, area, &title, hint, popup_width, rows + 2);
         let muted = theme.popup.patch(theme.footer);
         let p = &mut self.find;
 
         // The label is highlighted like the checklist's row while the query has the focus.
         let selected = theme.popup.patch(theme.selected);
         let query_focus = p.focus == Focus::Query;
-        let row = row_rect(inner, 1);
+        let query_row = row_rect(inner, 1);
         // The whole row can be clicked: on the label, it gives the query the focus.
-        self.clicks.add(row, Target::Text);
+        self.clicks.add(query_row, Target::Text);
         let label = if query_focus { selected } else { theme.popup.patch(theme.header) };
-        f.render_widget(Paragraph::new(" Find:").style(label), Rect { x: row.x + 1, width: row.width.min(6), ..row });
-        let row = Rect { x: row.x + 7, width: row.width.saturating_sub(7), ..row };
-        let cursor = p.query.draw(f, row, " ", theme.popup, theme.popup);
-        if query_focus {
-            f.set_cursor_position(cursor);
-        }
+        f.render_widget(Paragraph::new(" Find:").style(label), Rect { x: query_row.x + 1, width: query_row.width.min(6), ..query_row });
+        let query_box = Rect { x: query_row.x + 7, width: query_row.width.saturating_sub(7), ..query_row };
+        p.query.render(f, query_box, " ", theme.popup, theme.popup, query_focus);
         if let Some(msg) = &p.message {
             f.render_widget(Paragraph::new(format!("        {msg}")).style(theme.popup.patch(theme.error)), row_rect(inner, 2));
         }
@@ -486,11 +483,11 @@ impl Browser<'_> {
         let heading = format!("  Search in: {ticked} of {} ticked   ({ALL_NONE})", p.items.len());
         f.render_widget(Paragraph::new(heading.as_str()).style(muted), row_rect(inner, 6));
         // "Alt+A all/none" can be clicked: it ends the heading, before the ")".
-        let (all_none, row) = (ALL_NONE.chars().count(), row_rect(inner, 6));
+        let (all_none, heading_row) = (ALL_NONE.chars().count(), row_rect(inner, 6));
         let key = heading.chars().count() - all_none - 1;
-        let width = (all_none as u16).min(row.width.saturating_sub(key as u16));
+        let all_none_width = (all_none as u16).min(heading_row.width.saturating_sub(key as u16));
         let alt_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT);
-        self.clicks.add(Rect { x: row.x + key as u16, width, ..row }, Target::Key(alt_a));
+        self.clicks.add(Rect { x: heading_row.x + key as u16, width: all_none_width, ..heading_row }, Target::Key(alt_a));
         let visible = usize::from(inner.height).saturating_sub(7).max(1);
         follow(p.sel, visible, &mut p.top);
         for (k, i) in (p.top..p.items.len()).take(visible).enumerate() {
