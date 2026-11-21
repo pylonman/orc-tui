@@ -359,7 +359,7 @@ mod tests {
     #[test]
     fn a_book_in_collapsed_folders_gets_its_row_back() {
         let title = Title::empty();
-        let book = LibraryEntry { id: "A.1.1".into(), kind: '1', group: "ATLAS".into(), label: "Atlas".into(), children: vec![] };
+        let book = LibraryEntry { id: "A.1.1".into(), kind: 'G', group: "ATLAS".into(), label: "Atlas".into(), children: vec![] };
         let library = vec![folder("A", vec![folder("A.1", vec![book])]), folder("B", vec![])];
         let mut b = browser(&title, library);
         b.library.collapsed.extend(["A".to_string(), "A.1".to_string(), "B".to_string()]);

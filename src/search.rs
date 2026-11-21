@@ -42,7 +42,8 @@ const COLLECT: usize = MAX_HITS + 1;
 /// A paragraph as searched: its words (page markers removed) joined by single spaces, the
 /// (word, character) each character came from, and the characters as matched (case-folded unless
 /// matching case). One is reused for every paragraph of a chapter, so searching doesn't allocate
-/// per paragraph or per word.
+/// per paragraph or per word, except for the few words with page markers and paragraphs with
+/// matches.
 #[derive(Default)]
 struct Searchable {
     chars: Vec<char>,

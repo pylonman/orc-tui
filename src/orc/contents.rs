@@ -5,11 +5,12 @@ use super::title::{cp1252_to_string, Title};
 use std::fs;
 use std::path::Path;
 
-/// One entry of the contents tree: a folder ('+') or a book backed by a group ('G').
+/// One entry of the contents tree: a folder or a book backed by a group.
 #[derive(Clone)]
 pub struct LibraryEntry {
     /// Dotted hierarchy, e.g. "0020.0001".
     pub id: String,
+    /// '+' for a folder; anything else is a book. (The CD's CNT.IDX marks every book 'G'.)
     pub kind: char,
     /// For a book, the name of its group in OBJ.aaa, spelled as OBJ.aaa spells it (CNT.IDX's own
     /// spelling often differs in case), so book names can be compared with `==`.

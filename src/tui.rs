@@ -1,10 +1,9 @@
 //! Terminal browser: library (books) -> chapters -> reader, with popups over them. This file holds
 //! the `Browser` state, draws the frame and runs the event loop; each feature lives in a submodule:
 //! `browse` (library, chapter list, reader), `links` (following links), `input` (keys), `mouse`,
-//! `find`, `bookmark_list`,
-//! `options` (menu and theme picker), `theme` (colour themes), `help` (help and About), `locate`
-//! (finding the ORC data), `tree` (grouped lists) and `widgets` (shared drawing helpers and the
-//! text box).
+//! `find`, `bookmark_list`, `options` (menu and theme picker), `theme` (colour themes), `help`
+//! (help and About), `locate` (finding the ORC data), `tree` (grouped lists) and `widgets` (shared
+//! drawing helpers and the text box).
 
 mod bookmark_list;
 mod browse;
@@ -56,7 +55,9 @@ enum View {
 
 /// A popup over the current screen. Each window keeps its state in its variant, so it starts afresh
 /// when opened, except where the state outlasts the window: the find prompt remembers the last
-/// search, the matches stay for n/N, and the bookmarks list keeps which books are open.
+/// search and the matches stay for n/N. The bookmarks list's open books and chapters live in
+/// `Browser::bookmark_tree` (drawing it needs the rest of `Browser` too), reset whenever the list
+/// opens.
 enum Overlay {
     /// The options menu, with the highlighted entry and the first one shown.
     Options { sel: usize, top: usize },
