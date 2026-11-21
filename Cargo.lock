@@ -409,6 +409,7 @@ version = "1.2.0"
 dependencies = [
  "mimalloc",
  "ratatui",
+ "unicode-width",
 ]
 
 [[package]]

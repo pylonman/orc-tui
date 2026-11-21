@@ -15,7 +15,7 @@
 //! written by earlier versions have them, are read too.
 
 use crate::layout::Anchor;
-use crate::settings::{self, quote, unquote};
+use crate::settings::{self, quote, unquote, without_comment};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -58,7 +58,7 @@ fn parse(text: &str) -> Vec<Bookmark> {
             out.push(Bookmark { place: Place { book, topic, anchor: Anchor::new(paragraph, word) }, excerpt });
         }
     };
-    for line in text.lines().map(str::trim) {
+    for line in text.lines().map(|l| without_comment(l).trim()) {
         if line == "[[bookmark]]" {
             flush(&mut cur);
             cur = Some(Partial::default());
@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn skips_incomplete_entries() {
-        let text = "[[bookmark]]\nbook = \"ANTHEM\"\n\n[[bookmark]]\nbook = \"TF\"\ntopic = \"55\"\nparagraph = \"7\"\n";
+        let text = "[[bookmark]]\nbook = \"ANTHEM\"\n\n[[bookmark]] # TF\nbook = \"TF\"\ntopic = \"55\" # p. 55\nparagraph = \"7\"\n";
         assert_eq!(parse(text), [mark("TF", 55, 7, 0, "")]);
     }
 }

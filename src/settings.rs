@@ -3,7 +3,8 @@
 //! - macOS: `~/Library/Application Support/orc-tui/settings.toml`
 //! - Windows: `%APPDATA%\orc-tui\settings.toml`
 //!
-//! Only `[group]` headers and `key = value` lines are understood. Settings are named by group and
+//! Only `[group]` headers, `key = value` lines and `#` comments (on a line of their own or after a
+//! value, but not inside a quoted one) are understood. Settings are named by group and
 //! key, as in `ui.theme`; `data_folder` comes before any group. Keys this version doesn't use are
 //! kept when the file is rewritten.
 
@@ -28,11 +29,8 @@ pub struct Settings {
 }
 
 /// The app's config folder (see the module docs), or None if it can't be determined.
+#[cfg(not(test))]
 pub fn config_dir() -> Option<PathBuf> {
-    // Tests save settings and bookmarks too; they must never touch the user's real ones.
-    if cfg!(test) {
-        return Some(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/test-config")).join(APP));
-    }
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let dir = if cfg!(windows) {
         env("APPDATA")?
@@ -42,6 +40,23 @@ pub fn config_dir() -> Option<PathBuf> {
         env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config")))?
     };
     Some(dir.join(APP))
+}
+
+/// Tests save settings and bookmarks too, so they get a folder under `target/` instead of the
+/// user's. Each test has its own, emptied when the test first uses it: libtest runs each test on
+/// a thread named after it, so tests running side by side don't see each other's files, nor
+/// files left from an earlier run.
+#[cfg(test)]
+pub fn config_dir() -> Option<PathBuf> {
+    thread_local! {
+        static DIR: PathBuf = {
+            let test = std::thread::current().name().unwrap_or("unnamed").replace("::", ".");
+            let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/test-config")).join(test).join(APP);
+            let _ = fs::remove_dir_all(&dir);
+            dir
+        };
+    }
+    Some(DIR.with(PathBuf::clone))
 }
 
 /// Location of the settings file, or None if no config folder can be determined.
@@ -55,9 +70,27 @@ pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("toml.tmp");
+    // The process ID keeps two copies of the app saving at once from sharing the temporary file,
+    // where one could move the other's half-written file into place.
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
     fs::write(&tmp, text)?;
     fs::rename(&tmp, path)
+}
+
+/// `line` without the `#` comment at its end, if any. A `#` inside a quoted value is part of it.
+pub fn without_comment(line: &str) -> &str {
+    let (mut quoted, mut escaped) = (false, false);
+    for (i, c) in line.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '#' if !quoted => return &line[..i],
+            _ => {}
+        }
+    }
+    line
 }
 
 /// Reads a value written by `quote`; a value without quotes is taken as it is.
@@ -116,8 +149,8 @@ impl Settings {
         let mut s = Settings::default();
         let mut group = String::new();
         for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
+            let line = without_comment(line).trim();
+            if line.is_empty() {
                 continue;
             }
             if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
@@ -212,6 +245,18 @@ mod tests {
             "# orc-tui settings\ndata_folder = \"C:\\\\ORC\"\nmystery = \"kept\"\n\n[ui]\ntheme = \"Midnight\"\nruler = true\n\n\
              [last_place]\nbook = \"OPAR\"\ntopic = 478\nword = 0\n\n[zzz]\nmore = \"007\"\n"
         );
+    }
+
+    #[test]
+    fn comments_end_a_line_unless_quoted() {
+        let text = "# settings\n[ui] # display\nruler = true # show it\ntheme = \"a \\\" # b\" # c\n\
+                    [last_place]\n#topic = 5\nword = 3#\n[x]\ndata_folder = \"/mnt/disk#1/ORC\"  # the CD\n";
+        let s = Settings::parse(text);
+        assert_eq!(s.get("ui.ruler"), Some("true"));
+        assert_eq!(s.get("ui.theme"), Some("a \" # b"));
+        assert_eq!(s.get("last_place.topic"), None);
+        assert_eq!(s.get("last_place.word"), Some("3"));
+        assert_eq!(s.get("x.data_folder"), Some("/mnt/disk#1/ORC"));
     }
 
     #[test]

@@ -220,7 +220,7 @@ fn in_order(count: usize, threads: usize, search_one: impl Fn(usize) -> Vec<Hit>
     };
     let mut done: Vec<(usize, Vec<Hit>)> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads.clamp(1, count.max(1))).map(|_| scope.spawn(worker)).collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
     done.sort_unstable_by_key(|&(i, _)| i);
     done.into_iter().flat_map(|(_, hits)| hits).collect()

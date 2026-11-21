@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 use std::cell::Cell;
 use std::path::Path;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::APP_NAME;
 use super::theme::{self, Theme};
 
@@ -154,7 +155,14 @@ pub(super) fn types_char(k: &KeyEvent) -> bool {
     }
 }
 
+/// Screen columns a character of typed text takes: 2 for wide ones (Chinese, Japanese, Korean,
+/// most emoji), 0 for combining accents.
+fn columns(c: char) -> usize {
+    c.width().unwrap_or(0)
+}
+
 /// A one-line text box with a cursor, used by the find prompt and the data-folder prompts.
+/// Positions in the text count characters; positions on screen count columns.
 #[derive(Default)]
 pub(super) struct TextInput {
     pub(super) text: String,
@@ -260,21 +268,36 @@ impl TextInput {
         true
     }
 
-    /// A click at screen column `x`: on the text, the cursor goes under it; left of the text, on
-    /// the label, the cursor stays.
+    /// A click at screen column `x`: on the text, the cursor goes to the character there; left
+    /// of the text, on the label, the cursor stays.
     pub(super) fn click(&mut self, x: u16) {
-        if let Some(at) = x.checked_sub(self.text_x.get()) {
-            self.cursor = (self.scroll.get() + usize::from(at)).min(self.len());
-        }
+        let Some(at) = x.checked_sub(self.text_x.get()).map(usize::from) else { return };
+        let start = self.scroll.get();
+        let mut right = 0; // the column after the character
+        let hit = self.text.chars().skip(start).position(|c| {
+            right += columns(c);
+            right > at
+        });
+        self.cursor = hit.map_or(self.len(), |i| start + i);
     }
 
     /// The first character to show in `room` columns. The view stays put while the cursor moves
     /// inside it and scrolls only when the cursor would leave it. The character under the cursor
     /// is always shown; at the end of the text the cursor sits in the column after it.
     fn view_start(&self, room: usize) -> usize {
-        let len = self.len();
-        let min = (self.cursor + usize::from(self.cursor < len)).saturating_sub(room);
-        let start = self.scroll.get().min(self.cursor).min(len.saturating_sub(room)).max(min);
+        let widths: Vec<usize> = self.text.chars().map(columns).collect();
+        // The first character from which the ones before `end` fit in `room` columns.
+        let fits_before = |end: usize, room: usize| {
+            let (mut start, mut used) = (end, 0);
+            while start > 0 && used + widths[start - 1] <= room {
+                start -= 1;
+                used += widths[start];
+            }
+            start
+        };
+        let under_cursor = widths.get(self.cursor).copied().unwrap_or(0);
+        let min = fits_before(self.cursor, room.saturating_sub(under_cursor));
+        let start = self.scroll.get().min(self.cursor).min(fits_before(widths.len(), room)).max(min);
         self.scroll.set(start);
         start
     }
@@ -289,14 +312,24 @@ impl TextInput {
     /// Draws the text box as `render` does, but leaves the terminal cursor alone, returning
     /// where it goes; for a box that hasn't got the focus.
     pub(super) fn draw(&self, f: &mut Frame, area: Rect, label: &str, label_style: Style, style: Style) -> Position {
-        let label_width = label.chars().count();
+        let label_width = label.width();
         let room = usize::from(area.width).saturating_sub(label_width + 2).max(1);
         let start = self.view_start(room);
         self.text_x.set(area.x + label_width as u16);
-        let shown: String = self.text.chars().skip(start).take(room).collect();
+        let mut used = 0;
+        let shown: String = self
+            .text
+            .chars()
+            .skip(start)
+            .take_while(|&c| {
+                used += columns(c);
+                used <= room
+            })
+            .collect();
+        let before_cursor: usize = self.text.chars().skip(start).take(self.cursor - start).map(columns).sum();
         let line = Line::from(vec![Span::styled(label.to_string(), label_style), Span::styled(shown, style)]);
         f.render_widget(Paragraph::new(line), area);
-        Position::new(area.x + (label_width + self.cursor - start) as u16, area.y)
+        Position::new(area.x + (label_width + before_cursor) as u16, area.y)
     }
 }
 
@@ -470,5 +503,45 @@ mod tests {
         // Short text never scrolls.
         let p = TextInput::new("/mnt/cdrom");
         assert_eq!(p.view_start(room), 0);
+    }
+
+    #[test]
+    fn wide_characters_take_two_columns() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        // 8 wide characters (16 columns), then 4 narrow ones.
+        let mut p = TextInput::new("日本語のフォルダ/ORC");
+        let mut term = Terminal::new(TestBackend::new(20, 1)).expect("test terminal");
+        let mut draw = |p: &TextInput| {
+            let mut cursor = Position::default();
+            term.draw(|f| cursor = p.draw(f, f.area(), "Folder: ", Style::default(), Style::default())).expect("draw");
+            let buf = term.backend().buffer();
+            // A wide character's second cell is left blank.
+            let (mut row, mut x) = (String::new(), 0);
+            while x < buf.area.width {
+                let s = buf[(x, 0)].symbol();
+                row.push_str(s);
+                x += s.width().max(1) as u16;
+            }
+            (row, cursor.x)
+        };
+        // 10 columns of room: the end shows, with the cursor in the column after it.
+        let (row, x) = draw(&p);
+        assert!(row.starts_with("Folder: ォルダ/ORC"), "{row}");
+        assert_eq!((p.scroll.get(), x), (5, 18));
+        // A click on either column of a wide character puts the cursor on it.
+        for (x, cursor) in [(10, 6), (11, 6), (12, 7), (14, 8), (19, 12)] {
+            p.click(x);
+            assert_eq!(p.cursor, cursor, "click at {x}");
+        }
+        // The cursor at the start scrolls back a wide character at a time.
+        p.cursor = 0;
+        let (row, x) = draw(&p);
+        assert!(row.starts_with("Folder: 日本語のフ"), "{row}");
+        assert_eq!((p.scroll.get(), x), (0, 8));
+        p.cursor = 4;
+        assert_eq!((draw(&p).1, p.scroll.get()), (16, 0), "the cursor is on フ, the last that fits");
+        p.cursor = 5;
+        assert_eq!((draw(&p).1, p.scroll.get()), (16, 1), "ォ scrolls the view one character");
     }
 }

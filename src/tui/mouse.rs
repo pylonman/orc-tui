@@ -17,6 +17,9 @@ pub(super) struct MouseButtons {
     right: bool,
     /// The other button was clicked while one was held, so letting go does nothing.
     chorded: bool,
+    /// What the left button went down on, and the screen row (the library and chapter lists'
+    /// rows aren't recorded as targets).
+    pressed: (Option<Target>, u16),
 }
 
 /// What a click on part of the screen does.
@@ -172,10 +175,17 @@ impl Browser<'_> {
             MouseEventKind::ScrollDown => self.move_by(3),
             MouseEventKind::Down(MouseButton::Left) if self.mouse.right => page(self, KeyCode::PageUp),
             MouseEventKind::Down(MouseButton::Right) if self.mouse.left => page(self, KeyCode::PageDown),
-            MouseEventKind::Down(MouseButton::Left) => self.mouse.left = true,
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.mouse.left = true;
+                self.mouse.pressed = (self.clicks.at(m.column, m.row), m.row);
+            }
             MouseEventKind::Down(MouseButton::Right) => self.mouse.right = true,
             MouseEventKind::Up(MouseButton::Left) => {
-                if std::mem::take(&mut self.mouse.left) && !self.mouse.chorded && self.click(m.column, m.row) {
+                if std::mem::take(&mut self.mouse.left)
+                    && !self.mouse.chorded
+                    && self.let_go_where_pressed(m)
+                    && self.click(m.column, m.row)
+                {
                     return true;
                 }
             }
@@ -193,6 +203,16 @@ impl Browser<'_> {
             self.mouse.chorded = false;
         }
         false
+    }
+
+    /// Whether the left button was let go on what it went down on: the same target, or for the
+    /// library and chapter lists the same row. So a press dragged onto something else, such as
+    /// "q quit", doesn't click it, while a hand that slips a column or two still clicks.
+    fn let_go_where_pressed(&self, m: MouseEvent) -> bool {
+        match (self.mouse.pressed.0, self.clicks.at(m.column, m.row)) {
+            (None, None) => self.mouse.pressed.1 == m.row,
+            (down, up) => down == up,
+        }
     }
 
     /// A left click at column `x` of screen row `y`, on whatever was drawn there. Returns true to
@@ -367,6 +387,32 @@ mod tests {
         send(&mut b, Down(Right));
         send(&mut b, Up(Right));
         assert_eq!(b.library.sel, 9, "a right click after that isn't a chord");
+    }
+
+    #[test]
+    fn a_press_let_go_elsewhere_clicks_only_the_same_thing() {
+        let title = Title::empty();
+        let mut b = browser(&title, vec![folder("Alpha", vec![]), folder("Beta", vec![])]);
+        b.status = None;
+        let send =
+            |b: &mut Browser, kind, (column, row): (u16, u16)| b.on_mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+        use MouseButton::Left;
+        use MouseEventKind::{Down, Up};
+
+        let (find, quit) = (spot(&mut b, "f find"), spot(&mut b, "q quit"));
+        send(&mut b, Down(Left), find);
+        assert!(!send(&mut b, Up(Left), quit), "pressed on f find, let go on q quit");
+        assert!(b.overlay.is_none());
+        // Moving within the same hint or list row still clicks.
+        let (alpha, beta) = (spot(&mut b, "Alpha"), spot(&mut b, "Beta"));
+        send(&mut b, Down(Left), beta);
+        send(&mut b, Up(Left), (beta.0 + 2, beta.1));
+        assert_eq!(b.library.sel, 1);
+        send(&mut b, Down(Left), alpha);
+        send(&mut b, Up(Left), beta);
+        assert_eq!(b.library.sel, 1, "pressed on Alpha, let go on Beta");
+        send(&mut b, Down(Left), quit);
+        assert!(send(&mut b, Up(Left), (quit.0 + 3, quit.1)), "q quit, let go on its word");
     }
 
     #[test]
