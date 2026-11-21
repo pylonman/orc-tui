@@ -84,7 +84,11 @@ impl Browser<'_> {
             View::Library => self.library.sel = step(self.library.sel, delta, self.library.rows.len()),
             View::Chapters => self.book.sel = step(self.book.sel, delta, self.book.chapters.len()),
             View::Reader => {
-                self.reader.scroll = (self.reader.scroll as i64 + delta).clamp(0, self.max_scroll() as i64) as usize;
+                let scroll = (self.reader.scroll as i64 + delta).clamp(0, self.max_scroll() as i64) as usize;
+                if scroll != self.reader.scroll {
+                    self.reader.scroll = scroll;
+                    self.reader.placed = None;
+                }
                 self.reader.landed = None;
             }
         }

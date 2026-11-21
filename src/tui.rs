@@ -369,11 +369,11 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
 
 /// The browser's event loop. Returns other data to switch to, or None to quit.
 fn browse(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<Option<(Title, TitleLocation)>> {
-    // When the last event that wasn't plain mouse movement came in.
+    // When the last event that could change the screen came in.
     let mut last_event = Instant::now();
     let mut redraw = true;
     loop {
-        if redraw {
+        if std::mem::take(&mut redraw) {
             terminal.draw(|f| browser.render(f))?;
         }
         // Once the reading place has stayed put for a moment, save it.
@@ -381,24 +381,21 @@ fn browse(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<O
             browser.save_place();
             continue;
         }
-        let event = event::read()?;
-        // Mouse movement is reported constantly but changes nothing on screen, so it neither
-        // redraws nor delays saving the place.
-        if let Event::Mouse(m) = event {
-            if m.kind == MouseEventKind::Moved {
+        let quit = match event::read()? {
+            Event::Key(k) if k.kind == KeyEventKind::Press => browser.on_key(k),
+            // Mouse movement is reported constantly, and dragging does nothing, so they neither
+            // redraw nor delay saving the place.
+            Event::Mouse(m) if matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) => {
                 browser.on_mouse(m);
-                redraw = false;
                 continue;
             }
-        }
+            Event::Mouse(m) => browser.on_mouse(m),
+            Event::Resize(..) => false,
+            // Nor do key releases (which Windows reports) or anything else.
+            _ => continue,
+        };
         redraw = true;
         last_event = Instant::now();
-        let quit = match event {
-            // Windows also reports key releases; only act on presses.
-            Event::Key(k) if k.kind == KeyEventKind::Press => browser.on_key(k),
-            Event::Mouse(m) => browser.on_mouse(m),
-            _ => false,
-        };
         if quit {
             return Ok(None);
         }

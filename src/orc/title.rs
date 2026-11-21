@@ -255,7 +255,7 @@ impl Title {
         let count = usize::from(u16_at(&ph, 2));
         let expanded_size = u32_at(&ph, 6) as usize;
         let table_size = (count + 1) * 2;
-        let table = (6..ph.len().min(128) - 1).step_by(2).find(|&s| usize::from(u16_at(&ph, s)) == table_size);
+        let table = (10..ph.len().min(128) - 1).step_by(2).find(|&s| usize::from(u16_at(&ph, s)) == table_size);
         let Some(table) = table.filter(|&t| t + table_size <= ph.len()) else {
             return err("cannot locate phrase table");
         };
@@ -378,6 +378,8 @@ impl Title {
             } else if kind == 0x20 || kind == 0x23 {
                 let topics = self.topic_records.len();
                 if let Some(records) = self.topic_records.last_mut() {
+                    // The CD's largest count is 15,054.
+                    debug_assert!(text_count <= 0x7FFF, "text offset {text_count} overflows its 15 bits");
                     let offset = (block << 15 | text_count) as u32;
                     self.text_offsets.push(TextOffset { offset, topic: (topics - 1) as u32, record: records.len() as u32 });
                     records.push(Record {

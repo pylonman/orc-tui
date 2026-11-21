@@ -148,25 +148,31 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Setti
                 input.render(f, row_rect(column, input_row), "Folder: ", theme.header, Style::default());
             }
         })?;
-        if let Event::Key(k) = event::read()? {
-            if k.kind != KeyEventKind::Press {
-                continue;
+        // Only key presses and resizing change this screen. Mouse capture is on, so mouse movement
+        // is reported constantly; it, key releases (which Windows reports) and the rest are
+        // skipped without drawing again.
+        let k = loop {
+            match event::read()? {
+                Event::Key(k) if k.kind == KeyEventKind::Press => break Some(k),
+                Event::Resize(..) => break None,
+                _ => {}
             }
-            let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
-            match k.code {
-                KeyCode::Esc => return Ok(None),
-                _ if ctrl_c => return Ok(None),
-                KeyCode::Enter => match open_data(&input.text) {
-                    Ok(data) => {
-                        let _ = remember_data_folder(settings, &data.1);
-                        return Ok(Some(data));
-                    }
-                    Err(msg) => message = Some(msg),
-                },
-                _ => {
-                    input.edit(&k);
-                    message = None;
+        };
+        let Some(k) = k else { continue };
+        let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Esc => return Ok(None),
+            _ if ctrl_c => return Ok(None),
+            KeyCode::Enter => match open_data(&input.text) {
+                Ok(data) => {
+                    let _ = remember_data_folder(settings, &data.1);
+                    return Ok(Some(data));
                 }
+                Err(msg) => message = Some(msg),
+            },
+            _ => {
+                input.edit(&k);
+                message = None;
             }
         }
     }
