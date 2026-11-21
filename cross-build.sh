@@ -4,7 +4,7 @@
 #
 # One-time setup:
 #   rustup target add x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin
-#   zig on PATH (0.15.2 is installed in ~/.local/share/zig, linked from ~/.local/bin/zig)
+#   zig 0.15 or later on PATH
 #   cargo install --locked cargo-zigbuild
 #
 # The macOS build warns that xcrun can't find MacOSX.sdk; that's expected; Zig supplies the
