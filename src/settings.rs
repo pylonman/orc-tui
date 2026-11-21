@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const APP: &str = "orc-tui";
@@ -64,8 +64,8 @@ pub fn path() -> Option<PathBuf> {
     Some(config_dir()?.join("settings.toml"))
 }
 
-/// Writes a file in the config folder via a temporary file, so a crash can't leave it
-/// half-written.
+/// Writes a file in the config folder via a temporary file, flushed to disk before it replaces
+/// the old one, so neither a crash nor a power cut can leave the file half-written.
 pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
@@ -74,7 +74,11 @@ pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     // where one could move the other's half-written file into place.
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
-    fs::write(&tmp, text)?;
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+    } // closed here: Windows can't rename a file that is still open
     fs::rename(&tmp, path)
 }
 
@@ -181,8 +185,8 @@ impl Settings {
         self.set("data_folder", folder);
     }
 
-    /// Writes the settings file (via a temporary file, so a crash can't leave it half-written)
-    /// and returns its path.
+    /// Writes the settings file (with `write_atomic`, so it's never left half-written) and returns
+    /// its path.
     pub fn save(&self) -> io::Result<PathBuf> {
         let path = path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config folder found"))?;
         write_atomic(&path, &self.format())?;
