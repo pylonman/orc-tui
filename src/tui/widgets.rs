@@ -443,22 +443,22 @@ mod tests {
     fn terminal_editing_keys() {
         let ctrl = |c| key(KeyCode::Char(c), KeyModifiers::CONTROL);
         let alt = |c| key(KeyCode::Char(c), KeyModifiers::ALT);
-        let mut p = TextInput::new("/home/jason/.wine/drive_c");
+        let mut p = TextInput::new("/home/alice/.wine/drive_c");
         let mut press = |k: KeyEvent| {
             assert!(p.edit(&k), "{k:?}");
             (p.text.clone(), p.cursor)
         };
         assert_eq!(press(ctrl('a')).1, 0);
         assert_eq!(press(alt('f')).1, 5, "end of home");
-        assert_eq!(press(key(KeyCode::Right, KeyModifiers::CONTROL)).1, 11, "end of jason");
+        assert_eq!(press(key(KeyCode::Right, KeyModifiers::CONTROL)).1, 11, "end of alice");
         assert_eq!(press(ctrl('f')).1, 12);
         assert_eq!(press(ctrl('b')).1, 11);
-        assert_eq!(press(alt('d')), ("/home/jason/drive_c".into(), 11), "deletes /.wine");
+        assert_eq!(press(alt('d')), ("/home/alice/drive_c".into(), 11), "deletes /.wine");
         assert_eq!(press(ctrl('e')).1, 19);
-        assert_eq!(press(ctrl('w')), ("/home/jason/drive_".into(), 18), "_ ends a word");
+        assert_eq!(press(ctrl('w')), ("/home/alice/drive_".into(), 18), "_ ends a word");
         assert_eq!(press(alt('b')).1, 12, "start of drive");
-        assert_eq!(press(ctrl('d')), ("/home/jason/rive_".into(), 12));
-        assert_eq!(press(ctrl('h')), ("/home/jasonrive_".into(), 11));
+        assert_eq!(press(ctrl('d')), ("/home/alice/rive_".into(), 12));
+        assert_eq!(press(ctrl('h')), ("/home/alicerive_".into(), 11));
         assert_eq!(press(key(KeyCode::Backspace, KeyModifiers::ALT)), ("/home/rive_".into(), 6));
         assert_eq!(press(ctrl('k')), ("/home/".into(), 6));
         assert_eq!(press(ctrl('u')), ("".into(), 0));
