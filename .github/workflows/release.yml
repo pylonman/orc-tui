@@ -55,11 +55,20 @@ jobs:
       - name: Build
         run: for t in ${{ matrix.targets }}; do cargo build --release --locked --target "$t"; done
 
+      # Writes THIRD-PARTY-LICENSES.md from about.toml and about.hbs.
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+
       - name: Package
         run: |
           stem="orc-tui-$VERSION-${{ matrix.name }}"
           mkdir -p "pkg/$stem"
           cp README.md LICENSE "pkg/$stem/"
+          # Every target's crates, so the notices cover all downloads; then no network access.
+          cargo fetch --locked
+          cargo about generate --frozen about.hbs -o "pkg/$stem/THIRD-PARTY-LICENSES.md"
           case "${{ matrix.name }}" in
             linux-*)
               cp target/x86_64-unknown-linux-musl/release/orc-tui "pkg/$stem/"
