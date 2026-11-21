@@ -67,3 +67,8 @@ data: one checks that the whole CD still decodes exactly as before, and one draw
 
 ORC-TUI's source code is released under the [MIT License](LICENSE). The license covers this
 program only, not the Objectivism Research CD-ROM or its data files.
+
+The downloads also include `THIRD-PARTY-LICENSES.md`, the license notices of the open-source
+components built into them (the Rust standard library and crates, and on Linux the musl C library
+and mimalloc). It is written by [cargo-about](https://github.com/EmbarkStudios/cargo-about) from
+`about.toml` and `about.hbs` when a release is built.

@@ -1,3 +1,5 @@
 target/
 dist/
 .claude/
+# Generated into the release downloads (see about.toml).
+/THIRD-PARTY-LICENSES.md
