@@ -302,16 +302,9 @@ impl TextInput {
         start
     }
 
-    /// Draws `label` and the text on one row, scrolled sideways so the cursor stays in view, and
-    /// places the terminal cursor.
-    pub(super) fn render(&self, f: &mut Frame, area: Rect, label: &str, label_style: Style, style: Style) {
-        let cursor = self.draw(f, area, label, label_style, style);
-        f.set_cursor_position(cursor);
-    }
-
-    /// Draws the text box as `render` does, but leaves the terminal cursor alone, returning
-    /// where it goes; for a box that hasn't got the focus.
-    pub(super) fn draw(&self, f: &mut Frame, area: Rect, label: &str, label_style: Style, style: Style) -> Position {
+    /// Draws `label` and the text on one row, scrolled sideways so the cursor stays in view. When
+    /// the box has the focus, the terminal cursor goes where the text cursor is.
+    pub(super) fn render(&self, f: &mut Frame, area: Rect, label: &str, label_style: Style, style: Style, focused: bool) {
         let label_width = label.width();
         let room = usize::from(area.width).saturating_sub(label_width + 2).max(1);
         let start = self.view_start(room);
@@ -329,7 +322,9 @@ impl TextInput {
         let before_cursor: usize = self.text.chars().skip(start).take(self.cursor - start).map(columns).sum();
         let line = Line::from(vec![Span::styled(label.to_string(), label_style), Span::styled(shown, style)]);
         f.render_widget(Paragraph::new(line), area);
-        Position::new(area.x + (label_width + before_cursor) as u16, area.y)
+        if focused {
+            f.set_cursor_position(Position::new(area.x + (label_width + before_cursor) as u16, area.y));
+        }
     }
 }
 
@@ -513,8 +508,8 @@ mod tests {
         let mut p = TextInput::new("日本語のフォルダ/ORC");
         let mut term = Terminal::new(TestBackend::new(20, 1)).expect("test terminal");
         let mut draw = |p: &TextInput| {
-            let mut cursor = Position::default();
-            term.draw(|f| cursor = p.draw(f, f.area(), "Folder: ", Style::default(), Style::default())).expect("draw");
+            term.draw(|f| p.render(f, f.area(), "Folder: ", Style::default(), Style::default(), true)).expect("draw");
+            let cursor = term.get_cursor_position().expect("cursor");
             let buf = term.backend().buffer();
             // A wide character's second cell is left blank.
             let (mut row, mut x) = (String::new(), 0);

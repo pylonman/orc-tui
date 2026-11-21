@@ -145,14 +145,16 @@ impl Browser<'_> {
         let escape = esc || backspace;
 
         let page = self.body_height as i64 - 1;
-        if up {
-            return self.moved(-1);
-        }
-        if down {
-            return self.moved(1);
-        }
-        if let Some(delta) = paging(&k, page) {
-            return self.moved(delta);
+        let step = if up {
+            Some(-1)
+        } else if down {
+            Some(1)
+        } else {
+            paging(&k, page)
+        };
+        if let Some(delta) = step {
+            self.move_by(delta);
+            return false;
         }
 
         if ch('q') {
@@ -222,7 +224,7 @@ impl Browser<'_> {
             View::Library => {
                 // Enter toggles a folder; right only opens and left only closes.
                 if k.code == KeyCode::Enter {
-                    self.open_row();
+                    self.activate_row();
                 } else if right {
                     self.expand_row();
                 } else if back {
@@ -259,11 +261,6 @@ impl Browser<'_> {
                 }
             }
         }
-        false
-    }
-
-    fn moved(&mut self, delta: i64) -> bool {
-        self.move_by(delta);
         false
     }
 }

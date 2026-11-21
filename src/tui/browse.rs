@@ -292,7 +292,8 @@ impl Browser<'_> {
         }
     }
 
-    pub(super) fn open_row(&mut self) {
+    /// What Enter does in the library: opens or closes a folder, or opens a book.
+    pub(super) fn activate_row(&mut self) {
         let Some(row) = self.library.rows.get(self.library.sel) else { return };
         if row.folder {
             let id = row.id.clone();
@@ -413,7 +414,7 @@ impl Browser<'_> {
     pub(super) fn expand_row(&mut self) {
         let Some(row) = self.library.rows.get(self.library.sel) else { return };
         if !row.folder {
-            self.open_row();
+            self.activate_row();
         } else if self.library.collapsed.remove(&row.id) {
             self.rebuild_rows();
         }
