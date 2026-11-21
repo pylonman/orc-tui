@@ -384,6 +384,15 @@ impl Browser<'_> {
         let Some(s) = &self.search else { return };
         let Some(&topic) = self.book.chapters.get(self.reader.chapter) else { return };
         let hits: Vec<(usize, &Hit)> = s.hits.iter().enumerate().filter(|(_, h)| h.topic == topic && h.book == self.book.group).collect();
+        // Matches and lines are both in reading order, so only the matches between the first and
+        // last word on screen need checking.
+        let lines = self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height);
+        let (Some(first), Some(last)) = (lines.clone().find_map(|l| l.words.first()), lines.rev().find_map(|l| l.words.last())) else {
+            return;
+        };
+        let from = hits.partition_point(|(_, h)| h.last.anchor < first.anchor);
+        let to = hits.partition_point(|(_, h)| h.start.anchor <= last.anchor);
+        let hits = &hits[from..to];
         if hits.is_empty() {
             return;
         }
@@ -398,7 +407,7 @@ impl Browser<'_> {
         for (row, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
             for (wi, wp) in line.words.iter().enumerate() {
                 // A match lies within one paragraph, so this is its words.
-                for &(index, h) in &hits {
+                for &(index, h) in hits {
                     if wp.anchor < h.start.anchor || wp.anchor > h.last.anchor {
                         continue;
                     }
