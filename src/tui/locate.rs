@@ -11,7 +11,7 @@ use std::io;
 use std::path::PathBuf;
 use super::{APP_NAME, Browser, Overlay, Status};
 use super::mouse::Target;
-use super::options::{option_index, Opt, Prefs};
+use super::options::{options_menu, Opt, Prefs};
 use super::theme::Theme;
 use super::widgets::{display_path, draw_frame, row_rect, too_small, wrap_plain, TextInput};
 
@@ -69,7 +69,7 @@ impl Browser<'_> {
     pub(super) fn on_data_folder_key(&mut self, k: KeyEvent) {
         let Some(Overlay::DataFolder { input, message }) = &mut self.overlay else { return };
         match k.code {
-            KeyCode::Esc => self.overlay = Some(Overlay::Options { sel: option_index(Opt::DataFolder) }),
+            KeyCode::Esc => self.overlay = Some(options_menu(Opt::DataFolder)),
             KeyCode::Enter => match open_data(&input.text) {
                 Ok(data) => {
                     // This browser is dropped on the switch, so write down the reading place now.

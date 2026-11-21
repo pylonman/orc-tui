@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use crate::settings::Settings;
 use super::{Browser, Overlay, Status};
+use super::browse::LayoutKey;
 use super::input::{closes, directions, Directions};
 use super::mouse::Target;
 use super::theme::{self, ColorMode, Theme};
@@ -40,6 +41,11 @@ pub(super) struct Prefs {
 }
 
 impl Prefs {
+    /// What the reader's layout depends on, for a reading column `width` wide.
+    pub(super) fn layout_key(&self, width: usize) -> LayoutKey {
+        LayoutKey { width, hide_page_markers: self.hide_page_markers, double_spacing: self.double_spacing }
+    }
+
     /// Reads the preferences from the settings; missing or unknown values give the defaults.
     /// `ui.colors` (truecolor or 256) overrides the detected colour support; it isn't in the menu.
     pub(super) fn load(settings: &Settings) -> Prefs {
@@ -95,18 +101,25 @@ pub(super) fn option_index(o: Opt) -> usize {
     OPTIONS.iter().position(|&x| x == o).unwrap_or(0)
 }
 
+/// The options menu with `at` highlighted.
+pub(super) fn options_menu(at: Opt) -> Overlay {
+    Overlay::Options { sel: option_index(at), top: 0 }
+}
+
 impl Browser<'_> {
-    pub(super) fn render_options(&self, f: &mut Frame, area: Rect, theme: &Theme, sel: usize) {
+    pub(super) fn render_options(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
         let inner = self.popup(f, area, "Options", "↑↓ select · ←→ change · Esc/o close", 46, OPTIONS.len() + 2);
+        // In a short window the menu scrolls to keep the highlighted entry in view.
+        let Some(Overlay::Options { sel, top }) = self.overlay.as_mut() else { return };
+        follow(*sel, usize::from(inner.height).max(1), top);
+        let (sel, top) = (*sel, *top);
         let width = usize::from(inner.width);
         let spread = |left: &str, right: &str| {
             let pad = width.saturating_sub(left.chars().count() + right.chars().count());
             format!("{left}{}{right}", " ".repeat(pad))
         };
         let check = |on: bool| if on { "x" } else { " " };
-        // In a short window the menu scrolls to keep the highlighted entry in view.
-        let top = (sel + 1).saturating_sub(usize::from(inner.height));
-        for (i, opt) in OPTIONS.iter().enumerate().skip(top) {
+        for (i, opt) in OPTIONS.iter().enumerate().skip(top).take(usize::from(inner.height)) {
             let text = match opt {
                 Opt::Theme => spread(" Theme", &format!("‹ {} › ", self.prefs.current_theme().name)),
                 Opt::TextWidth => spread(" Text width", &format!("‹ {} › ", TEXT_WIDTHS[self.prefs.text_width].2)),
@@ -158,7 +171,7 @@ impl Browser<'_> {
     /// Where the theme picker goes when it closes: back to the options menu, or nowhere.
     fn after_picker(&mut self) {
         let from_options = matches!(self.overlay, Some(Overlay::Themes { from_options: true, .. }));
-        self.overlay = from_options.then_some(Overlay::Options { sel: option_index(Opt::Theme) });
+        self.overlay = from_options.then_some(options_menu(Opt::Theme));
     }
 
     /// Closes the picker, keeping the highlighted theme and saving it.
@@ -232,8 +245,6 @@ impl Browser<'_> {
     fn toggle_page_markers(&mut self) {
         self.prefs.hide_page_markers = !self.prefs.hide_page_markers;
         self.save_prefs();
-        // Re-wrap the open chapter; relayout keeps the same text at the top.
-        self.reader.layout_width = None;
     }
 
     /// Steps through the themes (wrapping round) from the options menu, and saves the choice.
@@ -251,7 +262,6 @@ impl Browser<'_> {
     fn toggle_line_spacing(&mut self) {
         self.prefs.double_spacing = !self.prefs.double_spacing;
         self.save_prefs();
-        self.reader.layout_width = None;
     }
 
     fn toggle_ruler(&mut self) {
@@ -272,11 +282,11 @@ mod tests {
     }
 
     fn select(b: &mut Browser, opt: Opt) {
-        b.overlay = Some(Overlay::Options { sel: option_index(opt) });
+        b.overlay = Some(options_menu(opt));
     }
 
     fn on_row(b: &Browser, opt: Opt) -> bool {
-        matches!(b.overlay, Some(Overlay::Options { sel }) if sel == option_index(opt))
+        matches!(b.overlay, Some(Overlay::Options { sel, .. }) if sel == option_index(opt))
     }
 
     #[test]
@@ -291,6 +301,35 @@ mod tests {
         assert_eq!((loaded.theme, loaded.text_width), (theme, text_width));
         assert!(loaded.double_spacing && loaded.ruler && loaded.hide_page_markers);
         assert_eq!(settings.get("ui.colors"), Some("256"), "the colour override isn't in the menu, so it's kept as it was");
+    }
+
+    #[test]
+    fn a_short_window_scrolls_the_menu_only_at_its_edges() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 9)).expect("test terminal");
+        let mut draw = |b: &mut Browser| {
+            term.draw(|f| b.render(f)).expect("draw");
+            match b.overlay {
+                Some(Overlay::Options { top, .. }) => top,
+                _ => panic!("the menu closed"),
+            }
+        };
+        press(&mut b, KeyCode::Char('o'));
+        for _ in 1..OPTIONS.len() {
+            press(&mut b, KeyCode::Down);
+            draw(&mut b);
+        }
+        let top = draw(&mut b);
+        assert!(top > 0, "the window is too tall to test scrolling");
+        // Moving up keeps the view until the highlight reaches its top row.
+        let visible = OPTIONS.len() - top;
+        for _ in 1..visible {
+            press(&mut b, KeyCode::Up);
+            assert_eq!(draw(&mut b), top);
+        }
+        press(&mut b, KeyCode::Up);
+        assert_eq!(draw(&mut b), top - 1);
     }
 
     #[test]

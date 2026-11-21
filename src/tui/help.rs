@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay};
 use super::input::closes;
-use super::options::{option_index, Opt};
+use super::options::{options_menu, Opt};
 use super::theme::Theme;
 use super::widgets::{display_path, row_rect, wrap_plain};
 
@@ -98,30 +98,39 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
+/// How a paragraph of the About dialog is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AboutStyle {
+    Heading,
+    Body,
+    /// Muted; consecutive details aren't separated by a blank line.
+    Detail,
+}
+
 impl Browser<'_> {
-    /// Paragraphs of the About dialog: (text, style kind) where kind 0 = heading, 1 = body,
-    /// 2 = muted detail.
-    fn about_text(&self) -> Vec<(String, u8)> {
+    /// Paragraphs of the About dialog, with their styles.
+    fn about_text(&self) -> Vec<(String, AboutStyle)> {
+        use AboutStyle::{Body, Detail, Heading};
         let settings = settings::path().map(|p| display_path(&p)).unwrap_or_else(|| "(no config folder)".into());
         vec![
-            (format!("ORC-TUI {}", env!("CARGO_PKG_VERSION")), 0),
-            ("An unofficial, third-party reader for the data files of the Objectivism Research CD-ROM.".into(), 1),
+            (format!("ORC-TUI {}", env!("CARGO_PKG_VERSION")), Heading),
+            ("An unofficial, third-party reader for the data files of the Objectivism Research CD-ROM.".into(), Body),
             (
                 "ORC-TUI is not affiliated with, endorsed by or supported by the publishers of the Objectivism \
                  Research CD-ROM or the copyright holders of its content."
                     .into(),
-                1,
+                Body,
             ),
             (
                 "It contains none of the CD's content and does not replace the original product. It reads the \
                  data files (OBJ.aaa and CNT.IDX) from your own copy of the CD; all texts remain the property \
                  of their copyright holders."
                     .into(),
-                1,
+                Body,
             ),
-            (format!("Data: {}", self.title_path), 2),
-            (format!("Settings: {settings}"), 2),
-            ("Written in Rust with ratatui.".into(), 2),
+            (format!("Data: {}", self.title_path), Detail),
+            (format!("Settings: {settings}"), Detail),
+            ("Written in Rust with ratatui.".into(), Detail),
         ]
     }
 
@@ -130,18 +139,18 @@ impl Browser<'_> {
         let width = usize::from(area.width).saturating_sub(4).clamp(24, 66);
         let text_width = width - 6;
         let mut lines: Vec<(String, Style)> = vec![(String::new(), theme.popup)];
-        let mut prev_kind = None;
+        let mut prev = None;
         for (text, kind) in self.about_text() {
             let style = match kind {
-                0 => theme.popup.patch(theme.header),
-                1 => theme.popup,
-                _ => theme.popup.patch(theme.footer),
+                AboutStyle::Heading => theme.popup.patch(theme.header),
+                AboutStyle::Body => theme.popup,
+                AboutStyle::Detail => theme.popup.patch(theme.footer),
             };
             // Blank line between paragraphs; the muted detail lines stay together.
-            if prev_kind.is_some() && !(kind == 2 && prev_kind == Some(2)) {
+            if prev.is_some() && !(kind == AboutStyle::Detail && prev == Some(AboutStyle::Detail)) {
                 lines.push((String::new(), theme.popup));
             }
-            prev_kind = Some(kind);
+            prev = Some(kind);
             lines.extend(wrap_plain(&text, text_width).into_iter().map(|l| (l, style)));
         }
         lines.push((String::new(), theme.popup));
@@ -215,7 +224,7 @@ impl Browser<'_> {
     /// Closes the About dialog, returning to the options menu if it was opened from there.
     fn close_about(&mut self) {
         let from_options = matches!(self.overlay, Some(Overlay::About { from_options: true, .. }));
-        self.overlay = from_options.then_some(Overlay::Options { sel: option_index(Opt::About) });
+        self.overlay = from_options.then_some(options_menu(Opt::About));
     }
 
     /// Keys in the About window, after scrolling and paging.

@@ -50,9 +50,10 @@ pub(super) struct Reader {
     pub(super) chapter: usize,
     pub(super) paragraphs: Vec<TextParagraph>,
     pub(super) lines: Vec<TextLine>,
-    /// The width `lines` were laid out for; None lays them out again when next drawn.
-    pub(super) layout_width: Option<usize>,
-    /// The line at the top of the screen.
+    /// The settings `lines` were laid out for. When they change (or this is None, for a chapter
+    /// just opened) the chapter is laid out again when next drawn.
+    pub(super) layout: Option<LayoutKey>,
+    /// The line at the top of the screen. Moved with `scroll_to`, which keeps `placed` right.
     pub(super) scroll: usize,
     /// Text position to scroll to once the chapter is laid out.
     pub(super) pending_anchor: Option<Anchor>,
@@ -70,17 +71,31 @@ pub(super) struct Reader {
     pub(super) landed: Option<Anchor>,
 }
 
-/// Lays out a chapter for the reader: wrapped to `width`, with a blank row after every line of
-/// text when `double_spacing` is on (so paragraphs, already a blank line apart, get two).
-pub(super) fn reader_lines(
-    title: &Title,
-    paragraphs: &[TextParagraph],
-    width: usize,
-    hide_markers: bool,
-    double_spacing: bool,
-) -> Vec<TextLine> {
-    let lines = layout(title, paragraphs, width, hide_markers);
-    if !double_spacing {
+impl Reader {
+    /// Scrolls so `line` is at the top. Moving forgets the word the view was placed on, so
+    /// coming back to this line later doesn't bring it back.
+    pub(super) fn scroll_to(&mut self, line: usize) {
+        if line != self.scroll {
+            self.scroll = line;
+            self.placed = None;
+        }
+    }
+}
+
+/// What a chapter's layout depends on. See `Prefs::layout_key`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct LayoutKey {
+    /// The reading column's width.
+    pub(super) width: usize,
+    pub(super) hide_page_markers: bool,
+    pub(super) double_spacing: bool,
+}
+
+/// Lays out a chapter for the reader: wrapped to the key's width, with a blank row after every
+/// line of text when double spacing is on (so paragraphs, already a blank line apart, get two).
+pub(super) fn reader_lines(title: &Title, paragraphs: &[TextParagraph], key: LayoutKey) -> Vec<TextLine> {
+    let lines = layout(title, paragraphs, key.width, key.hide_page_markers);
+    if !key.double_spacing {
         return lines;
     }
     let mut out = Vec::with_capacity(lines.len() * 2);
@@ -231,7 +246,7 @@ impl Browser<'_> {
     }
 
     pub(super) fn render_reader(&mut self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) {
-        self.reader.scroll = self.reader.scroll.min(self.max_scroll());
+        self.reader.scroll_to(self.reader.scroll.min(self.max_scroll()));
         let width = (width as u16).min(body.width);
         let column = Rect::new(body.x + (body.width - width) / 2, body.y, width, body.height);
         for (k, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
@@ -262,12 +277,11 @@ impl Browser<'_> {
         }
     }
 
-    pub(super) fn relayout(&mut self, width: usize) {
-        // Keep the same text at the top when the terminal is resized or page markers toggled.
+    pub(super) fn relayout(&mut self, key: LayoutKey) {
+        // Keep the same text at the top when the terminal is resized or a layout option changes.
         let anchor = self.reader.pending_anchor.take().or_else(|| (!self.reader.lines.is_empty()).then(|| self.current_anchor()));
-        self.reader.lines =
-            reader_lines(self.title, &self.reader.paragraphs, width, self.prefs.hide_page_markers, self.prefs.double_spacing);
-        self.reader.layout_width = Some(width);
+        self.reader.lines = reader_lines(self.title, &self.reader.paragraphs, key);
+        self.reader.layout = Some(key);
         self.reader.links = find_links(&self.reader.lines);
         self.reader.scroll = anchor.map_or(0, |a| self.line_of(a));
         self.reader.placed = anchor.map(|a| (self.reader.scroll, a));
