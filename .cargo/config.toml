@@ -1,0 +1,4 @@
+# Windows release builds (MSVC) include the C runtime, so orc-tui.exe doesn't need
+# VCRUNTIME140.dll from the Visual C++ Redistributable, which a fresh Windows install lacks.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
