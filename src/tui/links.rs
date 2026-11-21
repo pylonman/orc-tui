@@ -105,8 +105,7 @@ impl Browser<'_> {
         } else {
             return;
         };
-        self.reader.scroll = scroll.min(self.max_scroll());
-        self.reader.placed = None;
+        self.reader.scroll_to(scroll.min(self.max_scroll()));
     }
 
     /// Goes to where link `i` leads, a little below the top of the screen, and marks the word

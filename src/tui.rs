@@ -58,8 +58,8 @@ enum View {
 /// when opened, except where the state outlasts the window: the find prompt remembers the last
 /// search, the matches stay for n/N, and the bookmarks list keeps which books are open.
 enum Overlay {
-    /// The options menu, with the highlighted entry.
-    Options { sel: usize },
+    /// The options menu, with the highlighted entry and the first one shown.
+    Options { sel: usize, top: usize },
     /// The theme picker. The highlighted theme is applied live and `original` is restored on
     /// cancel; `from_options` returns to the options menu when it closes.
     Themes { original: usize, top: usize, from_options: bool },
@@ -190,8 +190,9 @@ impl<'a> Browser<'a> {
             }
             View::Reader => {
                 let width = self.reader_width(area.width);
-                if self.reader.layout_width != Some(width) {
-                    self.relayout(width);
+                let key = self.prefs.layout_key(width);
+                if self.reader.layout != Some(key) {
+                    self.relayout(key);
                 }
                 self.render_reader(f, body, width, &theme);
                 let position = format!(
@@ -246,7 +247,7 @@ impl<'a> Browser<'a> {
             dim_background(f.buffer_mut(), &theme);
         }
         match self.overlay {
-            Some(Overlay::Options { sel }) => self.render_options(f, area, &theme, sel),
+            Some(Overlay::Options { .. }) => self.render_options(f, area, &theme),
             Some(Overlay::Themes { .. }) => self.render_picker(f, area, &theme),
             Some(Overlay::About { .. }) => self.render_about(f, area, &theme),
             Some(Overlay::Help { .. }) => self.render_help(f, area, &theme),
@@ -588,7 +589,7 @@ mod tests_with_data {
     use crate::layout::is_word_break;
     use crate::orc::books;
     use super::bookmark_list::library_order;
-    use super::browse::reader_lines;
+    use super::browse::{reader_lines, LayoutKey};
     use super::options::{option_index, Opt};
     use super::test_support::data_browser;
 
@@ -628,7 +629,7 @@ mod tests_with_data {
         for g in &groups {
             let Some(range) = title.group(g) else { continue };
             for topic in (range.first..=range.last).filter(|&t| title.topic(t).is_some()) {
-                let lines = reader_lines(&title, &title.text(topic), 100, false, false);
+                let lines = reader_lines(&title, &title.text(topic), LayoutKey { width: 100, ..LayoutKey::default() });
                 let Some(last) = lines.iter().rev().find_map(|l| l.anchor) else { continue };
                 // A place on the last line opens with that line at the top, and stays the
                 // reading place rather than moving up to the top of the last screenful.

@@ -261,7 +261,7 @@ impl<'a> Decoder<'a> {
 
         // Each row becomes one paragraph. The row takes its first cell's indent; per-cell
         // alignment (e.g. a right-aligned page-number column) doesn't apply to a joined line.
-        let mut first_cell = Paragraph::default();
+        let mut first_cell_indents = (0, 0);
         let mut prev_col: i32 = -1;
         loop {
             let col = i32::from(c.i16()?);
@@ -273,7 +273,7 @@ impl<'a> Decoder<'a> {
             // A repeated column number is another paragraph in the same cell; a lower one
             // starts a new row.
             if col < prev_col {
-                self.end_row(&first_cell);
+                self.end_row(first_cell_indents);
             }
             let row_start = self.para.spans.is_empty();
             if col != prev_col && !self.para.is_blank() {
@@ -281,19 +281,20 @@ impl<'a> Decoder<'a> {
             }
             read_paragraph_info(c, &mut self.para)?;
             if row_start {
-                first_cell = self.para.clone();
+                first_cell_indents = (self.para.left_indent, self.para.first_indent);
             }
             self.run_command_list(c)?;
             prev_col = col;
         }
-        self.end_row(&first_cell);
+        self.end_row(first_cell_indents);
         Ok(())
     }
 
-    fn end_row(&mut self, first_cell: &Paragraph) {
+    /// Ends a table row, indented like its first cell: (left, first-line) indents.
+    fn end_row(&mut self, (left_indent, first_indent): (i32, i32)) {
         self.para.align = Align::Left;
-        self.para.left_indent = first_cell.left_indent;
-        self.para.first_indent = first_cell.first_indent;
+        self.para.left_indent = left_indent;
+        self.para.first_indent = first_indent;
         self.para.table_row = true;
         self.finish_paragraph();
     }

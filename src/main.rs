@@ -8,7 +8,7 @@
 //! Run `orc-tui` with no arguments; everything happens in the app. It finds the data files by
 //! itself (the folder chosen last time, the current folder, the program's folder and, on Windows,
 //! the folder the CD's setup installed to) or asks for their folder. `orc-tui --help` prints a
-//! short summary.
+//! short summary and `orc-tui --version` the version.
 //!
 //! Settings and bookmarks are saved in the platform's config folder (see `settings.rs`). Works on
 //! both the original OBJ.aaa (with its 432 MB SPACEFILE.XYZ padding) and copies with the padding
@@ -35,14 +35,22 @@ fn help() {
 }
 
 fn main() -> ExitCode {
-    match std::env::args_os().nth(1).map(|a| a.to_string_lossy().into_owned()) {
-        None => {}
-        Some(a) if a == "-h" || a == "--help" => {
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args[..] {
+        [] => {}
+        ["-h" | "--help"] => {
             help();
             return ExitCode::SUCCESS;
         }
-        Some(a) => {
-            eprintln!("orc-tui: unexpected argument '{a}'; it takes no arguments (see --help)");
+        ["-V" | "--version"] => {
+            println!("orc-tui {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        [first, ..] => {
+            // The first argument that isn't allowed: anything after an option, or the first.
+            let option = matches!(first, "-h" | "--help" | "-V" | "--version");
+            eprintln!("orc-tui: unexpected argument '{}'; the only options are --help and --version", args[usize::from(option)]);
             return ExitCode::from(2);
         }
     }

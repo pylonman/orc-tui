@@ -243,7 +243,7 @@ impl Browser<'_> {
         let checkbox =
             matches!(self.overlay, Some(Overlay::Options { .. })) && matches!(OPTIONS.get(i), Some(Opt::Ruler | Opt::HidePageMarkers));
         let sel = match &mut self.overlay {
-            Some(Overlay::Options { sel }) => sel,
+            Some(Overlay::Options { sel, .. }) => sel,
             // Highlighting a theme previews it, as moving to it does.
             Some(Overlay::Themes { .. }) => &mut self.prefs.theme,
             Some(Overlay::Bookmarks) => &mut self.bookmark_tree.sel,
@@ -309,7 +309,7 @@ mod tests {
             b.click(5, y);
             assert_eq!(b.library.sel, 0);
         }
-        b.overlay = Some(Overlay::Options { sel: 0 });
+        b.overlay = Some(Overlay::Options { sel: 0, top: 0 });
         b.click(5, top + 1);
         assert_eq!(b.library.sel, 0);
     }

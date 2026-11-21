@@ -4,7 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::{Browser, Overlay, View};
 use super::bookmark_list::{bookmark_keys, bookmark_order};
 use super::find::{hit_keys, FindScope};
-use super::options::OPTIONS;
+use super::options::{options_menu, Opt, OPTIONS};
 use super::widgets::step;
 
 /// Which way a key points, if it's an arrow key or one of WASD, which act alike.
@@ -51,7 +51,7 @@ impl Browser<'_> {
                 self.prefs.theme = step(self.prefs.theme, delta, self.prefs.themes.len());
                 return;
             }
-            Some(Overlay::Options { sel }) => {
+            Some(Overlay::Options { sel, .. }) => {
                 *sel = step(*sel, delta, OPTIONS.len());
                 return;
             }
@@ -84,11 +84,7 @@ impl Browser<'_> {
             View::Library => self.library.sel = step(self.library.sel, delta, self.library.rows.len()),
             View::Chapters => self.book.sel = step(self.book.sel, delta, self.book.chapters.len()),
             View::Reader => {
-                let scroll = (self.reader.scroll as i64 + delta).clamp(0, self.max_scroll() as i64) as usize;
-                if scroll != self.reader.scroll {
-                    self.reader.scroll = scroll;
-                    self.reader.placed = None;
-                }
+                self.reader.scroll_to((self.reader.scroll as i64 + delta).clamp(0, self.max_scroll() as i64) as usize);
                 self.reader.landed = None;
             }
         }
@@ -120,7 +116,7 @@ impl Browser<'_> {
         }
         match self.overlay {
             Some(Overlay::Themes { .. }) => self.on_picker_key(&k),
-            Some(Overlay::Options { sel }) => self.on_options_key(&k, sel),
+            Some(Overlay::Options { sel, .. }) => self.on_options_key(&k, sel),
             Some(Overlay::About { .. }) => self.on_about_key(&k),
             Some(Overlay::Help { .. }) => self.on_help_key(&k),
             Some(Overlay::Bookmarks) => self.on_bookmarks_key(&k),
@@ -164,7 +160,7 @@ impl Browser<'_> {
             return true;
         }
         if ch('o') || ch('O') {
-            self.overlay = Some(Overlay::Options { sel: 0 });
+            self.overlay = Some(options_menu(Opt::Theme));
             return false;
         }
         if ch('i') || ch('I') {
@@ -353,13 +349,13 @@ mod tests {
         // In Options, Space changes the highlighted setting and the paging keys do nothing.
         press(&mut b, KeyCode::Char('o'));
         let ruler = option_index(Opt::Ruler);
-        b.overlay = Some(Overlay::Options { sel: ruler });
+        b.overlay = Some(Overlay::Options { sel: ruler, top: 0 });
         let before = b.prefs.ruler;
         press(&mut b, KeyCode::Char(' '));
         assert_eq!(b.prefs.ruler, !before);
         for code in [KeyCode::Char('x'), KeyCode::PageDown, KeyCode::End, KeyCode::Char('g')] {
             press(&mut b, code);
-            assert!(matches!(b.overlay, Some(Overlay::Options { sel }) if sel == ruler), "{code:?}");
+            assert!(matches!(b.overlay, Some(Overlay::Options { sel, .. }) if sel == ruler), "{code:?}");
         }
     }
 

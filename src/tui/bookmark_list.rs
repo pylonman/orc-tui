@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use std::collections::HashMap;
 use super::{Browser, Overlay, Status, View};
-use super::browse::{line_of, reader_lines};
+use super::browse::{line_of, reader_lines, LayoutKey};
 use super::input::{closes, directions, Directions};
 use super::mouse::Target;
 use super::theme::Theme;
@@ -50,7 +50,7 @@ pub(super) const BOOKMARK_MARK: &str = "★";
 /// hide_page_markers, double_spacing) setting.
 #[derive(Default)]
 pub(super) struct AnchorCache {
-    key: (usize, bool, bool),
+    key: LayoutKey,
     chapters: HashMap<i32, Vec<Option<Anchor>>>,
 }
 
@@ -162,16 +162,16 @@ impl Browser<'_> {
     /// The 1-based line a bookmark is on when its chapter is shown `width` columns wide, matching
     /// the reader's footer. Chapter layouts are cached until a layout setting changes.
     fn bookmark_line_number(&mut self, p: &Place, width: usize) -> usize {
-        let key = (width, self.prefs.hide_page_markers, self.prefs.double_spacing);
+        let key = self.prefs.layout_key(width);
         if self.anchor_cache.key != key {
             self.anchor_cache = AnchorCache { key, chapters: HashMap::new() };
         }
-        let (title, hide, double) = (self.title, self.prefs.hide_page_markers, self.prefs.double_spacing);
+        let title = self.title;
         let anchors = self
             .anchor_cache
             .chapters
             .entry(p.topic)
-            .or_insert_with(|| reader_lines(title, &title.text(p.topic), width, hide, double).into_iter().map(|l| l.anchor).collect());
+            .or_insert_with(|| reader_lines(title, &title.text(p.topic), key).into_iter().map(|l| l.anchor).collect());
         line_of(anchors.iter().copied(), p.anchor) + 1
     }
 
