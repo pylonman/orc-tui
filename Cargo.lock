@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "orc-tui"
-version = "1.2.0"
+version = "1.2.5"
 dependencies = [
  "mimalloc",
  "ratatui",
