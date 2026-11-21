@@ -339,6 +339,7 @@ impl Title {
         // Text offsets count the text of the paragraphs and table rows since the first one that
         // starts in the block.
         let (mut block, mut text_count) = (usize::MAX, 0);
+        let mut title = Vec::new(); // each topic's title, expanded
         let mut pos = i32_at(&topic, 4); // block 0's first record
         let mut records_left = 10_000_000; // in case a damaged file links records in a loop
         while pos != -1 && records_left > 0 {
@@ -370,7 +371,7 @@ impl Title {
             if kind == 0x02 {
                 // Topic header: topic number at LinkData1 + 12, title in LinkData2.
                 let number = i32_at(r, 21 + 12);
-                let title = self.unphrase(&r[commands_end..size], text_len);
+                self.unphrase(&r[commands_end..size], text_len, &mut title);
                 let len = title.iter().position(|&b| b == 0).unwrap_or(title.len());
                 self.topic_index.insert(number, self.topics.len());
                 self.topics.push(Topic { number, title: cp1252_to_string(&title[..len]) });
@@ -428,12 +429,15 @@ impl Title {
 
     /// Expands phrase references: a byte 0x01..=0x0F and the byte after it form
     /// n = (first - 1) * 256 + second, meaning phrase n / 2, plus a space if n is odd. Other bytes
-    /// are literal. Text already `expanded_len` long has no references.
-    fn unphrase(&self, src: &[u8], expanded_len: usize) -> Vec<u8> {
+    /// are literal. Text already `expanded_len` long has no references. Replaces what `out`
+    /// held, so one buffer can serve a whole chapter's records.
+    fn unphrase(&self, src: &[u8], expanded_len: usize, out: &mut Vec<u8>) {
+        out.clear();
         if expanded_len <= src.len() || self.phrases.is_empty() {
-            return src[..expanded_len.min(src.len())].to_vec();
+            out.extend_from_slice(&src[..expanded_len.min(src.len())]);
+            return;
         }
-        let mut out = Vec::with_capacity(expanded_len);
+        out.reserve(expanded_len);
         let mut i = 0;
         while i < src.len() {
             let b = src[i];
@@ -451,15 +455,14 @@ impl Title {
             }
             i += 1;
         }
-        out
     }
 
     /// Decodes the paragraphs of one topic.
     pub fn text(&self, topic_number: i32) -> Vec<Paragraph> {
-        let mut out = Vec::new();
+        let (mut out, mut text) = (Vec::new(), Vec::new());
         if let Some(&i) = self.topic_index.get(&topic_number) {
             for rec in &self.topic_records[i] {
-                self.decode_record(rec, &mut out, None);
+                self.decode_record(rec, &mut text, &mut out, None);
             }
         }
         out
@@ -476,19 +479,20 @@ impl Title {
         if start >> 15 != at >> 15 || offset > records[record].text_len {
             return None;
         }
-        let mut out = Vec::new();
+        let (mut out, mut text) = (Vec::new(), Vec::new());
         for rec in &records[..record] {
-            self.decode_record(rec, &mut out, None);
+            self.decode_record(rec, &mut text, &mut out, None);
         }
-        let (paragraph, offset) = self.decode_record(&records[record], &mut out, Some(offset))?;
+        let (paragraph, offset) = self.decode_record(&records[record], &mut text, &mut out, Some(offset))?;
         Some(LinkTarget { topic: self.topics[topic].number, paragraph, offset })
     }
 
-    /// Decodes a text record (0x20) or table row (0x23) into `out`. With `mark`, a byte of the
-    /// record's text, returns where it lands: (index into `out` of its paragraph, character).
-    fn decode_record(&self, rec: &Record, out: &mut Vec<Paragraph>, mark: Option<usize>) -> Option<(usize, usize)> {
-        let text = self.unphrase(&self.stream[rec.text.clone()], rec.text_len);
-        record::decode(&self.stream[rec.commands.clone()], &text, rec.table, out, mark)
+    /// Decodes a text record (0x20) or table row (0x23) into `out`, expanding its text in `text`
+    /// (a buffer reused from record to record). With `mark`, a byte of the record's text, returns
+    /// where it lands: (index into `out` of its paragraph, character).
+    fn decode_record(&self, rec: &Record, text: &mut Vec<u8>, out: &mut Vec<Paragraph>, mark: Option<usize>) -> Option<(usize, usize)> {
+        self.unphrase(&self.stream[rec.text.clone()], rec.text_len, text);
+        record::decode(&self.stream[rec.commands.clone()], text, rec.table, out, mark)
     }
 }
 
