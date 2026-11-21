@@ -9,6 +9,11 @@ description = "Unofficial third-party terminal reader for the Objectivism Resear
 # Only the crossterm backend: the defaults add widgets, macros and underline colors that aren't used.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
 
+# The Linux release is built for musl, whose own memory allocator made decoding and layout about
+# half as fast as in the other builds; mimalloc brings them close. Other targets keep the system's.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
+
 [profile.release]
 lto = true
 # Smaller binary (about 21%) with no measurable speed cost. Panics abort instead of unwinding

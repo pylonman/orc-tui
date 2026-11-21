@@ -14,6 +14,11 @@
 //! both the original OBJ.aaa (with its 432 MB SPACEFILE.XYZ padding) and copies with the padding
 //! stripped off the end.
 
+// See the mimalloc dependency in Cargo.toml.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod bookmarks;
 mod layout;
 mod orc;
