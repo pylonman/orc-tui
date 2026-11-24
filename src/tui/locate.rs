@@ -104,7 +104,7 @@ impl Browser<'_> {
         match k.code {
             KeyCode::Esc => self.overlay = Some(options_menu(Opt::DataFolder)),
             KeyCode::Tab if *on_cd => {
-                // This browser is dropped for the copy screen, so write down the reading place now.
+                // This browser is dropped if the copy is made, so write down the reading place now.
                 self.save_place();
                 self.copy_cd = true;
             }
@@ -126,6 +126,35 @@ impl Browser<'_> {
         }
     }
 
+    /// Copies the CD the data is read from on the copy screen (Tab in Options › Data folder), and
+    /// returns the copy, opened and remembered, to switch to. If the copy is cancelled or fails,
+    /// it returns nothing, and this browser carries on where it was, in the Data folder prompt
+    /// (saying why it failed).
+    pub(super) fn copy_the_cd(&mut self, terminal: &mut DefaultTerminal) -> io::Result<Option<(Title, TitleLocation)>> {
+        let copied = match orc::locate_title(&self.data_path) {
+            Some(from) => copy_screen(terminal, self.prefs.current_theme(), &from)?,
+            None => Copied::Failed(format!("No OBJ.aaa / CNT.IDX found in {} any more", self.data_folder)),
+        };
+        Ok(match copied {
+            Copied::Done(copy) => {
+                let folder = display_path(copy.1.title.parent().unwrap_or(&copy.1.title));
+                self.status = Some(match remember_data_folder(&mut self.settings, &copy.1) {
+                    Ok(()) => Status::info(format!("Copied the CD to {folder}; reading from there now")),
+                    Err(e) => Status::error(format!("Copied the CD to {folder}, but couldn't remember the folder: {e}")),
+                });
+                Some(*copy)
+            }
+            Copied::Cancelled => None,
+            Copied::Failed(why) => {
+                match &mut self.overlay {
+                    Some(Overlay::DataFolder { message, .. }) => *message = Some(why),
+                    _ => self.status = Some(Status::error(why)),
+                }
+                None
+            }
+        })
+    }
+
     /// Keys in the found-data dialog: Enter or the keys that close a popup close it.
     pub(super) fn on_data_found_key(&mut self, k: &KeyEvent) {
         if k.code == KeyCode::Enter || closes(k) {
@@ -136,7 +165,7 @@ impl Browser<'_> {
     /// The dialog shown once when the data was found by searching rather than chosen: where it
     /// is, why ORC-TUI looked there, and that the folder is now remembered.
     pub(super) fn render_data_found(&self, f: &mut Frame, area: Rect, theme: &Theme) {
-        let Some(Overlay::DataFound(source)) = &self.overlay else { return };
+        let Some(Overlay::DataFound { source, not_remembered }) = &self.overlay else { return };
         // As in About: 2 border columns plus 2 columns of padding each side.
         let width = usize::from(area.width).saturating_sub(4).clamp(24, 66);
         let text_width = width - 6;
@@ -145,11 +174,14 @@ impl Browser<'_> {
             ("ORC-TUI found the data files (OBJ.aaa and CNT.IDX) in".to_string(), theme.popup, false),
             (self.data_folder.clone(), theme.popup.patch(theme.header), true),
             (found_reason(source), theme.popup, true),
-            (
-                "It will use this folder from now on. To change it, open Options › Data folder.".into(),
-                theme.popup.patch(theme.footer),
-                true,
-            ),
+            match not_remembered {
+                None => (
+                    "It will use this folder from now on. To change it, open Options › Data folder.".into(),
+                    theme.popup.patch(theme.footer),
+                    true,
+                ),
+                Some(why) => (format!("It couldn't remember this folder for next time: {why}"), theme.popup.patch(theme.error), true),
+            },
         ];
         let mut lines: Vec<(String, Style)> = vec![(String::new(), theme.popup)];
         for (text, style, gap) in paragraphs {
@@ -458,12 +490,11 @@ fn open_showing(
     Ok(open_data(folder))
 }
 
-/// Copies the CD in `cd` to this computer on the copy screen and returns the copy, opened and
-/// remembered; or, if it's cancelled or fails, nothing (saying why on `screen`).
+/// Copies the CD in `cd` to this computer on the copy screen and returns the copy, opened; or, if
+/// it's cancelled or fails, nothing (saying why on `screen`).
 fn copy_cd(
     terminal: &mut DefaultTerminal,
     theme: &Theme,
-    settings: &mut Settings,
     screen: &mut LocateScreen,
     cd: &Path,
 ) -> io::Result<Option<(Title, TitleLocation)>> {
@@ -472,10 +503,7 @@ fn copy_cd(
         return Ok(None);
     };
     Ok(match copy_screen(terminal, theme, &from)? {
-        Copied::Done(data) => {
-            let _ = remember_data_folder(settings, &data.1);
-            Some(*data)
-        }
+        Copied::Done(data) => Some(*data),
         Copied::Cancelled => None,
         Copied::Failed(why) => {
             screen.message = Some(why);
@@ -485,10 +513,10 @@ fn copy_cd(
 }
 
 /// Shown when the data can't be found: offers a CD with the data, if one is in a drive, and asks
-/// for a folder, until one opens (remembering the choice in `settings`) or the user quits. Every
-/// few seconds it looks again for a CD, and opens the folder chosen last time if it has turned up
-/// (a CD put back in).
-pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Settings) -> io::Result<Option<(Title, TitleLocation)>> {
+/// for a folder, until one opens (for the caller to remember) or the user quits. Every few seconds
+/// it looks again for a CD, and opens the folder chosen last time if it has turned up (a CD put
+/// back in) and nothing has been typed meanwhile.
+pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &Settings) -> io::Result<Option<(Title, TitleLocation)>> {
     let prefs = Prefs::load(settings);
     let theme = prefs.current_theme();
     let mut screen = LocateScreen::new(settings);
@@ -502,7 +530,8 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Setti
     loop {
         if Instant::now() >= next_check {
             let there = saved_there(&saved);
-            if there && !was_there {
+            // Not while a folder is being typed, which would be cut off.
+            if there && !was_there && !screen.typed {
                 if let Ok(data) = open_showing(terminal, &mut screen, theme, saved.as_deref().unwrap_or_default())? {
                     return Ok(Some(data));
                 }
@@ -530,14 +559,11 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Setti
         match action {
             Action::Quit => return Ok(None),
             Action::Open(folder) => match open_showing(terminal, &mut screen, theme, &folder)? {
-                Ok(data) => {
-                    let _ = remember_data_folder(settings, &data.1);
-                    return Ok(Some(data));
-                }
+                Ok(data) => return Ok(Some(data)),
                 Err(msg) => screen.message = Some(msg),
             },
             Action::Copy(cd) => {
-                if let Some(data) = copy_cd(terminal, theme, settings, &mut screen, &cd)? {
+                if let Some(data) = copy_cd(terminal, theme, &mut screen, &cd)? {
                     return Ok(Some(data));
                 }
             }
@@ -554,16 +580,13 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Setti
                 // Mounted: read or copy it straight away if it's the ORC CD; if not, the CD row says so.
                 if let Some(cd) = screen.cd.clone() {
                     if then_copy {
-                        if let Some(data) = copy_cd(terminal, theme, settings, &mut screen, &cd)? {
+                        if let Some(data) = copy_cd(terminal, theme, &mut screen, &cd)? {
                             return Ok(Some(data));
                         }
                         continue;
                     }
                     match open_showing(terminal, &mut screen, theme, &cd.to_string_lossy())? {
-                        Ok(data) => {
-                            let _ = remember_data_folder(settings, &data.1);
-                            return Ok(Some(data));
-                        }
+                        Ok(data) => return Ok(Some(data)),
                         Err(msg) => screen.message = Some(msg),
                     }
                 }
@@ -791,7 +814,7 @@ mod tests {
         let title = Title::empty();
         let mut b = browser(&title, Vec::new());
         let wine = Setup::Wine(PathBuf::from("/opt/wine-orc"));
-        b.overlay = Some(Overlay::DataFound(Source::Installed(wine)));
+        b.overlay = Some(Overlay::DataFound { source: Source::Installed(wine), not_remembered: None });
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|f| b.render(f)).unwrap();
         // The popup's lines, inside its borders, joined up again where they were wrapped.
@@ -808,9 +831,18 @@ mod tests {
         }
         // Arrows don't close it; Enter does.
         b.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        assert!(matches!(b.overlay, Some(Overlay::DataFound(_))));
+        assert!(matches!(b.overlay, Some(Overlay::DataFound { .. })));
         b.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(b.overlay.is_none());
+        // When the folder couldn't be remembered, it says so instead.
+        b.overlay =
+            Some(Overlay::DataFound { source: Source::CurrentFolder, not_remembered: Some("Permission denied (os error 13)".into()) });
+        terminal.draw(|f| b.render(f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..24)
+            .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>().replace('│', " ").trim().to_string() + " ")
+            .collect();
+        assert!(text.contains("couldn't remember this folder for next time: Permission denied") && !text.contains("from now on"));
     }
 
     #[test]

@@ -35,7 +35,6 @@ use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
 use browse::{chapter_label, Book, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
-use copy_screen::{copy_screen, Copied};
 use locate::{data_search_folders, locate_screen, on_disc, remember_data_folder};
 use mouse::{Clicks, MouseButtons};
 use options::Prefs;
@@ -80,8 +79,8 @@ enum Overlay {
     /// last one tried didn't open.
     DataFolder { input: TextInput, message: Option<String>, on_cd: bool },
     /// Where the data was found and why, shown once when it was found by searching (see
-    /// `locate::found_reason`).
-    DataFound(orc::Source),
+    /// `locate::found_reason`), and why the folder couldn't be remembered, if it couldn't.
+    DataFound { source: orc::Source, not_remembered: Option<String> },
 }
 
 /// A message shown in the footer in place of the key hints until the next key press.
@@ -268,7 +267,7 @@ impl<'a> Browser<'a> {
             Some(Overlay::Find) => self.render_find(f, area, &theme),
             Some(Overlay::Results) => self.render_results(f, area, &theme),
             Some(Overlay::DataFolder { .. }) => self.render_data_folder(f, area, &theme),
-            Some(Overlay::DataFound(_)) => self.render_data_found(f, area, &theme),
+            Some(Overlay::DataFound { .. }) => self.render_data_found(f, area, &theme),
             None => {}
         }
     }
@@ -362,9 +361,9 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
     // Found by searching rather than in the folder chosen before: remember it, and say where.
     let mut found_by = None;
     let mut data = found.map(|(title, loc, source)| {
-        if source.is_some() {
-            let _ = remember_data_folder(&mut settings, &loc);
-            found_by = source;
+        if let Some(source) = source {
+            let not_remembered = remember_data_folder(&mut settings, &loc).err().map(|e| e.to_string());
+            found_by = Some(Overlay::DataFound { source, not_remembered });
         }
         (title, loc)
     });
@@ -372,8 +371,13 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
     loop {
         let (title, loc) = match data.take() {
             Some(d) => d,
-            None => match locate_screen(terminal, &mut settings)? {
-                Some(d) => d,
+            None => match locate_screen(terminal, &settings)? {
+                Some(d) => {
+                    if let Err(e) = remember_data_folder(&mut settings, &d.1) {
+                        status = Some(Status::error(format!("Opened, but couldn't remember the folder: {e}")));
+                    }
+                    d
+                }
                 None => return Ok(()),
             },
         };
@@ -382,8 +386,8 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
         if status.is_some() {
             browser.status = status.take();
         }
-        if let Some(source) = found_by.take() {
-            browser.overlay = Some(Overlay::DataFound(source));
+        if let Some(found) = found_by.take() {
+            browser.overlay = Some(found);
         }
         let next = run_browser(terminal, &mut browser)?;
         settings = std::mem::take(&mut browser.settings);
@@ -396,18 +400,6 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 status = Some(browser_status.unwrap_or(opened));
                 data = Some(*next);
             }
-            Next::CopyCd => {
-                let prefs = Prefs::load(&settings);
-                (status, data) = match copy_screen(terminal, prefs.current_theme(), &loc)? {
-                    Copied::Done(copy) => {
-                        let _ = remember_data_folder(&mut settings, &copy.1);
-                        let folder = display_path(copy.1.title.parent().unwrap_or(&copy.1.title));
-                        (Some(Status::info(format!("Copied the CD to {folder}; reading from there now"))), Some(*copy))
-                    }
-                    Copied::Cancelled => (Some(Status::info("Not copied; still reading from the CD")), Some((title, loc))),
-                    Copied::Failed(why) => (Some(Status::error(why)), Some((title, loc))),
-                };
-            }
             Next::Quit => return Ok(()),
         }
     }
@@ -416,13 +408,13 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
 /// How the browser ends.
 enum Next {
     Quit,
-    /// Switch to other data, opened from the options menu.
+    /// Switch to other data, opened from the options menu or copied from the CD.
     Open(Box<(Title, TitleLocation)>),
-    /// Copy the CD the data is read from to this computer, then read the copy.
-    CopyCd,
 }
 
-/// The browser's event loop, until it quits or asks for other data or a copy of the CD.
+/// The browser's event loop, until it quits or switches to other data. Copying the CD (Tab in
+/// Options › Data folder) happens on the way, and if it's cancelled or fails, the browser carries
+/// on as it was.
 fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<Next> {
     // When the last event that could change the screen came in.
     let mut last_event = Instant::now();
@@ -458,7 +450,9 @@ fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Res
             return Ok(Next::Open(Box::new(next)));
         }
         if std::mem::take(&mut browser.copy_cd) {
-            return Ok(Next::CopyCd);
+            if let Some(copy) = browser.copy_the_cd(terminal)? {
+                return Ok(Next::Open(Box::new(copy)));
+            }
         }
     }
 }
