@@ -288,25 +288,28 @@ mod wine {
     }
 
     /// Undoes the registry file's escapes: a backslash before \ or " for the character itself,
-    /// \xHHHH for other characters.
+    /// \x and up to 4 hex digits for a UTF-16 unit of other characters. Wine writes all 4 only
+    /// when a hex digit follows (Caf\x00e9bad for Caf\u{e9}bad, else Caf\xe9), and characters beyond
+    /// U+FFFF as two units (\xd83d\xde00 for \u{1f600}).
     fn unescape(s: &str) -> String {
-        let mut out = String::new();
+        let mut units: Vec<u16> = Vec::new();
         let mut chars = s.chars().peekable();
         while let Some(c) = chars.next() {
             match (c, if c == '\\' { chars.next() } else { None }) {
                 ('\\', Some('x')) => {
-                    let mut code = 0;
-                    while let Some(digit) = chars.peek().and_then(|d| d.to_digit(16)) {
-                        code = code * 16 + digit;
+                    let mut unit = 0;
+                    for _ in 0..4 {
+                        let Some(digit) = chars.peek().and_then(|d| d.to_digit(16)) else { break };
+                        unit = unit * 16 + digit as u16;
                         chars.next();
                     }
-                    out.extend(char::from_u32(code));
+                    units.push(unit);
                 }
-                ('\\', Some(escaped)) => out.push(escaped),
-                _ => out.push(c),
+                ('\\', Some(escaped)) => units.extend_from_slice(escaped.encode_utf16(&mut [0; 2])),
+                _ => units.extend_from_slice(c.encode_utf16(&mut [0; 2])),
             }
         }
-        out
+        String::from_utf16_lossy(&units)
     }
 
     /// Where a Windows path such as C:\ORC is on this computer: the prefix links each drive letter
@@ -395,15 +398,23 @@ pub fn cds_need_restart() -> bool {
     #[cfg(target_os = "linux")]
     {
         let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-        let release = release.trim();
-        let modules_gone =
-            !release.is_empty() && ["/lib/modules", "/usr/lib/modules"].iter().all(|dir| !Path::new(dir).join(release).exists());
+        let modules_gone = kernel_replaced(release.trim(), &[Path::new("/lib/modules"), Path::new("/usr/lib/modules")]);
         let driver = Path::new("/sys/module/sr_mod").exists();
         let file_system = fs::read_to_string("/proc/filesystems").unwrap_or_default().lines().any(|l| l.trim_end().ends_with("iso9660"));
         return modules_gone && !(driver && file_system);
     }
     #[allow(unreachable_code)]
     false
+}
+
+/// Whether the modules folders (`modules`) hold another kernel's modules but not those of the
+/// running `release`, as after a kernel update. Without any modules (in a container, say, or with
+/// a kernel that has none) there's nothing a restart would bring back.
+#[cfg(any(target_os = "linux", test))]
+fn kernel_replaced(release: &str, modules: &[&Path]) -> bool {
+    !release.is_empty()
+        && modules.iter().all(|dir| !dir.join(release).exists())
+        && modules.iter().any(|dir| fs::read_dir(dir).is_ok_and(|mut kernels| kernels.next().is_some()))
 }
 
 /// The file systems of CDs and DVDs: ISO 9660 (cd9660 on macOS) and UDF.
@@ -494,6 +505,23 @@ mod tests {
         assert_eq!(macos_disc_mounts(macos), [PathBuf::from("/Volumes/ORC"), PathBuf::from("/Volumes/My (Old) Disc")]);
     }
 
+    #[test]
+    fn a_restart_is_needed_only_when_another_kernels_modules_replaced_the_running_ones() {
+        let dir = std::env::temp_dir().join(format!("orc-tui-modules-{}", std::process::id()));
+        let (lib, usr) = (dir.join("lib"), dir.join("usr"));
+        fs::create_dir_all(&lib).unwrap();
+        fs::create_dir_all(&usr).unwrap();
+        let replaced = || kernel_replaced("7.3.5-1", &[&lib, &usr]);
+        // No modules at all, as in a container: a restart wouldn't help.
+        assert!(!replaced());
+        fs::create_dir(usr.join("7.3.5-2")).unwrap();
+        assert!(replaced());
+        fs::create_dir(lib.join("7.3.5-1")).unwrap();
+        assert!(!replaced());
+        assert!(!kernel_replaced("", &[&lib, &usr]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn reads_wine_registry_values() {
@@ -505,6 +533,10 @@ mod tests {
                         @=\"secret\"\n";
         let srcdir = |key: &str| key == r"software\wow6432node\olivercomputing\obj_cdrom_100\srcdir";
         assert_eq!(wine::registry_strings(registry, srcdir), [r#"Z:\HOME\ALICE\Café "CD"\"#]);
+        // As Wine 11 wrote "Café Cafébad 😀x": 4 digits only before a hex digit, and the emoji in
+        // two UTF-16 units.
+        let registry = "[Software\\\\Test] 1795556654\n\"p\"=\"Caf\\xe9 Caf\\x00e9bad \\xd83d\\xde00x\"\n";
+        assert_eq!(wine::registry_strings(registry, |key| key == r"software\test"), ["Café Cafébad 😀x"]);
     }
 
     /// A Wine prefix where the CD's setup was installed to C:\ORC from D:\SUB, with D: a folder.

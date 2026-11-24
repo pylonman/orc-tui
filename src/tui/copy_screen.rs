@@ -50,6 +50,9 @@ pub(super) fn size(bytes: u64) -> String {
 /// up, and reads faster towards the outside of the disc, so the speed since the start misleads.
 const RATE_WINDOW: Duration = Duration::from_secs(10);
 
+/// How often the progress is checked and drawn while copying.
+const TICK: Duration = Duration::from_millis(200);
+
 /// Roughly how long until the `remaining` bytes are copied at the speed over `recent` progress
 /// (when, and bytes copied by then, oldest first), once there's enough of it to tell.
 fn time_left(remaining: u64, recent: &VecDeque<(Instant, u64)>) -> Option<String> {
@@ -206,15 +209,22 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
         cancelling: false,
     };
     let mut job: Option<JoinHandle<io::Result<TitleLocation>>> = None;
+    let (mut redraw, mut next_tick) = (true, Instant::now());
     loop {
         if let Some(progress) = &screen.copying {
             let now = Instant::now();
-            screen.recent.push_back((now, progress.copied()));
-            while screen.recent.front().is_some_and(|&(when, _)| now.duration_since(when) > RATE_WINDOW) {
-                screen.recent.pop_front();
+            if now >= next_tick {
+                screen.recent.push_back((now, progress.copied()));
+                while screen.recent.front().is_some_and(|&(when, _)| now.duration_since(when) > RATE_WINDOW) {
+                    screen.recent.pop_front();
+                }
+                next_tick = now + TICK;
+                redraw = true;
             }
         }
-        terminal.draw(|f| screen.render(f, theme))?;
+        if std::mem::take(&mut redraw) {
+            terminal.draw(|f| screen.render(f, theme))?;
+        }
         if job.as_ref().is_some_and(JoinHandle::is_finished) {
             let result = job.take().and_then(|j| j.join().ok());
             return Ok(match result {
@@ -228,14 +238,21 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
             });
         }
         // While copying, wake up a few times a second to move the progress bar.
-        let wait = if job.is_some() { Duration::from_millis(200) } else { Duration::from_secs(60) };
+        let wait = if job.is_some() { next_tick.saturating_duration_since(Instant::now()) } else { Duration::from_secs(60) };
         if !event::poll(wait)? {
             continue;
         }
-        let Event::Key(k) = event::read()? else { continue };
-        if k.kind != KeyEventKind::Press {
-            continue;
-        }
+        // Mouse capture is on, so mouse movement is reported constantly; it, key releases (which
+        // Windows reports) and the rest are skipped without drawing again.
+        let k = match event::read()? {
+            Event::Key(k) if k.kind == KeyEventKind::Press => k,
+            Event::Resize(..) => {
+                redraw = true;
+                continue;
+            }
+            _ => continue,
+        };
+        redraw = true;
         let quit = k.code == KeyCode::Esc || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL));
         match (&screen.copying, quit) {
             (Some(progress), true) => {
