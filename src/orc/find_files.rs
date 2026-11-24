@@ -238,9 +238,9 @@ mod wine {
     /// The Windows of a prefix: a CrossOver bottle (in ~/.cxoffice or CrossOver's Bottles folder)
     /// by its name, or else a Wine prefix.
     pub(super) fn setup(prefix: &Path) -> Setup {
-        let parent = prefix.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
-        match (parent.as_deref(), prefix.file_name()) {
-            (Some(".cxoffice" | "Bottles"), Some(name)) => Setup::CrossOver(name.to_string_lossy().into_owned()),
+        let in_crossover = prefix.parent().is_some_and(|p| p.ends_with(".cxoffice") || p.ends_with("CrossOver/Bottles"));
+        match prefix.file_name() {
+            Some(name) if in_crossover => Setup::CrossOver(name.to_string_lossy().into_owned()),
             _ => Setup::Wine(prefix.to_path_buf()),
         }
     }
@@ -583,6 +583,8 @@ mod tests {
         let bottles = Path::new("/Users/alice/Library/Application Support/CrossOver/Bottles/Reader");
         assert_eq!(wine::setup(bottles), Setup::CrossOver("Reader".into()));
         assert_eq!(wine::setup(Path::new("/home/alice/.wine")), Setup::Wine("/home/alice/.wine".into()));
+        // A folder of the user's that happens to be called Bottles isn't CrossOver's.
+        assert_eq!(wine::setup(Path::new("/home/alice/Bottles/ORC")), Setup::Wine("/home/alice/Bottles/ORC".into()));
         fs::remove_dir_all(&dir).unwrap();
     }
 

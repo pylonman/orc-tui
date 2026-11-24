@@ -95,11 +95,14 @@ impl DataFile {
     }
 
     /// Where the directory and the internal files other than `except` end: the length of the file
-    /// they need. Only each file's used space counts, not space reserved after it.
+    /// they need. Only each file's used space counts, not space reserved after it. Their headers
+    /// are read in the order they're in, which on a CD saves seeking back and forth.
     pub fn end_without(&mut self, except: &str) -> Result<u64> {
-        let starts: Vec<u32> = self.directory.iter().filter(|(name, _)| *name != except).map(|(_, &o)| o).collect();
+        let mut starts: Vec<u32> = self.directory.iter().filter(|(name, _)| *name != except).map(|(_, &o)| o).collect();
+        starts.push(self.directory_start);
+        starts.sort_unstable();
         let mut end = 0;
-        for start in starts.into_iter().chain([self.directory_start]) {
+        for start in starts {
             let header = self.read_at(u64::from(start), 9)?;
             end = end.max(u64::from(start) + 9 + u64::from(u32_at(&header, 4)));
         }

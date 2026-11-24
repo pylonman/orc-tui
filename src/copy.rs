@@ -53,12 +53,22 @@ pub fn free_space(dir: &Path) -> Option<u64> {
     return windows::free_space(dir);
     #[cfg(not(windows))]
     {
-        // POSIX df: a header line, then "<file system> <blocks> <used> <available> <capacity> <mounted on>" in KiB.
-        let output = std::process::Command::new("df").arg("-Pk").arg(dir).output().ok()?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let available: u64 = text.lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()?;
-        Some(available * 1024)
+        let output = std::process::Command::new("df").arg("-Pk").arg("--").arg(dir).output().ok()?;
+        output.status.success().then(|| df_available(&String::from_utf8_lossy(&output.stdout)))?
     }
+}
+
+/// The space available in POSIX `df -Pk` output, in bytes: a header line, then
+/// `<file system> <blocks> <used> <available> <capacity> <mounted on>` in KiB. The file system's
+/// name and the folder may contain spaces (macOS's "map auto_home"), so the numbers are found as
+/// the three before the capacity, the first word ending in %.
+#[cfg(any(not(windows), test))]
+fn df_available(output: &str) -> Option<u64> {
+    let words: Vec<&str> = output.lines().nth(1)?.split_whitespace().collect();
+    let number = |w: &str| w.parse::<u64>().is_ok();
+    let capacity =
+        (4..words.len()).find(|&i| words[i].strip_suffix('%').is_some_and(number) && words[i - 3..i].iter().all(|w| number(w)))?;
+    words[capacity - 1].parse::<u64>().ok()?.checked_mul(1024)
 }
 
 #[cfg(windows)]
@@ -208,6 +218,16 @@ mod tests {
         let error = copy_data(&from, &to, None, &progress).err().expect("cancelled");
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn reads_dfs_free_space_with_spaces_in_names() {
+        let df = |line: &str| df_available(&format!("Filesystem 1024-blocks Used Available Capacity Mounted on\n{line}\n"));
+        assert_eq!(df("/dev/nvme0n1p2 487861252 451017724 35028300 93% /"), Some(35028300 * 1024));
+        assert_eq!(df("map auto_home 0 0 0 100% /System/Volumes/Data/home"), Some(0));
+        assert_eq!(df("//alice@nas/My Files 2000 1000 1000 50% /Volumes/My Files"), Some(1000 * 1024));
+        assert_eq!(df("/dev/disk3s5 2000 1000 900 53% /Volumes/Disk 100 200 300 4%"), Some(900 * 1024));
+        assert_eq!(df_available("df: /nowhere: No such file or directory\n"), None);
     }
 
     #[test]
