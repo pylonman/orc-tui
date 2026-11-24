@@ -117,6 +117,9 @@ pub(super) fn on_disc(folder: &Path, discs: &[PathBuf]) -> bool {
     discs.iter().any(|d| folder.starts_with(full(d)))
 }
 
+/// Shown when Linux can't read CDs until the computer is restarted.
+const RESTART_FOR_CDS: &str = "Linux can't read CDs until the computer is restarted: its kernel was updated since the computer started, so the CD drive's driver can't be loaded.";
+
 /// The choices on the locate screen, top to bottom.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Choice {
@@ -144,6 +147,8 @@ struct LocateScreen {
     cd: Option<PathBuf>,
     /// Discs in the drives without the data, to say why they aren't offered.
     other_discs: Vec<PathBuf>,
+    /// Linux can't read CDs until the computer is restarted (see `orc::cds_need_restart`).
+    restart_for_cds: bool,
     /// The folders searched at startup, as shown.
     searched: Vec<String>,
     /// The two choices' rows on screen, for clicks; set while drawing.
@@ -161,6 +166,7 @@ impl LocateScreen {
             message: None,
             cd: None,
             other_discs: Vec::new(),
+            restart_for_cds: orc::cds_need_restart(),
             searched: data_search_folders(settings).map(|p| display_path(&p)).collect(),
             rows: Cell::new([None; 2]),
             pressed: None,
@@ -211,7 +217,11 @@ impl LocateScreen {
         match (self.choice, &self.cd) {
             (Choice::Cd, Some(cd)) => Action::Open(cd.to_string_lossy().into_owned()),
             (Choice::Cd, None) => {
-                self.message = Some("No CD with the data found yet. Put it in a drive, or enter a folder below.".into());
+                self.message = Some(if self.restart_for_cds {
+                    "Restart the computer to read CDs (see above), or enter a folder below.".into()
+                } else {
+                    "No CD with the data found yet. Put it in a drive, or enter a folder below.".into()
+                });
                 Action::None
             }
             (Choice::Folder, _) => Action::Open(self.input.text.clone()),
@@ -274,6 +284,9 @@ impl LocateScreen {
             "Read them from the CD, or enter the folder they were copied to. ORC-TUI remembers your choice for next time.",
             Style::default(),
         );
+        if self.restart_for_cds && self.cd.is_none() {
+            para(RESTART_FOR_CDS, theme.error);
+        }
         let first_choice = rows.len();
         rows.extend(std::iter::repeat_n((String::new(), Style::default()), 2));
         rows.push((String::new(), Style::default()));
@@ -298,6 +311,7 @@ impl LocateScreen {
             let detail = match (&self.cd, self.other_discs.first()) {
                 (Some(cd), _) => Span::raw(format!(" in {}", display_path(cd))),
                 (None, Some(other)) => Span::styled(format!("  The disc in {} isn't the ORC CD", display_path(other)), theme.footer),
+                (None, None) if self.restart_for_cds => Span::styled("  Restart the computer first", theme.footer),
                 (None, None) => Span::styled("  Insert the CD; ORC-TUI is watching for it", theme.footer),
             };
             let line = Line::from(vec![label(Choice::Cd, "Read from the CD"), detail]);
@@ -406,6 +420,7 @@ mod tests {
     fn without_a_cd_the_cd_choice_says_to_insert_it_and_typing_types_the_folder() {
         let mut screen = LocateScreen::new(&Settings::default());
         screen.found_discs(Vec::new());
+        screen.restart_for_cds = false;
         assert_eq!(screen.choice, Choice::Folder);
         assert_eq!(press(&mut screen, KeyCode::Up), Action::None);
         assert_eq!(screen.choice, Choice::Cd);
@@ -450,6 +465,7 @@ mod tests {
         let cd = FakeCd::new("locate-click");
         let mut screen = LocateScreen::new(&Settings::default());
         screen.found_discs(vec![cd.0.clone()]);
+        screen.restart_for_cds = false;
         let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
         terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();
         let [Some(cd_row), Some(folder_row)] = screen.rows.get() else { panic!("both rows drawn") };
@@ -476,6 +492,22 @@ mod tests {
     }
 
     #[test]
+    fn says_to_restart_when_linux_cant_read_cds() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut screen = LocateScreen::new(&Settings::default());
+        screen.found_discs(Vec::new());
+        screen.restart_for_cds = true;
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();
+        let text: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Linux can't read CDs until the computer is restarted"));
+        assert!(text.contains("Read from the CD  Restart the computer first"));
+        press(&mut screen, KeyCode::Up);
+        press(&mut screen, KeyCode::Enter);
+        assert!(screen.message.as_deref().is_some_and(|m| m.starts_with("Restart the computer")));
+    }
+
+    #[test]
     fn draws_in_any_window_size() {
         use ratatui::{backend::TestBackend, Terminal};
         let cd = FakeCd::new("locate-sizes");
@@ -483,6 +515,7 @@ mod tests {
             let mut screen = LocateScreen::new(&Settings::default());
             screen.found_discs(if with_cd { vec![cd.0.clone()] } else { Vec::new() });
             screen.message = Some("No OBJ.aaa / CNT.IDX found in a very long folder name indeed".into());
+            screen.restart_for_cds = true;
             for (w, h) in [(1, 1), (24, 8), (30, 10), (40, 12), (80, 24), (200, 60)] {
                 let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
                 terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();

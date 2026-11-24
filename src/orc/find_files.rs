@@ -293,6 +293,24 @@ pub fn disc_folders() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Whether Linux can't read CDs until the computer is restarted: its kernel was updated after it
+/// started, which removes the running kernel's modules, so the CD drive's driver (sr_mod) or the
+/// CD file system (iso9660), if not already loaded, can't be. Elsewhere, false.
+pub fn cds_need_restart() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+        let release = release.trim();
+        let modules_gone =
+            !release.is_empty() && ["/lib/modules", "/usr/lib/modules"].iter().all(|dir| !Path::new(dir).join(release).exists());
+        let driver = Path::new("/sys/module/sr_mod").exists();
+        let file_system = fs::read_to_string("/proc/filesystems").unwrap_or_default().lines().any(|l| l.trim_end().ends_with("iso9660"));
+        return modules_gone && !(driver && file_system);
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
 /// The file systems of CDs and DVDs: ISO 9660 (cd9660 on macOS) and UDF.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 const DISC_FILE_SYSTEMS: [&str; 3] = ["iso9660", "cd9660", "udf"];

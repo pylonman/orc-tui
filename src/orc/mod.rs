@@ -11,7 +11,7 @@ mod record;
 mod title;
 
 pub use contents::{books, load_library, LibraryEntry};
-pub use find_files::{default_search_folders, disc_folders, locate_title, TitleLocation};
+pub use find_files::{cds_need_restart, default_search_folders, disc_folders, locate_title, TitleLocation};
 pub use title::{Align, Paragraph, Span, Title, Topic};
 
 /// The CD's data, for the tests marked `#[ignore]`: set ORC_DATA to the folder holding OBJ.aaa.
