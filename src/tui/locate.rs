@@ -1,19 +1,23 @@
-//! Finding the ORC data: the folders searched, the locate-your-data screen and the Data folder prompt.
+//! Finding the ORC data: the folders searched, the locate-your-data screen (a CD or a folder) and
+//! the Data folder prompt.
 
 use crate::orc::{self, Title, TitleLocation};
 use crate::settings::Settings;
 use ratatui::{DefaultTerminal, Frame};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::Rect;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use std::cell::Cell;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use super::{APP_NAME, Browser, Overlay, Status};
 use super::mouse::Target;
 use super::options::{options_menu, Opt, Prefs};
 use super::theme::Theme;
-use super::widgets::{display_path, draw_frame, row_rect, too_small, wrap_plain, TextInput};
+use super::widgets::{display_path, draw_frame, row_rect, too_small, types_char, wrap_plain, TextInput};
 
 /// Width of the explanatory text on the locate-your-data screen.
 const MAX_PROSE_WIDTH: usize = 76;
@@ -102,78 +106,257 @@ impl Browser<'_> {
     }
 }
 
-/// Shown when the data can't be found: asks for its folder until it opens (remembering the
-/// choice in `settings`) or the user quits with Esc.
+/// How often the locate screen looks for a CD put in a drive, and for the folder chosen last time
+/// (which may be on a CD).
+const CHECK_EVERY: Duration = Duration::from_secs(2);
+
+/// Whether `folder` is on one of the CDs in `discs`.
+pub(super) fn on_disc(folder: &Path, discs: &[PathBuf]) -> bool {
+    let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let folder = full(folder);
+    discs.iter().any(|d| folder.starts_with(full(d)))
+}
+
+/// The choices on the locate screen, top to bottom.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Choice {
+    Cd,
+    Folder,
+}
+
+/// What a key or click on the locate screen asks for.
+#[derive(PartialEq, Debug)]
+enum Action {
+    Open(String),
+    Quit,
+    None,
+}
+
+/// The locate-your-data screen.
+struct LocateScreen {
+    choice: Choice,
+    input: TextInput,
+    /// Whether the folder has been typed in, so a CD put in later doesn't take the choice away.
+    typed: bool,
+    /// Why the last choice didn't open; cleared by the next key.
+    message: Option<String>,
+    /// The CD with the data, if one is in a drive.
+    cd: Option<PathBuf>,
+    /// Discs in the drives without the data, to say why they aren't offered.
+    other_discs: Vec<PathBuf>,
+    /// The folders searched at startup, as shown.
+    searched: Vec<String>,
+    /// The two choices' rows on screen, for clicks; set while drawing.
+    rows: Cell<[Option<Rect>; 2]>,
+    /// The choice a left button press was on, so letting go there clicks it.
+    pressed: Option<Choice>,
+}
+
+impl LocateScreen {
+    fn new(settings: &Settings) -> LocateScreen {
+        let mut screen = LocateScreen {
+            choice: Choice::Folder,
+            input: TextInput::new(settings.data_folder().unwrap_or_default()),
+            typed: false,
+            message: None,
+            cd: None,
+            other_discs: Vec::new(),
+            searched: data_search_folders(settings).map(|p| display_path(&p)).collect(),
+            rows: Cell::new([None; 2]),
+            pressed: None,
+        };
+        screen.found_discs(orc::disc_folders());
+        screen
+    }
+
+    /// Takes in the discs now in the drives. Returns whether the screen changes.
+    fn found_discs(&mut self, discs: Vec<PathBuf>) -> bool {
+        let (with_data, without): (Vec<PathBuf>, Vec<PathBuf>) = discs.into_iter().partition(|d| orc::locate_title(d).is_some());
+        let cd = with_data.into_iter().next();
+        if cd == self.cd && without == self.other_discs {
+            return false;
+        }
+        // A CD just put in becomes the choice, unless a folder has been typed.
+        if cd.is_some() && self.cd.is_none() && !self.typed {
+            self.choice = Choice::Cd;
+        }
+        if cd.is_none() {
+            self.choice = Choice::Folder;
+        }
+        (self.cd, self.other_discs) = (cd, without);
+        true
+    }
+
+    fn on_key(&mut self, k: KeyEvent) -> Action {
+        self.message = None;
+        let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Esc => return Action::Quit,
+            _ if ctrl_c => return Action::Quit,
+            KeyCode::Up | KeyCode::BackTab => self.choice = Choice::Cd,
+            KeyCode::Down | KeyCode::Tab => self.choice = Choice::Folder,
+            KeyCode::Enter => return self.activate(),
+            // Typing while the CD is chosen types the folder; other editing keys do nothing.
+            _ if self.choice == Choice::Cd && !(matches!(k.code, KeyCode::Char(_)) && types_char(&k)) => {}
+            _ => {
+                self.choice = Choice::Folder;
+                self.typed |= self.input.edit(&k);
+            }
+        }
+        Action::None
+    }
+
+    /// Opens the chosen place.
+    fn activate(&mut self) -> Action {
+        match (self.choice, &self.cd) {
+            (Choice::Cd, Some(cd)) => Action::Open(cd.to_string_lossy().into_owned()),
+            (Choice::Cd, None) => {
+                self.message = Some("No CD with the data found yet. Put it in a drive, or enter a folder below.".into());
+                Action::None
+            }
+            (Choice::Folder, _) => Action::Open(self.input.text.clone()),
+        }
+    }
+
+    /// A left click chooses a row and lets go of it on the same row; a click on the chosen row opens
+    /// it, and a click in the folder box also moves its cursor.
+    fn on_mouse(&mut self, m: MouseEvent) -> Action {
+        let at = |rows: [Option<Rect>; 2]| {
+            let pos = Position::new(m.column, m.row);
+            [Choice::Cd, Choice::Folder].into_iter().zip(rows).find(|(_, r)| r.is_some_and(|r| r.contains(pos))).map(|(c, _)| c)
+        };
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.pressed = at(self.rows.get()),
+            MouseEventKind::Up(MouseButton::Left) => {
+                let pressed = self.pressed.take();
+                let Some(choice) = at(self.rows.get()).filter(|&c| Some(c) == pressed) else { return Action::None };
+                self.message = None;
+                match choice {
+                    Choice::Folder => {
+                        self.choice = Choice::Folder;
+                        self.input.click(m.column);
+                    }
+                    // Without a CD, there's nothing to choose, so say so at once.
+                    Choice::Cd if self.choice == Choice::Cd || self.cd.is_none() => {
+                        self.choice = Choice::Cd;
+                        return self.activate();
+                    }
+                    Choice::Cd => self.choice = Choice::Cd,
+                }
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn render(&self, f: &mut Frame, theme: &Theme) {
+        if too_small(f, theme.base) {
+            return;
+        }
+        let (body, footer) = draw_frame(f, &format!("{APP_NAME} · Locate your ORC data"), theme);
+        f.render_widget(Paragraph::new(" ↑↓ choose  Enter open  Esc quit").style(theme.footer), footer);
+
+        let width = usize::from(body.width).saturating_sub(4).min(MAX_PROSE_WIDTH);
+        let column = Rect::new(body.x + 2, body.y + 1, width as u16, body.height.saturating_sub(1));
+        let mut rows: Vec<(String, Style)> = Vec::new();
+        let mut para = |text: &str, style: Style| {
+            rows.extend(wrap_plain(text, width).into_iter().map(|l| (l, style)));
+            rows.push((String::new(), style));
+        };
+        match &self.cd {
+            Some(cd) => para(&format!("Found the Objectivism Research CD-ROM in {}.", display_path(cd)), Style::default()),
+            None => para(
+                "ORC-TUI reads the data files (OBJ.aaa and CNT.IDX) from your own copy of the Objectivism Research CD-ROM, but couldn't find them on this computer.",
+                Style::default(),
+            ),
+        }
+        para(
+            "Read them from the CD, or enter the folder they were copied to. ORC-TUI remembers your choice for next time.",
+            Style::default(),
+        );
+        let first_choice = rows.len();
+        rows.extend(std::iter::repeat_n((String::new(), Style::default()), 2));
+        rows.push((String::new(), Style::default()));
+        rows.push((self.message.clone().unwrap_or_default(), theme.error));
+        rows.push((String::new(), Style::default()));
+        rows.push(("Looked in:".into(), theme.footer));
+        rows.extend(self.searched.iter().map(|p| (format!("  {p}"), theme.footer)));
+        for (i, (text, style)) in rows.iter().enumerate().take(usize::from(column.height)) {
+            if !(first_choice..first_choice + 2).contains(&i) {
+                f.render_widget(Paragraph::new(text.as_str()).style(*style), row_rect(column, i));
+            }
+        }
+
+        let row = |i: usize| (first_choice + i < usize::from(column.height)).then(|| row_rect(column, first_choice + i));
+        let (cd_row, folder_row) = (row(0), row(1));
+        self.rows.set([cd_row, folder_row]);
+        let label = |choice: Choice, text: &str| {
+            let chosen = self.choice == choice;
+            Span::styled(format!("{} {text}", if chosen { '▸' } else { ' ' }), if chosen { theme.selected } else { theme.header })
+        };
+        if let Some(area) = cd_row {
+            let detail = match (&self.cd, self.other_discs.first()) {
+                (Some(cd), _) => Span::raw(format!(" in {}", display_path(cd))),
+                (None, Some(other)) => Span::styled(format!("  The disc in {} isn't the ORC CD", display_path(other)), theme.footer),
+                (None, None) => Span::styled("  Insert the CD; ORC-TUI is watching for it", theme.footer),
+            };
+            let line = Line::from(vec![label(Choice::Cd, "Read from the CD"), detail]);
+            f.render_widget(Paragraph::new(line), area);
+        }
+        if let Some(area) = folder_row {
+            let label = label(Choice::Folder, "Folder:");
+            let label_width = label.width() as u16 + 1;
+            f.render_widget(Paragraph::new(Line::from(label)), area);
+            let focused = self.choice == Choice::Folder;
+            let input_area = Rect { x: area.x + label_width, width: area.width.saturating_sub(label_width), ..area };
+            self.input.render(f, input_area, "", Style::default(), Style::default(), focused);
+        }
+    }
+}
+
+/// Shown when the data can't be found: offers a CD with the data, if one is in a drive, and asks
+/// for a folder, until one opens (remembering the choice in `settings`) or the user quits. Every
+/// few seconds it looks again for a CD, and opens the folder chosen last time if it has turned up
+/// (a CD put back in).
 pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Settings) -> io::Result<Option<(Title, TitleLocation)>> {
     let prefs = Prefs::load(settings);
     let theme = prefs.current_theme();
-    let searched: Vec<String> = data_search_folders(settings).map(|p| display_path(&p)).collect();
-    let mut input = TextInput::new(settings.data_folder().unwrap_or_default());
-    let mut message: Option<String> = None;
+    let mut screen = LocateScreen::new(settings);
+    let mut redraw = true;
+    let mut next_check = Instant::now() + CHECK_EVERY;
     loop {
-        terminal.draw(|f| {
-            if too_small(f, theme.base) {
-                return;
+        if Instant::now() >= next_check {
+            if let Some(data) = settings.data_folder().and_then(|saved| open_data(saved).ok()) {
+                return Ok(Some(data));
             }
-            let (body, footer) = draw_frame(f, &format!("{APP_NAME} · Locate your ORC data"), theme);
-            f.render_widget(Paragraph::new(" Enter open  Esc quit").style(theme.footer), footer);
-
-            let width = usize::from(body.width).saturating_sub(4).min(MAX_PROSE_WIDTH);
-            let column = Rect::new(body.x + 2, body.y + 1, width as u16, body.height.saturating_sub(1));
-            let mut rows: Vec<(String, Style)> = Vec::new();
-            let mut para = |text: &str, style: Style| {
-                rows.extend(wrap_plain(text, width).into_iter().map(|l| (l, style)));
-                rows.push((String::new(), style));
-            };
-            para(
-                "ORC-TUI reads the data files from your own copy of the Objectivism Research CD-ROM, but couldn't find them.",
-                Style::default(),
-            );
-            para(
-                "Enter the location that contains OBJ.aaa and CNT.IDX, such as the CD-ROM drive or the folder they were copied to.  ORC-TUI remembers it for next time.",
-                Style::default(),
-            );
-            let input_row = rows.len();
-            rows.push((String::new(), Style::default()));
-            rows.push((message.clone().unwrap_or_default(), theme.error));
-            rows.push((String::new(), Style::default()));
-            rows.push(("Looked in:".into(), theme.footer));
-            rows.extend(searched.iter().map(|p| (format!("  {p}"), theme.footer)));
-            for (i, (text, style)) in rows.iter().enumerate().take(usize::from(column.height)) {
-                if i != input_row {
-                    f.render_widget(Paragraph::new(text.as_str()).style(*style), row_rect(column, i));
-                }
-            }
-            if input_row < usize::from(column.height) {
-                input.render(f, row_rect(column, input_row), "Folder: ", theme.header, Style::default(), true);
-            }
-        })?;
-        // Only key presses and resizing change this screen. Mouse capture is on, so mouse movement
-        // is reported constantly; it, key releases (which Windows reports) and the rest are
-        // skipped without drawing again.
-        let k = loop {
-            match event::read()? {
-                Event::Key(k) if k.kind == KeyEventKind::Press => break Some(k),
-                Event::Resize(..) => break None,
-                _ => {}
-            }
+            redraw |= screen.found_discs(orc::disc_folders());
+            next_check = Instant::now() + CHECK_EVERY;
+        }
+        if std::mem::take(&mut redraw) {
+            terminal.draw(|f| screen.render(f, theme))?;
+        }
+        if !event::poll(next_check.saturating_duration_since(Instant::now()))? {
+            continue;
+        }
+        // Mouse capture is on, so mouse movement is reported constantly; it, key releases (which
+        // Windows reports) and the rest are skipped without drawing again.
+        let action = match event::read()? {
+            Event::Key(k) if k.kind == KeyEventKind::Press => screen.on_key(k),
+            Event::Mouse(m) if matches!(m.kind, MouseEventKind::Down(_) | MouseEventKind::Up(_)) => screen.on_mouse(m),
+            Event::Resize(..) => Action::None,
+            _ => continue,
         };
-        let Some(k) = k else { continue };
-        let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
-        match k.code {
-            KeyCode::Esc => return Ok(None),
-            _ if ctrl_c => return Ok(None),
-            KeyCode::Enter => match open_data(&input.text) {
+        redraw = true;
+        match action {
+            Action::Quit => return Ok(None),
+            Action::Open(folder) => match open_data(&folder) {
                 Ok(data) => {
                     let _ = remember_data_folder(settings, &data.1);
                     return Ok(Some(data));
                 }
-                Err(msg) => message = Some(msg),
+                Err(msg) => screen.message = Some(msg),
             },
-            _ => {
-                input.edit(&k);
-                message = None;
-            }
+            Action::None => {}
         }
     }
 }
@@ -193,6 +376,118 @@ mod tests {
         assert!(matches!(&b.overlay, Some(Overlay::DataFolder { message: Some(m), .. }) if m.starts_with("No OBJ.aaa")));
         b.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
         assert!(matches!(&b.overlay, Some(Overlay::DataFolder { input, message: None }) if input.text == "no-orc-data-herex"));
+    }
+
+    /// A folder holding (empty) OBJ.aaa and CNT.IDX, standing for a CD; removed when dropped.
+    struct FakeCd(PathBuf);
+
+    impl FakeCd {
+        fn new(name: &str) -> FakeCd {
+            let dir = std::env::temp_dir().join(format!("orc-tui-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for file in ["OBJ.aaa", "CNT.IDX"] {
+                std::fs::write(dir.join(file), "").unwrap();
+            }
+            FakeCd(dir)
+        }
+    }
+
+    impl Drop for FakeCd {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn press(screen: &mut LocateScreen, code: KeyCode) -> Action {
+        screen.on_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn without_a_cd_the_cd_choice_says_to_insert_it_and_typing_types_the_folder() {
+        let mut screen = LocateScreen::new(&Settings::default());
+        screen.found_discs(Vec::new());
+        assert_eq!(screen.choice, Choice::Folder);
+        assert_eq!(press(&mut screen, KeyCode::Up), Action::None);
+        assert_eq!(screen.choice, Choice::Cd);
+        assert_eq!(press(&mut screen, KeyCode::Enter), Action::None);
+        assert!(screen.message.as_deref().is_some_and(|m| m.starts_with("No CD")));
+        // Left on the CD row doesn't move the folder's cursor; a letter goes to the folder.
+        press(&mut screen, KeyCode::Left);
+        assert_eq!(screen.choice, Choice::Cd);
+        press(&mut screen, KeyCode::Char('x'));
+        assert_eq!((screen.choice, screen.input.text.as_str(), screen.message.is_none()), (Choice::Folder, "x", true));
+        assert_eq!(press(&mut screen, KeyCode::Enter), Action::Open("x".into()));
+        assert_eq!(press(&mut screen, KeyCode::Esc), Action::Quit);
+    }
+
+    #[test]
+    fn a_cd_put_in_becomes_the_choice_unless_a_folder_was_typed() {
+        let cd = FakeCd::new("locate-cd");
+        let mut screen = LocateScreen::new(&Settings::default());
+        screen.found_discs(Vec::new());
+        assert!(screen.found_discs(vec![cd.0.clone()]));
+        assert!(!screen.found_discs(vec![cd.0.clone()]), "nothing changed");
+        assert_eq!(screen.choice, Choice::Cd);
+        assert_eq!(press(&mut screen, KeyCode::Enter), Action::Open(cd.0.to_string_lossy().into_owned()));
+        // Taken out again: back to the folder.
+        assert!(screen.found_discs(Vec::new()));
+        assert_eq!(screen.choice, Choice::Folder);
+
+        let mut screen = LocateScreen::new(&Settings::default());
+        screen.found_discs(Vec::new());
+        press(&mut screen, KeyCode::Char('/'));
+        screen.found_discs(vec![cd.0.clone()]);
+        assert_eq!(screen.choice, Choice::Folder);
+        // A disc without the data isn't offered.
+        let mut screen = LocateScreen::new(&Settings::default());
+        screen.found_discs(vec![std::env::temp_dir()]);
+        assert_eq!((screen.cd.as_ref(), screen.other_discs.len()), (None, 1));
+    }
+
+    #[test]
+    fn clicks_choose_a_row_and_a_second_click_opens_it() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let cd = FakeCd::new("locate-click");
+        let mut screen = LocateScreen::new(&Settings::default());
+        screen.found_discs(vec![cd.0.clone()]);
+        let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+        terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();
+        let [Some(cd_row), Some(folder_row)] = screen.rows.get() else { panic!("both rows drawn") };
+        let click = |screen: &mut LocateScreen, row: Rect, column: u16| {
+            let at = |kind| MouseEvent { kind, column, row: row.y, modifiers: KeyModifiers::NONE };
+            screen.on_mouse(at(MouseEventKind::Down(MouseButton::Left)));
+            screen.on_mouse(at(MouseEventKind::Up(MouseButton::Left)))
+        };
+        assert_eq!(click(&mut screen, folder_row, folder_row.x + 1), Action::None);
+        assert_eq!(screen.choice, Choice::Folder);
+        assert_eq!(click(&mut screen, cd_row, cd_row.x + 1), Action::None);
+        assert_eq!(screen.choice, Choice::Cd);
+        assert_eq!(click(&mut screen, cd_row, cd_row.x + 1), Action::Open(cd.0.to_string_lossy().into_owned()));
+        // Without a CD, a click on its row says so.
+        screen.found_discs(Vec::new());
+        assert_eq!(click(&mut screen, cd_row, cd_row.x + 1), Action::None);
+        assert!(screen.message.as_deref().is_some_and(|m| m.starts_with("No CD")));
+        screen.found_discs(vec![cd.0.clone()]);
+        // Pressed on one row and let go on the other: nothing.
+        let at = |kind, row: Rect| MouseEvent { kind, column: row.x + 1, row: row.y, modifiers: KeyModifiers::NONE };
+        screen.on_mouse(at(MouseEventKind::Down(MouseButton::Left), folder_row));
+        assert_eq!(screen.on_mouse(at(MouseEventKind::Up(MouseButton::Left), cd_row)), Action::None);
+        assert_eq!(screen.choice, Choice::Cd);
+    }
+
+    #[test]
+    fn draws_in_any_window_size() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let cd = FakeCd::new("locate-sizes");
+        for with_cd in [false, true] {
+            let mut screen = LocateScreen::new(&Settings::default());
+            screen.found_discs(if with_cd { vec![cd.0.clone()] } else { Vec::new() });
+            screen.message = Some("No OBJ.aaa / CNT.IDX found in a very long folder name indeed".into());
+            for (w, h) in [(1, 1), (24, 8), (30, 10), (40, 12), (80, 24), (200, 60)] {
+                let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+                terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();
+            }
+        }
     }
 
     #[test]

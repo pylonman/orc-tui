@@ -6,8 +6,9 @@
 //! files (OBJ.aaa and CNT.IDX) from an original copy of the CD.
 //!
 //! Run `orc-tui` with no arguments; everything happens in the app. It finds the data files by
-//! itself (the folder chosen last time, the current folder, the program's folder and, on Windows,
-//! the folder the CD's setup installed to) or asks for their folder. `orc-tui --help` prints a
+//! itself (the folder chosen last time, the current folder, the program's folder, and the folders
+//! the CD's setup used on Windows or under Wine or CrossOver), or offers the CD in a drive and asks
+//! for a folder. `orc-tui --help` prints a
 //! short summary and `orc-tui --version` the version.
 //!
 //! Settings and bookmarks are saved in the platform's config folder (see `settings.rs`). Works on

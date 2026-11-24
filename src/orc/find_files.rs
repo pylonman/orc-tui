@@ -1,5 +1,10 @@
-//! Finding the Objectivism Research CD-ROM's data files (OBJ.aaa and CNT.IDX) on disk, including
-//! where the CD's setup installed them on Windows.
+//! Finding the Objectivism Research CD-ROM's data files (OBJ.aaa and CNT.IDX): in a folder, where
+//! the CD's setup installed the program (on Windows, or under Wine or CrossOver on Linux and
+//! macOS), and on a CD in a drive.
+//!
+//! The setup copies only the program, not the data: the original viewer reads OBJ.aaa from the CD.
+//! So an install folder has the data only if someone copied it there, and the setup records where
+//! it was run from (normally the CD) as SRCDIR.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,6 +32,8 @@ fn find_no_case(dir: &Path, name: &str) -> Option<PathBuf> {
 /// Finds OBJ.aaa and CNT.IDX, which must both be in the folder. A file path stands for the
 /// folder it is in, so typing the path of OBJ.aaa itself also works.
 pub fn locate_title(folder_or_file: &Path) -> Option<TitleLocation> {
+    #[cfg(windows)]
+    windows::no_drive_dialogs();
     let folder = match folder_or_file.parent() {
         _ if !folder_or_file.is_file() => folder_or_file,
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -45,16 +52,47 @@ const INSTALL_FOLDER: &str = r"Oliver Computing\The Objectivism Research CDROM";
 const INSTALLER_USERDATA: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
 const UI_MV32_COMPONENT: &str = "3C847D4EA54DA984D87FB5FC1C59D339";
 
-/// Output of `reg query <key>`, or nothing if it fails.
-fn reg_query(key: &str) -> String {
-    std::process::Command::new("reg")
-        .args(["query", key])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+/// The setup records the folder it was run from in this key's default value: normally the CD
+/// drive, such as D:\. The setup is a 32-bit program, so on 64-bit Windows the key is under
+/// WOW6432Node.
+const SRCDIR_KEYS: [&str; 2] =
+    [r"SOFTWARE\WOW6432Node\OliverComputing\Obj_CDROM_100\SRCDIR", r"SOFTWARE\OliverComputing\Obj_CDROM_100\SRCDIR"];
+
+/// Folders searched when no path is given: the current directory and the executable's directory,
+/// then the folders the CD's setup is known to have used: on Windows its default install folder
+/// and, from the registry, the folders it installed to and was run from; on Linux and macOS the
+/// same in each Wine prefix and CrossOver bottle. Those are only looked up if no earlier folder
+/// has the data.
+pub fn default_search_folders() -> impl Iterator<Item = PathBuf> {
+    let cwd = std::env::current_dir().ok();
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    cwd.into_iter().chain(exe_dir).chain(std::iter::once_with(setup_folders).flatten())
+}
+
+/// The folders the CD's setup installed to or was run from, on Windows.
+#[cfg(windows)]
+fn setup_folders() -> Vec<PathBuf> {
+    let program_files = ["ProgramFiles(x86)", "ProgramFiles"].into_iter().filter_map(std::env::var_os);
+    let mut folders: Vec<PathBuf> = program_files.map(|dir| PathBuf::from(dir).join(INSTALL_FOLDER)).collect();
+    folders.extend(windows::installed_folders());
+    folders.extend(SRCDIR_KEYS.iter().flat_map(|key| reg_paths(&windows::reg_query(&[&format!(r"HKLM\{key}"), "/ve"]))));
+    folders
+}
+
+/// The folders the CD's setup installed to or was run from, in each Wine prefix and CrossOver
+/// bottle.
+#[cfg(unix)]
+fn setup_folders() -> Vec<PathBuf> {
+    wine::prefixes().iter().flat_map(|prefix| wine::setup_folders(prefix)).collect()
+}
+
+#[cfg(not(any(windows, unix)))]
+fn setup_folders() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 /// The paths in `reg query` output, from value lines like `    <name>    REG_SZ    C:\...\ui_mv32.exe`.
+#[cfg(any(windows, test))]
 fn reg_paths(output: &str) -> Vec<PathBuf> {
     output
         .lines()
@@ -65,31 +103,247 @@ fn reg_paths(output: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The folders, for each Windows user, that the CD's setup installed ui_mv32.exe into.
-fn installed_folders() -> Vec<PathBuf> {
-    reg_query(INSTALLER_USERDATA)
+#[cfg(windows)]
+mod windows {
+    use super::{reg_paths, INSTALLER_USERDATA, UI_MV32_COMPONENT};
+    use std::path::{Path, PathBuf};
+
+    /// Output of `reg query <args>`, or nothing if it fails.
+    pub(super) fn reg_query(args: &[&str]) -> String {
+        std::process::Command::new("reg")
+            .arg("query")
+            .args(args)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    }
+
+    /// The folders, for each Windows user, that the CD's setup installed ui_mv32.exe into.
+    pub(super) fn installed_folders() -> Vec<PathBuf> {
+        reg_query(&[INSTALLER_USERDATA])
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("HKEY_") && l.contains(r"\UserData\"))
+            .flat_map(|user| reg_paths(&reg_query(&[&format!(r"{user}\Components\{UI_MV32_COMPONENT}")])))
+            .filter_map(|exe| exe.parent().map(Path::to_path_buf))
+            .collect()
+    }
+
+    // Functions of kernel32, which every Windows program uses, so no crate is needed for them.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDrives() -> u32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
+        fn GetErrorMode() -> u32;
+        fn SetErrorMode(mode: u32) -> u32;
+    }
+    const DRIVE_CDROM: u32 = 5;
+    const SEM_FAILCRITICALERRORS: u32 = 1;
+
+    /// Stops Windows from asking to insert a disk when a folder on an empty drive is checked; the
+    /// check fails quietly instead.
+    pub(super) fn no_drive_dialogs() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        // SAFETY: plain calls with no pointers.
+        ONCE.call_once(|| unsafe {
+            SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS);
+        });
+    }
+
+    /// The CD and DVD drives with a disc in them, such as D:\.
+    pub(super) fn disc_folders() -> Vec<PathBuf> {
+        no_drive_dialogs();
+        // SAFETY: no arguments; returns a bit for each drive letter in use, A: first.
+        let drives = unsafe { GetLogicalDrives() };
+        (0..26u8)
+            .filter(|i| drives & (1 << i) != 0)
+            .map(|i| format!("{}:\\", char::from(b'A' + i)))
+            .filter(|root| {
+                let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+                // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call.
+                unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_CDROM }
+            })
+            .map(PathBuf::from)
+            // An empty drive's folder can't be read.
+            .filter(|root| root.exists())
+            .collect()
+    }
+}
+
+/// Wine and CrossOver keep each Windows setup in a folder of its own, a "prefix" (CrossOver calls
+/// it a "bottle"), holding drive C: (drive_c), the drive letters (links in dosdevices) and the
+/// registry (HKEY_LOCAL_MACHINE in system.reg).
+#[cfg(unix)]
+mod wine {
+    use super::{find_no_case, INSTALLER_USERDATA, INSTALL_FOLDER, SRCDIR_KEYS, UI_MV32_COMPONENT};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// The Wine prefixes and CrossOver bottles in their usual places: $WINEPREFIX, ~/.wine, and
+    /// each bottle in ~/.cxoffice (CrossOver on Linux) or ~/Library/Application
+    /// Support/CrossOver/Bottles (on macOS).
+    pub(super) fn prefixes() -> Vec<PathBuf> {
+        let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let mut prefixes: Vec<PathBuf> = env("WINEPREFIX").into_iter().collect();
+        if let Some(home) = env("HOME") {
+            prefixes.push(home.join(".wine"));
+            for bottles in [home.join(".cxoffice"), home.join("Library/Application Support/CrossOver/Bottles")] {
+                let mut found: Vec<PathBuf> = fs::read_dir(bottles).into_iter().flatten().flatten().map(|e| e.path()).collect();
+                found.sort();
+                prefixes.extend(found);
+            }
+        }
+        let mut seen = Vec::new();
+        prefixes.retain(|p| {
+            let new = p.join("drive_c").is_dir() && !seen.contains(p);
+            seen.push(p.clone());
+            new
+        });
+        prefixes
+    }
+
+    /// The folders the CD's setup used in `prefix`: its default install folders, then the folders
+    /// its registry says the setup installed to and was run from.
+    pub(super) fn setup_folders(prefix: &Path) -> Vec<PathBuf> {
+        let drive_c = prefix.join("drive_c");
+        let mut folders: Vec<PathBuf> = ["Program Files (x86)", "Program Files"]
+            .iter()
+            .map(|pf| INSTALL_FOLDER.split('\\').fold(drive_c.join(pf), |path, part| path.join(part)))
+            .collect();
+        let registry = fs::read_to_string(prefix.join("system.reg")).unwrap_or_default();
+        // The file leaves "HKLM\" off its keys.
+        let userdata = INSTALLER_USERDATA.trim_start_matches(r"HKLM\").to_ascii_lowercase();
+        let component = format!(r"\components\{}", UI_MV32_COMPONENT.to_ascii_lowercase());
+        let exes = registry_strings(&registry, |key| key.starts_with(&userdata) && key.ends_with(&component));
+        let srcdirs = registry_strings(&registry, |key| SRCDIR_KEYS.iter().any(|k| k.eq_ignore_ascii_case(key)));
+        let exe_folders = exes.iter().filter_map(|exe| exe.rsplit_once('\\').map(|(folder, _)| folder));
+        // Through the drive letter's link to the folder itself, as it's shown and remembered.
+        let found = exe_folders.chain(srcdirs.iter().map(String::as_str)).filter_map(|win| host_path(prefix, win));
+        folders.extend(found.map(|path| fs::canonicalize(&path).unwrap_or(path)));
+        folders
+    }
+
+    /// The string values of the registry keys that `wanted` accepts (given each key in lower
+    /// case), from a Wine registry file. Keys are lines like
+    /// `[Software\\OliverComputing\\Obj_CDROM_100\\SRCDIR] 1779187531`, and their string values
+    /// follow as `"name"="value"` or `@="value"` (the key's default value), with \ and " escaped.
+    pub(super) fn registry_strings(registry: &str, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut in_wanted = false;
+        let mut strings = Vec::new();
+        for line in registry.lines() {
+            if let Some((key, _)) = line.strip_prefix('[').and_then(|l| l.split_once(']')) {
+                in_wanted = wanted(&unescape(key).to_ascii_lowercase());
+            } else if in_wanted {
+                if let Some(value) = line.split_once("=\"").and_then(|(_, v)| v.strip_suffix('"')) {
+                    strings.push(unescape(value));
+                }
+            }
+        }
+        strings
+    }
+
+    /// Undoes the registry file's escapes: a backslash before \ or " for the character itself,
+    /// \xHHHH for other characters.
+    fn unescape(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            match (c, if c == '\\' { chars.next() } else { None }) {
+                ('\\', Some('x')) => {
+                    let mut code = 0;
+                    while let Some(digit) = chars.peek().and_then(|d| d.to_digit(16)) {
+                        code = code * 16 + digit;
+                        chars.next();
+                    }
+                    out.extend(char::from_u32(code));
+                }
+                ('\\', Some(escaped)) => out.push(escaped),
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// Where a Windows path such as C:\ORC is on this computer: the prefix links each drive letter
+    /// to a folder in dosdevices (c: to its drive_c, z: to /). Windows paths ignore case, and the
+    /// registry may record one in capitals, so each folder is matched ignoring case.
+    pub(super) fn host_path(prefix: &Path, win: &str) -> Option<PathBuf> {
+        let (drive, rest) = win.split_once(':')?;
+        if drive.len() != 1 || !drive.chars().all(|c| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        let root = prefix.join("dosdevices").join(format!("{}:", drive.to_ascii_lowercase()));
+        let parts = rest.split('\\').filter(|part| !part.is_empty());
+        Some(parts.fold(root, |path, part| find_no_case(&path, part).unwrap_or_else(|| path.join(part))))
+    }
+}
+
+/// The folders of the CDs and DVDs in the computer's drives, such as D:\ on Windows,
+/// `/run/media/<user>/<label>` on Linux or `/Volumes/<label>` on macOS. Empty drives aren't listed.
+pub fn disc_folders() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    return windows::disc_folders();
+    #[cfg(target_os = "linux")]
+    return linux_disc_mounts(&fs::read_to_string("/proc/self/mounts").unwrap_or_default());
+    #[cfg(target_os = "macos")]
+    return macos_disc_mounts(
+        &std::process::Command::new("/sbin/mount").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default(),
+    );
+    #[allow(unreachable_code)]
+    Vec::new()
+}
+
+/// The file systems of CDs and DVDs: ISO 9660 (cd9660 on macOS) and UDF.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+const DISC_FILE_SYSTEMS: [&str; 3] = ["iso9660", "cd9660", "udf"];
+
+/// The folders of the discs in Linux's list of mounts (/proc/self/mounts). Its lines read
+/// `<device> <folder> <type> <options> 0 0`, with spaces and other special characters in names
+/// written in octal, such as \040 for a space.
+#[cfg(any(target_os = "linux", test))]
+fn linux_disc_mounts(mounts: &str) -> Vec<PathBuf> {
+    let unoctal = |s: &str| {
+        let bytes = s.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            let code = bytes.get(i + 1..i + 4).and_then(|d| u8::from_str_radix(std::str::from_utf8(d).ok()?, 8).ok());
+            match code {
+                Some(byte) if bytes[i] == b'\\' => {
+                    out.push(byte);
+                    i += 4;
+                }
+                _ => {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    mounts
         .lines()
-        .map(str::trim)
-        .filter(|l| l.starts_with("HKEY_") && l.contains(r"\UserData\"))
-        .flat_map(|user| reg_paths(&reg_query(&format!(r"{user}\Components\{UI_MV32_COMPONENT}"))))
-        .filter_map(|exe| exe.parent().map(Path::to_path_buf))
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            let (_device, folder, kind) = (fields.next()?, fields.next()?, fields.next()?);
+            DISC_FILE_SYSTEMS.contains(&kind).then(|| PathBuf::from(unoctal(folder)))
+        })
         .collect()
 }
 
-/// Folders searched when no path is given: the current directory and the executable's directory;
-/// on Windows also the CD's default install folder, then wherever the registry says its setup
-/// installed the program. The registry is only asked if no earlier folder has the data.
-pub fn default_search_folders() -> impl Iterator<Item = PathBuf> {
-    let cwd = std::env::current_dir().ok();
-    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-    let program_files: Vec<PathBuf> = ["ProgramFiles(x86)", "ProgramFiles"]
-        .into_iter()
-        .filter(|_| cfg!(windows))
-        .filter_map(std::env::var_os)
-        .map(|dir| PathBuf::from(dir).join(INSTALL_FOLDER))
-        .collect();
-    let installed = std::iter::once_with(|| if cfg!(windows) { installed_folders() } else { Vec::new() }).flatten();
-    cwd.into_iter().chain(exe_dir).chain(program_files).chain(installed)
+/// The folders of the discs in the output of macOS's `mount`, whose lines read
+/// `<device> on <folder> (<type>, <options>)`.
+#[cfg(any(target_os = "macos", test))]
+fn macos_disc_mounts(mounts: &str) -> Vec<PathBuf> {
+    mounts
+        .lines()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once(" on ")?;
+            let (folder, details) = rest.rsplit_once(" (")?;
+            let kind = details.split([',', ')']).next()?;
+            DISC_FILE_SYSTEMS.contains(&kind).then(|| PathBuf::from(folder))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -111,6 +365,67 @@ mod tests {
         assert!(found(&loc.title, "OBJ.aaa") && found(&loc.index, "CNT.IDX"));
         // The path of a file in the folder stands for the folder.
         assert!(found(&locate_title(&dir.join("obj.aaa")).unwrap().title, "OBJ.aaa"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_discs_in_the_lists_of_mounts() {
+        let linux = "/dev/nvme0n1p2 / btrfs rw,noatime 0 0\n\
+                     /dev/sr0 /run/media/alice/ORC\\040CD iso9660 ro,nosuid,nodev,relatime,uid=1000 0 0\n\
+                     /dev/sr1 /media/dvd udf ro 0 0\n\
+                     tmpfs /tmp tmpfs rw 0 0\n";
+        assert_eq!(linux_disc_mounts(linux), [PathBuf::from("/run/media/alice/ORC CD"), PathBuf::from("/media/dvd")]);
+        let macos = "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n\
+                     /dev/disk4 on /Volumes/ORC (cd9660, local, nodev, nosuid, read-only, noowners, mounted by alice)\n\
+                     /dev/disk5 on /Volumes/My (Old) Disc (udf, local, nodev, nosuid, read-only)\n";
+        assert_eq!(macos_disc_mounts(macos), [PathBuf::from("/Volumes/ORC"), PathBuf::from("/Volumes/My (Old) Disc")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_wine_registry_values() {
+        let registry = "WINE REGISTRY Version 2\n;; All keys relative to \\\\Machine\n\n\
+                        [Software\\\\Wow6432Node\\\\OliverComputing\\\\Obj_CDROM_100\\\\SRCDIR] 1779187531\n\
+                        #time=1dce77c9d906872\n\
+                        @=\"Z:\\\\HOME\\\\ALICE\\\\Caf\\xe9 \\\"CD\\\"\\\\\"\n\n\
+                        [Software\\\\Wow6432Node\\\\OliverComputing\\\\Obj_CDROM_100\\\\password] 1779187531\n\
+                        @=\"secret\"\n";
+        let srcdir = |key: &str| key == r"software\wow6432node\olivercomputing\obj_cdrom_100\srcdir";
+        assert_eq!(wine::registry_strings(registry, srcdir), [r#"Z:\HOME\ALICE\Café "CD"\"#]);
+    }
+
+    /// A Wine prefix where the CD's setup was installed to C:\ORC from D:\SUB, with D: a folder.
+    #[cfg(unix)]
+    #[test]
+    fn finds_the_setups_folders_in_a_wine_prefix() {
+        let dir = std::env::temp_dir().join(format!("orc-tui-wine-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let prefix = dir.join("prefix");
+        fs::create_dir_all(prefix.join("drive_c/ORC")).unwrap();
+        fs::create_dir_all(prefix.join("dosdevices")).unwrap();
+        fs::create_dir_all(dir.join("cd/Sub")).unwrap();
+        std::os::unix::fs::symlink("../drive_c", prefix.join("dosdevices/c:")).unwrap();
+        std::os::unix::fs::symlink(dir.join("cd"), prefix.join("dosdevices/d:")).unwrap();
+        for file in ["drive_c/ORC/OBJ.aaa", "drive_c/ORC/CNT.IDX"] {
+            fs::write(prefix.join(file), "").unwrap();
+        }
+        let registry = "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Installer\\\\UserData\\\\S-1-5-18\\\\Components\\\\3C847D4EA54DA984D87FB5FC1C59D339] 1779187780\n\
+                        \"8A5D74F41C5142448915DA106AC6BA2B\"=\"C:\\\\orc\\\\ui_mv32.exe\"\n\n\
+                        [Software\\\\Wow6432Node\\\\OliverComputing\\\\Obj_CDROM_100\\\\SRCDIR] 1779187531\n\
+                        @=\"D:\\\\SUB\\\\\"\n";
+        fs::write(prefix.join("system.reg"), registry).unwrap();
+
+        let folders = wine::setup_folders(&prefix);
+        let default = |pf: &str| prefix.join("drive_c").join(pf).join("Oliver Computing/The Objectivism Research CDROM");
+        // The registry's paths are matched ignoring case (C:\orc is drive_c/ORC, D:\SUB is cd/Sub),
+        // and followed through the drive letters' links.
+        let real = |p: PathBuf| fs::canonicalize(p).unwrap();
+        assert_eq!(
+            folders,
+            [default("Program Files (x86)"), default("Program Files"), real(prefix.join("drive_c/ORC")), real(dir.join("cd/Sub"))]
+        );
+        assert!(locate_title(&folders[2]).is_some());
+        assert_eq!(wine::host_path(&prefix, "not a path"), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 

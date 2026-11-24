@@ -33,9 +33,13 @@ and run `orc-tui` in a terminal. There are no command-line options apart from `-
 happens in the app.
 
 ORC-TUI looks for the data files in the folder chosen last time, the current folder and the
-program's folder. On Windows it also looks in the CD setup's install folder
-(`Program Files (x86)\Oliver Computing\The Objectivism Research CDROM`, or wherever Windows
-Installer recorded it). If none of these has the data, it asks for the folder and remembers it.
+program's folder, then where the CD's setup put the program and was run from: on Windows the
+setup's install folder (`Program Files (x86)\Oliver Computing\The Objectivism Research CDROM`,
+or wherever Windows recorded it), and on Linux and macOS the same in Wine and CrossOver. The setup
+leaves the data on the CD, so these folders have it only if it was copied there.
+
+If none of these has the data, ORC-TUI asks where to read it from: the CD, if it's in a drive (it
+notices a CD put in while it asks), or a folder you enter. It remembers your choice.
 
 Press `h` for a list of all the keyboard and mouse shortcuts, `o` for Options (themes, text width,
 line spacing and more) and `i` for About. Arrow keys or WASD move, `z`/`x` page, `f` finds, `b`

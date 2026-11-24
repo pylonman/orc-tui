@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
 use browse::{chapter_label, Book, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
-use locate::{data_search_folders, locate_screen};
+use locate::{data_search_folders, locate_screen, on_disc};
 use mouse::{Clicks, MouseButtons};
 use options::Prefs;
 use tree::Tree;
@@ -340,8 +340,13 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
     // Read once. The locate screen and then each browser change and save them, and a browser
     // hands them back when it ends.
     let mut settings = Settings::load();
-    let mut data =
-        data_search_folders(&settings).filter_map(|f| orc::locate_title(&f)).find_map(|loc| Title::open(&loc.title).ok().map(|t| (t, loc)));
+    // Data on a CD is offered on the locate screen rather than opened, unless it was chosen before.
+    let discs = orc::disc_folders();
+    let saved = settings.data_folder().map(std::path::PathBuf::from);
+    let mut data = data_search_folders(&settings)
+        .filter(|f| Some(f) == saved.as_ref() || !on_disc(f, &discs))
+        .filter_map(|f| orc::locate_title(&f))
+        .find_map(|loc| Title::open(&loc.title).ok().map(|t| (t, loc)));
     let mut status = None;
     loop {
         let (title, loc) = match data.take() {
