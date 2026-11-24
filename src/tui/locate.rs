@@ -143,6 +143,8 @@ struct LocateScreen {
     typed: bool,
     /// Why the last choice didn't open; cleared by the next key.
     message: Option<String>,
+    /// The place being opened, shown while it opens: a CD can take seconds to start up.
+    opening: Option<String>,
     /// The CD with the data, if one is in a drive.
     cd: Option<PathBuf>,
     /// Discs in the drives without the data, to say why they aren't offered.
@@ -164,6 +166,7 @@ impl LocateScreen {
             input: TextInput::new(settings.data_folder().unwrap_or_default()),
             typed: false,
             message: None,
+            opening: None,
             cd: None,
             other_discs: Vec::new(),
             restart_for_cds: orc::cds_need_restart(),
@@ -290,7 +293,10 @@ impl LocateScreen {
         let first_choice = rows.len();
         rows.extend(std::iter::repeat_n((String::new(), Style::default()), 2));
         rows.push((String::new(), Style::default()));
-        rows.push((self.message.clone().unwrap_or_default(), theme.error));
+        match &self.opening {
+            Some(place) => rows.push((format!("Opening {place}…"), theme.footer)),
+            None => rows.push((self.message.clone().unwrap_or_default(), theme.error)),
+        }
         rows.push((String::new(), Style::default()));
         rows.push(("Looked in:".into(), theme.footer));
         rows.extend(self.searched.iter().map(|p| (format!("  {p}"), theme.footer)));
@@ -328,6 +334,20 @@ impl LocateScreen {
     }
 }
 
+/// Opens the data in `folder`, saying so on `screen` first: reading a CD that has just been put in
+/// can take a few seconds.
+fn open_showing(
+    terminal: &mut DefaultTerminal,
+    screen: &mut LocateScreen,
+    theme: &Theme,
+    folder: &str,
+) -> io::Result<Result<(Title, TitleLocation), String>> {
+    screen.opening = Some(display_path(&expand_home(folder)));
+    terminal.draw(|f| screen.render(f, theme))?;
+    screen.opening = None;
+    Ok(open_data(folder))
+}
+
 /// Shown when the data can't be found: offers a CD with the data, if one is in a drive, and asks
 /// for a folder, until one opens (remembering the choice in `settings`) or the user quits. Every
 /// few seconds it looks again for a CD, and opens the folder chosen last time if it has turned up
@@ -336,13 +356,23 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Setti
     let prefs = Prefs::load(settings);
     let theme = prefs.current_theme();
     let mut screen = LocateScreen::new(settings);
+    let saved = settings.data_folder().map(str::to_owned);
+    let saved_there = |saved: &Option<String>| saved.as_deref().is_some_and(|s| orc::locate_title(&expand_home(s)).is_some());
+    // Whether the saved folder has the data, so it's opened when it turns up, not tried again
+    // and again if it's there but won't open.
+    let mut was_there = saved_there(&saved);
     let mut redraw = true;
     let mut next_check = Instant::now() + CHECK_EVERY;
     loop {
         if Instant::now() >= next_check {
-            if let Some(data) = settings.data_folder().and_then(|saved| open_data(saved).ok()) {
-                return Ok(Some(data));
+            let there = saved_there(&saved);
+            if there && !was_there {
+                if let Ok(data) = open_showing(terminal, &mut screen, theme, saved.as_deref().unwrap_or_default())? {
+                    return Ok(Some(data));
+                }
+                redraw = true;
             }
+            was_there = there;
             redraw |= screen.found_discs(orc::disc_folders());
             next_check = Instant::now() + CHECK_EVERY;
         }
@@ -363,7 +393,7 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Setti
         redraw = true;
         match action {
             Action::Quit => return Ok(None),
-            Action::Open(folder) => match open_data(&folder) {
+            Action::Open(folder) => match open_showing(terminal, &mut screen, theme, &folder)? {
                 Ok(data) => {
                     let _ = remember_data_folder(settings, &data.1);
                     return Ok(Some(data));
@@ -505,6 +535,18 @@ mod tests {
         press(&mut screen, KeyCode::Up);
         press(&mut screen, KeyCode::Enter);
         assert!(screen.message.as_deref().is_some_and(|m| m.starts_with("Restart the computer")));
+    }
+
+    #[test]
+    fn says_what_it_is_opening_while_it_opens() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut screen = LocateScreen::new(&Settings::default());
+        screen.message = Some("an earlier error".into());
+        screen.opening = Some("/run/media/alice/OBJROM107".into());
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();
+        let text: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Opening /run/media/alice/OBJROM107…") && !text.contains("an earlier error"));
     }
 
     #[test]
