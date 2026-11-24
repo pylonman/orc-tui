@@ -38,6 +38,9 @@ setup's install folder (`Program Files (x86)\Oliver Computing\The Objectivism Re
 or wherever Windows recorded it), and on Linux and macOS the same in Wine and CrossOver. The setup
 leaves the data on the CD, so these folders have it only if it was copied there.
 
+When ORC-TUI finds the data this way, it says where and why the first time, and remembers the
+folder.
+
 If none of these has the data, ORC-TUI asks where to read it from: the CD, if it's in a drive (it
 notices a CD put in while it asks), or a folder you enter. It remembers your choice.
 

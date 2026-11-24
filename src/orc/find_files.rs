@@ -58,36 +58,67 @@ const UI_MV32_COMPONENT: &str = "3C847D4EA54DA984D87FB5FC1C59D339";
 const SRCDIR_KEYS: [&str; 2] =
     [r"SOFTWARE\WOW6432Node\OliverComputing\Obj_CDROM_100\SRCDIR", r"SOFTWARE\OliverComputing\Obj_CDROM_100\SRCDIR"];
 
+/// Why a folder is searched for the data, so the user can be told where it was found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The folder ORC-TUI was started from.
+    CurrentFolder,
+    /// The folder the program is in.
+    ProgramFolder,
+    /// The folder the CD's setup installs to by default.
+    DefaultInstall(Setup),
+    /// Where the registry says the CD's setup installed the program.
+    Installed(Setup),
+    /// Where the registry says the CD's setup was run from (SRCDIR).
+    SetupRunFrom(Setup),
+}
+
+/// The Windows that the CD's setup ran on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Setup {
+    /// This computer's Windows.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Windows,
+    /// A Wine prefix, such as ~/.wine.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Wine(PathBuf),
+    /// A CrossOver bottle, by name.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    CrossOver(String),
+}
+
 /// Folders searched when no path is given: the current directory and the executable's directory,
 /// then the folders the CD's setup is known to have used: on Windows its default install folder
 /// and, from the registry, the folders it installed to and was run from; on Linux and macOS the
 /// same in each Wine prefix and CrossOver bottle. Those are only looked up if no earlier folder
 /// has the data.
-pub fn default_search_folders() -> impl Iterator<Item = PathBuf> {
-    let cwd = std::env::current_dir().ok();
-    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+pub fn default_search_folders() -> impl Iterator<Item = (PathBuf, Source)> {
+    let cwd = std::env::current_dir().ok().map(|p| (p, Source::CurrentFolder));
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| (p.to_path_buf(), Source::ProgramFolder)));
     cwd.into_iter().chain(exe_dir).chain(std::iter::once_with(setup_folders).flatten())
 }
 
 /// The folders the CD's setup installed to or was run from, on Windows.
 #[cfg(windows)]
-fn setup_folders() -> Vec<PathBuf> {
+fn setup_folders() -> Vec<(PathBuf, Source)> {
     let program_files = ["ProgramFiles(x86)", "ProgramFiles"].into_iter().filter_map(std::env::var_os);
-    let mut folders: Vec<PathBuf> = program_files.map(|dir| PathBuf::from(dir).join(INSTALL_FOLDER)).collect();
-    folders.extend(windows::installed_folders());
-    folders.extend(SRCDIR_KEYS.iter().flat_map(|key| reg_paths(&windows::reg_query(&[&format!(r"HKLM\{key}"), "/ve"]))));
+    let mut folders: Vec<(PathBuf, Source)> =
+        program_files.map(|dir| (PathBuf::from(dir).join(INSTALL_FOLDER), Source::DefaultInstall(Setup::Windows))).collect();
+    folders.extend(windows::installed_folders().into_iter().map(|p| (p, Source::Installed(Setup::Windows))));
+    let srcdirs = SRCDIR_KEYS.iter().flat_map(|key| reg_paths(&windows::reg_query(&[&format!(r"HKLM\{key}"), "/ve"])));
+    folders.extend(srcdirs.map(|p| (p, Source::SetupRunFrom(Setup::Windows))));
     folders
 }
 
 /// The folders the CD's setup installed to or was run from, in each Wine prefix and CrossOver
 /// bottle.
 #[cfg(unix)]
-fn setup_folders() -> Vec<PathBuf> {
+fn setup_folders() -> Vec<(PathBuf, Source)> {
     wine::prefixes().iter().flat_map(|prefix| wine::setup_folders(prefix)).collect()
 }
 
 #[cfg(not(any(windows, unix)))]
-fn setup_folders() -> Vec<PathBuf> {
+fn setup_folders() -> Vec<(PathBuf, Source)> {
     Vec::new()
 }
 
@@ -175,7 +206,7 @@ mod windows {
 /// registry (HKEY_LOCAL_MACHINE in system.reg).
 #[cfg(unix)]
 mod wine {
-    use super::{find_no_case, INSTALLER_USERDATA, INSTALL_FOLDER, SRCDIR_KEYS, UI_MV32_COMPONENT};
+    use super::{find_no_case, Setup, Source, INSTALLER_USERDATA, INSTALL_FOLDER, SRCDIR_KEYS, UI_MV32_COMPONENT};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -202,13 +233,24 @@ mod wine {
         prefixes
     }
 
+    /// The Windows of a prefix: a CrossOver bottle (in ~/.cxoffice or CrossOver's Bottles folder)
+    /// by its name, or else a Wine prefix.
+    pub(super) fn setup(prefix: &Path) -> Setup {
+        let parent = prefix.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+        match (parent.as_deref(), prefix.file_name()) {
+            (Some(".cxoffice" | "Bottles"), Some(name)) => Setup::CrossOver(name.to_string_lossy().into_owned()),
+            _ => Setup::Wine(prefix.to_path_buf()),
+        }
+    }
+
     /// The folders the CD's setup used in `prefix`: its default install folders, then the folders
     /// its registry says the setup installed to and was run from.
-    pub(super) fn setup_folders(prefix: &Path) -> Vec<PathBuf> {
+    pub(super) fn setup_folders(prefix: &Path) -> Vec<(PathBuf, Source)> {
         let drive_c = prefix.join("drive_c");
-        let mut folders: Vec<PathBuf> = ["Program Files (x86)", "Program Files"]
+        let mut folders: Vec<(PathBuf, Source)> = ["Program Files (x86)", "Program Files"]
             .iter()
             .map(|pf| INSTALL_FOLDER.split('\\').fold(drive_c.join(pf), |path, part| path.join(part)))
+            .map(|path| (path, Source::DefaultInstall(setup(prefix))))
             .collect();
         let registry = fs::read_to_string(prefix.join("system.reg")).unwrap_or_default();
         // The file leaves "HKLM\" off its keys.
@@ -216,10 +258,11 @@ mod wine {
         let component = format!(r"\components\{}", UI_MV32_COMPONENT.to_ascii_lowercase());
         let exes = registry_strings(&registry, |key| key.starts_with(&userdata) && key.ends_with(&component));
         let srcdirs = registry_strings(&registry, |key| SRCDIR_KEYS.iter().any(|k| k.eq_ignore_ascii_case(key)));
-        let exe_folders = exes.iter().filter_map(|exe| exe.rsplit_once('\\').map(|(folder, _)| folder));
+        let exe_folders = exes.iter().filter_map(|exe| exe.rsplit_once('\\').map(|(folder, _)| (folder, Source::Installed(setup(prefix)))));
+        let run_from = srcdirs.iter().map(|folder| (folder.as_str(), Source::SetupRunFrom(setup(prefix))));
         // Through the drive letter's link to the folder itself, as it's shown and remembered.
-        let found = exe_folders.chain(srcdirs.iter().map(String::as_str)).filter_map(|win| host_path(prefix, win));
-        folders.extend(found.map(|path| fs::canonicalize(&path).unwrap_or(path)));
+        let found = exe_folders.chain(run_from).filter_map(|(win, source)| Some((host_path(prefix, win)?, source)));
+        folders.extend(found.map(|(path, source)| (fs::canonicalize(&path).unwrap_or(path), source)));
         folders
     }
 
@@ -483,7 +526,14 @@ mod tests {
                         @=\"D:\\\\SUB\\\\\"\n";
         fs::write(prefix.join("system.reg"), registry).unwrap();
 
-        let folders = wine::setup_folders(&prefix);
+        let found = wine::setup_folders(&prefix);
+        let wine = || Setup::Wine(prefix.clone());
+        let sources: Vec<Source> = found.iter().map(|(_, s)| s.clone()).collect();
+        assert_eq!(
+            sources,
+            [Source::DefaultInstall(wine()), Source::DefaultInstall(wine()), Source::Installed(wine()), Source::SetupRunFrom(wine())]
+        );
+        let folders: Vec<PathBuf> = found.into_iter().map(|(p, _)| p).collect();
         let default = |pf: &str| prefix.join("drive_c").join(pf).join("Oliver Computing/The Objectivism Research CDROM");
         // The registry's paths are matched ignoring case (C:\orc is drive_c/ORC, D:\SUB is cd/Sub),
         // and followed through the drive letters' links.
@@ -494,6 +544,11 @@ mod tests {
         );
         assert!(locate_title(&folders[2]).is_some());
         assert_eq!(wine::host_path(&prefix, "not a path"), None);
+        // A CrossOver bottle is named; anything else is a Wine prefix.
+        assert_eq!(wine::setup(Path::new("/home/alice/.cxoffice/ORC")), Setup::CrossOver("ORC".into()));
+        let bottles = Path::new("/Users/alice/Library/Application Support/CrossOver/Bottles/Reader");
+        assert_eq!(wine::setup(bottles), Setup::CrossOver("Reader".into()));
+        assert_eq!(wine::setup(Path::new("/home/alice/.wine")), Setup::Wine("/home/alice/.wine".into()));
         fs::remove_dir_all(&dir).unwrap();
     }
 
