@@ -44,6 +44,12 @@ folder.
 If none of these has the data, ORC-TUI asks where to read it from: the CD, if it's in a drive (it
 notices a CD put in while it asks), or a folder you enter. It remembers your choice.
 
+It can also copy the CD to your computer (459 MB), so the CD isn't needed afterwards: choose
+"Copy the CD to this computer" there, or press Tab in Options › Data folder while reading from the
+CD. The copy goes to `~/.local/share/orc-tui` on Linux, `~/Library/Application Support/orc-tui`
+on macOS and `%LOCALAPPDATA%\orc-tui` on Windows, and is for your own use only: the CD's license
+allows its use "for your own personal research and enjoyment".
+
 Press `h` for a list of all the keyboard and mouse shortcuts, `o` for Options (themes, text width,
 line spacing and more) and `i` for About. Arrow keys or WASD move, `z`/`x` page, `f` finds, `b`
 bookmarks, `Esc` goes back. With the mouse, holding one button and clicking the other pages down

@@ -7,6 +7,7 @@
 
 mod bookmark_list;
 mod browse;
+mod copy_screen;
 mod find;
 mod help;
 mod input;
@@ -34,6 +35,7 @@ use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
 use browse::{chapter_label, Book, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
+use copy_screen::{copy_screen, Copied};
 use locate::{data_search_folders, locate_screen, on_disc, remember_data_folder};
 use mouse::{Clicks, MouseButtons};
 use options::Prefs;
@@ -76,7 +78,7 @@ enum Overlay {
     Results,
     /// Choosing another data folder, from the options menu: the folder typed so far, and why the
     /// last one tried didn't open.
-    DataFolder { input: TextInput, message: Option<String> },
+    DataFolder { input: TextInput, message: Option<String>, on_cd: bool },
     /// Where the data was found and why, shown once when it was found by searching (see
     /// `locate::found_reason`).
     DataFound(orc::Source),
@@ -105,8 +107,13 @@ struct Browser<'a> {
     title_path: String,
     /// The folder the data was opened from, shown and edited in the options menu.
     data_folder: String,
+    /// The same, as a path, to tell whether it's on a CD.
+    data_path: std::path::PathBuf,
     /// Other data opened from the options menu; the app switches to it.
     reload: Option<(Title, TitleLocation)>,
+    /// Asked for from the options menu: copy the CD the data is read from to this computer. The
+    /// app switches to the copy screen.
+    copy_cd: bool,
     /// Newest first.
     bookmarks: Vec<Bookmark>,
     /// The bookmarks list, grouped by book and chapter.
@@ -141,7 +148,9 @@ impl<'a> Browser<'a> {
             title,
             title_path: display_path(title_path),
             data_folder: display_path(title_path.parent().unwrap_or(title_path)),
+            data_path: title_path.parent().unwrap_or(title_path).to_path_buf(),
             reload: None,
+            copy_cd: false,
             bookmarks: bookmarks::load(),
             bookmark_tree: Tree::default(),
             find: FindPrompt::default(),
@@ -378,19 +387,43 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
         }
         let next = run_browser(terminal, &mut browser)?;
         settings = std::mem::take(&mut browser.settings);
+        let browser_status = browser.status.take();
+        // Done with this data's browser; the data itself may be opened again below.
+        drop(browser);
         match next {
-            Some(next) => {
+            Next::Open(next) => {
                 let opened = Status::info(format!("Opened {}", display_path(&next.1.title)));
-                status = Some(browser.status.take().unwrap_or(opened));
-                data = Some(next);
+                status = Some(browser_status.unwrap_or(opened));
+                data = Some(*next);
             }
-            None => return Ok(()),
+            Next::CopyCd => {
+                let prefs = Prefs::load(&settings);
+                (status, data) = match copy_screen(terminal, prefs.current_theme(), &loc)? {
+                    Copied::Done(copy) => {
+                        let _ = remember_data_folder(&mut settings, &copy.1);
+                        let folder = display_path(copy.1.title.parent().unwrap_or(&copy.1.title));
+                        (Some(Status::info(format!("Copied the CD to {folder}; reading from there now"))), Some(*copy))
+                    }
+                    Copied::Cancelled => (Some(Status::info("Not copied; still reading from the CD")), Some((title, loc))),
+                    Copied::Failed(why) => (Some(Status::error(why)), Some((title, loc))),
+                };
+            }
+            Next::Quit => return Ok(()),
         }
     }
 }
 
-/// The browser's event loop. Returns other data to switch to, or None to quit.
-fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<Option<(Title, TitleLocation)>> {
+/// How the browser ends.
+enum Next {
+    Quit,
+    /// Switch to other data, opened from the options menu.
+    Open(Box<(Title, TitleLocation)>),
+    /// Copy the CD the data is read from to this computer, then read the copy.
+    CopyCd,
+}
+
+/// The browser's event loop, until it quits or asks for other data or a copy of the CD.
+fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<Next> {
     // When the last event that could change the screen came in.
     let mut last_event = Instant::now();
     let mut redraw = true;
@@ -419,10 +452,13 @@ fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Res
         redraw = true;
         last_event = Instant::now();
         if quit {
-            return Ok(None);
+            return Ok(Next::Quit);
         }
         if let Some(next) = browser.reload.take() {
-            return Ok(Some(next));
+            return Ok(Next::Open(Box::new(next)));
+        }
+        if std::mem::take(&mut browser.copy_cd) {
+            return Ok(Next::CopyCd);
         }
     }
 }
@@ -632,7 +668,7 @@ mod tests_with_data {
         }
         assert!(b.view == View::Reader);
         assert!(b.place_unsaved());
-        b.overlay = Some(Overlay::DataFolder { input: TextInput::new(&folder.to_string_lossy()), message: None });
+        b.overlay = Some(Overlay::DataFolder { input: TextInput::new(&folder.to_string_lossy()), message: None, on_cd: false });
         b.on_key(key(KeyCode::Enter));
         assert!(b.reload.is_some());
         assert!(!b.place_unsaved());

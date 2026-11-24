@@ -61,6 +61,8 @@ const SRCDIR_KEYS: [&str; 2] =
 /// Why a folder is searched for the data, so the user can be told where it was found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
+    /// The folder ORC-TUI copies the CD to; the app supplies it (see `settings::data_dir`).
+    Copy,
     /// The folder ORC-TUI was started from.
     CurrentFolder,
     /// The folder the program is in.

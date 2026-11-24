@@ -1,0 +1,248 @@
+//! The copy-the-CD screen: says where the CD's data files will go and what the CD's license allows,
+//! then copies them on Enter with a progress bar, which Esc cancels.
+
+use crate::copy::{self, Progress};
+use crate::orc::{Title, TitleLocation};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::widgets::Paragraph;
+use ratatui::{DefaultTerminal, Frame};
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use super::theme::Theme;
+use super::widgets::{display_path, draw_frame, row_rect, too_small, wrap_plain};
+use super::APP_NAME;
+
+/// Width of the text on the screen.
+const MAX_PROSE_WIDTH: usize = 76;
+
+/// Width of the progress bar.
+const BAR_WIDTH: usize = 40;
+
+/// The CD's license on what its buyer may do with it, quoted on the screen (from its license.rtf).
+const LICENSE: &str = "You are licensed only to use this CDROM for your own personal research and enjoyment.";
+
+/// How the copy ended.
+pub(super) enum Copied {
+    /// Copied and opened: read from here now.
+    Done(Box<(Title, TitleLocation)>),
+    /// Not copied: the user went back, or cancelled the copy (which deletes what was copied).
+    Cancelled,
+    /// Why it couldn't be copied.
+    Failed(String),
+}
+
+/// A size in bytes, as people read it: MB below a gigabyte, else GB.
+pub(super) fn size(bytes: u64) -> String {
+    if bytes < 1_000_000_000 {
+        format!("{} MB", (bytes + 500_000) / 1_000_000)
+    } else {
+        format!("{:.1} GB", bytes as f64 / 1e9)
+    }
+}
+
+/// Roughly how long until the copy is done, once it has run long enough to tell.
+fn time_left(copied: u64, total: u64, elapsed: Duration) -> Option<String> {
+    if elapsed < Duration::from_secs(3) || copied == 0 {
+        return None;
+    }
+    let seconds = (total.saturating_sub(copied)) as f64 * elapsed.as_secs_f64() / copied as f64;
+    Some(match seconds as u64 {
+        0..5 => "Almost done".into(),
+        s @ 5..90 => format!("About {} seconds left", s.div_ceil(5) * 5),
+        s => format!("About {} minutes left", (s + 30) / 60),
+    })
+}
+
+struct CopyScreen<'a> {
+    from: &'a TitleLocation,
+    /// The folder the files are copied to.
+    to: PathBuf,
+    /// Bytes to copy.
+    total: u64,
+    /// Space free where they go, if known.
+    free: Option<u64>,
+    /// The copy, once started, with when it started.
+    copying: Option<(Arc<Progress>, Instant)>,
+    /// Esc was pressed while copying: waiting for the copy to stop and clean up.
+    cancelling: bool,
+}
+
+impl CopyScreen<'_> {
+    /// Whether there's room for the copy (or the free space isn't known).
+    fn fits(&self) -> bool {
+        self.free.is_none_or(|free| free >= self.total)
+    }
+
+    fn render(&self, f: &mut Frame, theme: &Theme) {
+        if too_small(f, theme.base) {
+            return;
+        }
+        let (body, footer) = draw_frame(f, &format!("{APP_NAME} · Copy the CD to this computer"), theme);
+        let keys = match (&self.copying, self.fits()) {
+            (Some(_), _) if self.cancelling => " Cancelling…",
+            (Some(_), _) => " Esc cancel",
+            (None, true) => " Enter copy  Esc back",
+            (None, false) => " Esc back",
+        };
+        f.render_widget(Paragraph::new(keys).style(theme.footer), footer);
+
+        let width = usize::from(body.width).saturating_sub(4).min(MAX_PROSE_WIDTH);
+        let column = Rect::new(body.x + 2, body.y + 1, width as u16, body.height.saturating_sub(1));
+        let mut rows: Vec<(String, Style)> = Vec::new();
+        let mut para = |text: &str, style: Style| {
+            rows.extend(wrap_plain(text, width).into_iter().map(|l| (l, style)));
+            rows.push((String::new(), style));
+        };
+        let what = format!("the data files (OBJ.aaa and CNT.IDX, {})", size(self.total));
+        let from = display_path(self.from.title.parent().unwrap_or(&self.from.title));
+        let to = display_path(&self.to);
+        match &self.copying {
+            None => para(
+                &format!("ORC-TUI will copy {what} from the CD in {from} to {to}, and read them from there from now on, so the CD won't be needed."),
+                Style::default(),
+            ),
+            Some(_) => para(&format!("Copying {what} from the CD in {from} to {to}."), Style::default()),
+        }
+        para(&format!("The copy is for your own use only. The CD's license says: \u{201c}{LICENSE}\u{201d}"), Style::default());
+        match (&self.copying, self.free) {
+            (Some((progress, started)), _) => {
+                let copied = progress.copied().min(self.total);
+                let bar_width = BAR_WIDTH.min(width);
+                let done = (copied as f64 / self.total.max(1) as f64 * bar_width as f64) as usize;
+                let percent = copied * 100 / self.total.max(1);
+                let bar = format!("{}{}", "█".repeat(done), "░".repeat(bar_width - done));
+                rows.push((bar, theme.header));
+                rows.push((format!("{} of {} ({percent}%)", size(copied), size(self.total)), Style::default()));
+                rows.push((time_left(copied, self.total, started.elapsed()).unwrap_or_default(), theme.footer));
+            }
+            (None, Some(free)) if !self.fits() => {
+                para(&format!("There isn't room: the copy needs {}, and {} is free there.", size(self.total), size(free)), theme.error)
+            }
+            (None, Some(free)) => para(&format!("{} free there.", size(free)), theme.footer),
+            (None, None) => {}
+        }
+        for (i, (text, style)) in rows.iter().enumerate().take(usize::from(column.height)) {
+            f.render_widget(Paragraph::new(text.as_str()).style(*style), row_rect(column, i));
+        }
+    }
+}
+
+/// Shows what copying the CD in `from` involves and copies it to this computer on Enter (see
+/// `copy::copy_data`), then opens the copy. Esc goes back before the copy starts and cancels it
+/// after.
+pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &TitleLocation) -> io::Result<Copied> {
+    let Some(to) = crate::settings::data_dir() else {
+        return Ok(Copied::Failed("ORC-TUI can't tell where to put the copy: there's no home folder.".into()));
+    };
+    let total = match copy::total_size(from) {
+        Ok(total) => total,
+        Err(e) => return Ok(Copied::Failed(format!("Couldn't read the CD: {e}"))),
+    };
+    let mut screen = CopyScreen { from, free: copy::free_space(&to), to, total, copying: None, cancelling: false };
+    let mut job: Option<JoinHandle<io::Result<TitleLocation>>> = None;
+    loop {
+        terminal.draw(|f| screen.render(f, theme))?;
+        if job.as_ref().is_some_and(JoinHandle::is_finished) {
+            let result = job.take().and_then(|j| j.join().ok());
+            return Ok(match result {
+                Some(Ok(copied)) => match Title::open(&copied.title) {
+                    Ok(title) => Copied::Done(Box::new((title, copied))),
+                    Err(e) => Copied::Failed(format!("Copied, but couldn't read the copy: {e}")),
+                },
+                Some(Err(e)) if e.kind() == io::ErrorKind::Interrupted => Copied::Cancelled,
+                Some(Err(e)) => Copied::Failed(format!("Couldn't copy the CD: {e}")),
+                None => Copied::Failed("Couldn't copy the CD.".into()),
+            });
+        }
+        // While copying, wake up a few times a second to move the progress bar.
+        let wait = if job.is_some() { Duration::from_millis(200) } else { Duration::from_secs(60) };
+        if !event::poll(wait)? {
+            continue;
+        }
+        let Event::Key(k) = event::read()? else { continue };
+        if k.kind != KeyEventKind::Press {
+            continue;
+        }
+        let quit = k.code == KeyCode::Esc || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL));
+        match (&screen.copying, quit) {
+            (Some((progress, _)), true) => {
+                progress.cancel();
+                screen.cancelling = true;
+            }
+            (None, true) => return Ok(Copied::Cancelled),
+            (None, false) if k.code == KeyCode::Enter && screen.fits() => {
+                let progress = Arc::new(Progress::default());
+                let (from, to, shared) =
+                    (TitleLocation { title: from.title.clone(), index: from.index.clone() }, screen.to.clone(), progress.clone());
+                job = Some(std::thread::spawn(move || copy::copy_data(&from, &to, &shared)));
+                screen.copying = Some((progress, Instant::now()));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use crate::tui::options::Prefs;
+    use ratatui::{backend::TestBackend, Terminal};
+    use std::path::Path;
+
+    #[test]
+    fn sizes_and_times_read_naturally() {
+        assert_eq!(size(458_552_376 + 1_513), "459 MB");
+        assert_eq!(size(120_400_000_000), "120.4 GB");
+        assert_eq!(time_left(100, 1000, Duration::from_secs(1)), None, "too soon to tell");
+        assert_eq!(time_left(100_000_000, 459_000_000, Duration::from_secs(40)).as_deref(), Some("About 2 minutes left"));
+        assert_eq!(time_left(300, 459, Duration::from_secs(40)).as_deref(), Some("About 25 seconds left"));
+        assert_eq!(time_left(459, 459, Duration::from_secs(40)).as_deref(), Some("Almost done"));
+    }
+
+    fn text(screen: &CopyScreen, w: u16, h: u16) -> String {
+        let theme = Prefs::load(&Settings::default()).current_theme().clone();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| screen.render(f, &theme)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..h).map(|y| (0..w).map(|x| buffer[(x, y)].symbol()).collect::<String>().trim().to_string()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn says_where_the_copy_goes_quotes_the_license_and_shows_progress() {
+        let from = TitleLocation {
+            title: Path::new("/run/media/alice/OBJROM107/obj.aaa").into(),
+            index: Path::new("/run/media/alice/OBJROM107/cnt.idx").into(),
+        };
+        let mut screen = CopyScreen {
+            from: &from,
+            to: "/home/alice/.local/share/orc-tui".into(),
+            total: 459_000_000,
+            free: Some(100_000_000_000),
+            copying: None,
+            cancelling: false,
+        };
+        let shown = text(&screen, 100, 30);
+        assert!(shown.contains("from the CD in /run/media/alice/OBJROM107 to /home/alice/.local/share/orc-tui"));
+        assert!(shown.contains("your own personal research and enjoyment"));
+        assert!(shown.contains("100.0 GB free there.") && shown.contains("Enter copy  Esc back"));
+
+        screen.free = Some(200_000_000);
+        let shown = text(&screen, 100, 30);
+        assert!(shown.contains("There isn't room: the copy needs 459 MB, and 200 MB is free there."));
+        assert!(!shown.contains("Enter copy"));
+
+        let progress = Arc::new(Progress::default());
+        screen.copying = Some((progress, Instant::now()));
+        let shown = text(&screen, 100, 30);
+        assert!(shown.contains("0 MB of 459 MB (0%)") && shown.contains("Esc cancel"));
+        for (w, h) in [(1, 1), (24, 8), (40, 12)] {
+            text(&screen, w, h);
+        }
+    }
+}
