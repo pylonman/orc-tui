@@ -131,6 +131,8 @@ enum Choice {
 #[derive(PartialEq, Debug)]
 enum Action {
     Open(String),
+    /// Mount the disc in this drive, then read it.
+    Mount(String),
     Quit,
     None,
 }
@@ -149,6 +151,8 @@ struct LocateScreen {
     cd: Option<PathBuf>,
     /// Discs in the drives without the data, to say why they aren't offered.
     other_discs: Vec<PathBuf>,
+    /// Linux: drives with a disc that isn't mounted yet (see `orc::unmounted_discs`).
+    unmounted: Vec<String>,
     /// Linux can't read CDs until the computer is restarted (see `orc::cds_need_restart`).
     restart_for_cds: bool,
     /// The folders searched at startup, as shown.
@@ -169,30 +173,33 @@ impl LocateScreen {
             opening: None,
             cd: None,
             other_discs: Vec::new(),
+            unmounted: Vec::new(),
             restart_for_cds: orc::cds_need_restart(),
             searched: data_search_folders(settings).map(|p| display_path(&p)).collect(),
             rows: Cell::new([None; 2]),
             pressed: None,
         };
-        screen.found_discs(orc::disc_folders());
+        screen.found_discs(orc::disc_folders(), orc::unmounted_discs());
         screen
     }
 
-    /// Takes in the discs now in the drives. Returns whether the screen changes.
-    fn found_discs(&mut self, discs: Vec<PathBuf>) -> bool {
+    /// Takes in the discs now in the drives, mounted and not. Returns whether the screen changes.
+    fn found_discs(&mut self, discs: Vec<PathBuf>, unmounted: Vec<String>) -> bool {
         let (with_data, without): (Vec<PathBuf>, Vec<PathBuf>) = discs.into_iter().partition(|d| orc::locate_title(d).is_some());
         let cd = with_data.into_iter().next();
-        if cd == self.cd && without == self.other_discs {
+        if cd == self.cd && without == self.other_discs && unmounted == self.unmounted {
             return false;
         }
+        // Something to read from the CD row: a CD with the data, or a disc to mount and look at.
+        let offer = |cd: &Option<PathBuf>, unmounted: &[String]| cd.is_some() || !unmounted.is_empty();
         // A CD just put in becomes the choice, unless a folder has been typed.
-        if cd.is_some() && self.cd.is_none() && !self.typed {
+        if offer(&cd, &unmounted) && !offer(&self.cd, &self.unmounted) && !self.typed {
             self.choice = Choice::Cd;
         }
-        if cd.is_none() {
+        if !offer(&cd, &unmounted) {
             self.choice = Choice::Folder;
         }
-        (self.cd, self.other_discs) = (cd, without);
+        (self.cd, self.other_discs, self.unmounted) = (cd, without, unmounted);
         true
     }
 
@@ -219,6 +226,7 @@ impl LocateScreen {
     fn activate(&mut self) -> Action {
         match (self.choice, &self.cd) {
             (Choice::Cd, Some(cd)) => Action::Open(cd.to_string_lossy().into_owned()),
+            (Choice::Cd, None) if !self.unmounted.is_empty() => Action::Mount(self.unmounted[0].clone()),
             (Choice::Cd, None) => {
                 self.message = Some(if self.restart_for_cds {
                     "Restart the computer to read CDs (see above), or enter a folder below.".into()
@@ -250,7 +258,7 @@ impl LocateScreen {
                         self.input.click(m.column);
                     }
                     // Without a CD, there's nothing to choose, so say so at once.
-                    Choice::Cd if self.choice == Choice::Cd || self.cd.is_none() => {
+                    Choice::Cd if self.choice == Choice::Cd || (self.cd.is_none() && self.unmounted.is_empty()) => {
                         self.choice = Choice::Cd;
                         return self.activate();
                     }
@@ -293,10 +301,13 @@ impl LocateScreen {
         let first_choice = rows.len();
         rows.extend(std::iter::repeat_n((String::new(), Style::default()), 2));
         rows.push((String::new(), Style::default()));
-        match &self.opening {
-            Some(place) => rows.push((format!("Opening {place}…"), theme.footer)),
-            None => rows.push((self.message.clone().unwrap_or_default(), theme.error)),
-        }
+        // Wrapped, as an error names a folder, which may be long.
+        let (note, style) = match (&self.opening, &self.message) {
+            (Some(place), _) => (format!("Opening {place}…"), theme.footer),
+            (None, Some(message)) => (message.clone(), theme.error),
+            (None, None) => (String::new(), theme.error),
+        };
+        rows.extend(wrap_plain(&note, width).into_iter().map(|l| (l, style)));
         rows.push((String::new(), Style::default()));
         rows.push(("Looked in:".into(), theme.footer));
         rows.extend(self.searched.iter().map(|p| (format!("  {p}"), theme.footer)));
@@ -317,6 +328,7 @@ impl LocateScreen {
             let detail = match (&self.cd, self.other_discs.first()) {
                 (Some(cd), _) => Span::raw(format!(" in {}", display_path(cd))),
                 (None, Some(other)) => Span::styled(format!("  The disc in {} isn't the ORC CD", display_path(other)), theme.footer),
+                (None, None) if !self.unmounted.is_empty() => Span::styled("  A disc is in the drive: Enter opens it", theme.footer),
                 (None, None) if self.restart_for_cds => Span::styled("  Restart the computer first", theme.footer),
                 (None, None) => Span::styled("  Insert the CD; ORC-TUI is watching for it", theme.footer),
             };
@@ -373,7 +385,7 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Setti
                 redraw = true;
             }
             was_there = there;
-            redraw |= screen.found_discs(orc::disc_folders());
+            redraw |= screen.found_discs(orc::disc_folders(), orc::unmounted_discs());
             next_check = Instant::now() + CHECK_EVERY;
         }
         if std::mem::take(&mut redraw) {
@@ -400,6 +412,27 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Setti
                 }
                 Err(msg) => screen.message = Some(msg),
             },
+            Action::Mount(device) => {
+                screen.opening = Some(format!("the disc in {device}"));
+                terminal.draw(|f| screen.render(f, theme))?;
+                screen.opening = None;
+                if let Err(why) = orc::mount_disc(&device) {
+                    screen.message =
+                        Some(format!("Couldn't open the disc: {why}. Open it in your file manager, and ORC-TUI will find it."));
+                    continue;
+                }
+                screen.found_discs(orc::disc_folders(), orc::unmounted_discs());
+                // Mounted: read it straight away if it's the ORC CD; if not, the CD row says so.
+                if let Some(cd) = screen.cd.clone() {
+                    match open_showing(terminal, &mut screen, theme, &cd.to_string_lossy())? {
+                        Ok(data) => {
+                            let _ = remember_data_folder(settings, &data.1);
+                            return Ok(Some(data));
+                        }
+                        Err(msg) => screen.message = Some(msg),
+                    }
+                }
+            }
             Action::None => {}
         }
     }
@@ -449,7 +482,7 @@ mod tests {
     #[test]
     fn without_a_cd_the_cd_choice_says_to_insert_it_and_typing_types_the_folder() {
         let mut screen = LocateScreen::new(&Settings::default());
-        screen.found_discs(Vec::new());
+        screen.found_discs(Vec::new(), Vec::new());
         screen.restart_for_cds = false;
         assert_eq!(screen.choice, Choice::Folder);
         assert_eq!(press(&mut screen, KeyCode::Up), Action::None);
@@ -469,24 +502,37 @@ mod tests {
     fn a_cd_put_in_becomes_the_choice_unless_a_folder_was_typed() {
         let cd = FakeCd::new("locate-cd");
         let mut screen = LocateScreen::new(&Settings::default());
-        screen.found_discs(Vec::new());
-        assert!(screen.found_discs(vec![cd.0.clone()]));
-        assert!(!screen.found_discs(vec![cd.0.clone()]), "nothing changed");
+        screen.found_discs(Vec::new(), Vec::new());
+        assert!(screen.found_discs(vec![cd.0.clone()], Vec::new()));
+        assert!(!screen.found_discs(vec![cd.0.clone()], Vec::new()), "nothing changed");
         assert_eq!(screen.choice, Choice::Cd);
         assert_eq!(press(&mut screen, KeyCode::Enter), Action::Open(cd.0.to_string_lossy().into_owned()));
         // Taken out again: back to the folder.
-        assert!(screen.found_discs(Vec::new()));
+        assert!(screen.found_discs(Vec::new(), Vec::new()));
         assert_eq!(screen.choice, Choice::Folder);
 
         let mut screen = LocateScreen::new(&Settings::default());
-        screen.found_discs(Vec::new());
+        screen.found_discs(Vec::new(), Vec::new());
         press(&mut screen, KeyCode::Char('/'));
-        screen.found_discs(vec![cd.0.clone()]);
+        screen.found_discs(vec![cd.0.clone()], Vec::new());
         assert_eq!(screen.choice, Choice::Folder);
         // A disc without the data isn't offered.
         let mut screen = LocateScreen::new(&Settings::default());
-        screen.found_discs(vec![std::env::temp_dir()]);
+        screen.found_discs(vec![std::env::temp_dir()], Vec::new());
         assert_eq!((screen.cd.as_ref(), screen.other_discs.len()), (None, 1));
+    }
+
+    #[test]
+    fn a_disc_not_yet_opened_is_offered_and_enter_opens_it() {
+        let mut screen = LocateScreen::new(&Settings::default());
+        screen.found_discs(Vec::new(), Vec::new());
+        assert!(screen.found_discs(Vec::new(), vec!["/dev/sr0".into()]));
+        assert_eq!(screen.choice, Choice::Cd);
+        assert_eq!(press(&mut screen, KeyCode::Enter), Action::Mount("/dev/sr0".into()));
+        // Once mounted, and it's the ORC CD, it's offered as usual and stays the choice.
+        let cd = FakeCd::new("locate-mounted");
+        assert!(screen.found_discs(vec![cd.0.clone()], Vec::new()));
+        assert_eq!(press(&mut screen, KeyCode::Enter), Action::Open(cd.0.to_string_lossy().into_owned()));
     }
 
     #[test]
@@ -494,7 +540,7 @@ mod tests {
         use ratatui::{backend::TestBackend, Terminal};
         let cd = FakeCd::new("locate-click");
         let mut screen = LocateScreen::new(&Settings::default());
-        screen.found_discs(vec![cd.0.clone()]);
+        screen.found_discs(vec![cd.0.clone()], Vec::new());
         screen.restart_for_cds = false;
         let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
         terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();
@@ -510,10 +556,10 @@ mod tests {
         assert_eq!(screen.choice, Choice::Cd);
         assert_eq!(click(&mut screen, cd_row, cd_row.x + 1), Action::Open(cd.0.to_string_lossy().into_owned()));
         // Without a CD, a click on its row says so.
-        screen.found_discs(Vec::new());
+        screen.found_discs(Vec::new(), Vec::new());
         assert_eq!(click(&mut screen, cd_row, cd_row.x + 1), Action::None);
         assert!(screen.message.as_deref().is_some_and(|m| m.starts_with("No CD")));
-        screen.found_discs(vec![cd.0.clone()]);
+        screen.found_discs(vec![cd.0.clone()], Vec::new());
         // Pressed on one row and let go on the other: nothing.
         let at = |kind, row: Rect| MouseEvent { kind, column: row.x + 1, row: row.y, modifiers: KeyModifiers::NONE };
         screen.on_mouse(at(MouseEventKind::Down(MouseButton::Left), folder_row));
@@ -525,7 +571,7 @@ mod tests {
     fn says_to_restart_when_linux_cant_read_cds() {
         use ratatui::{backend::TestBackend, Terminal};
         let mut screen = LocateScreen::new(&Settings::default());
-        screen.found_discs(Vec::new());
+        screen.found_discs(Vec::new(), Vec::new());
         screen.restart_for_cds = true;
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();
@@ -555,7 +601,7 @@ mod tests {
         let cd = FakeCd::new("locate-sizes");
         for with_cd in [false, true] {
             let mut screen = LocateScreen::new(&Settings::default());
-            screen.found_discs(if with_cd { vec![cd.0.clone()] } else { Vec::new() });
+            screen.found_discs(if with_cd { vec![cd.0.clone()] } else { Vec::new() }, Vec::new());
             screen.message = Some("No OBJ.aaa / CNT.IDX found in a very long folder name indeed".into());
             screen.restart_for_cds = true;
             for (w, h) in [(1, 1), (24, 8), (30, 10), (40, 12), (80, 24), (200, 60)] {

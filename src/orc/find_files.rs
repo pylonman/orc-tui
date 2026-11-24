@@ -293,6 +293,56 @@ pub fn disc_folders() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// On Linux, the CD and DVD drives (such as /dev/sr0) with a disc in them that isn't mounted:
+/// some desktops, such as KDE, open a disc only when it's clicked in the file manager.
+/// Elsewhere, none: Windows and macOS open discs by themselves.
+pub fn unmounted_discs() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mounts = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+        let mounted: Vec<&str> = mounts.lines().filter_map(|l| l.split(' ').next()).collect();
+        let mut drives: Vec<String> = fs::read_dir("/sys/block")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("sr"))
+            // A drive's size is 0 while it has no disc.
+            .filter(|name| {
+                fs::read_to_string(format!("/sys/block/{name}/size")).is_ok_and(|s| s.trim().parse::<u64>().is_ok_and(|n| n > 0))
+            })
+            .map(|name| format!("/dev/{name}"))
+            .filter(|device| !mounted.contains(&device.as_str()))
+            .collect();
+        drives.sort();
+        return drives;
+    }
+    #[allow(unreachable_code)]
+    Vec::new()
+}
+
+/// Mounts the disc in `device` (from `unmounted_discs`) as the file manager does, with
+/// udisksctl, which doesn't ask for a password for a disc on most desktops. On failure, the reason.
+pub fn mount_disc(device: &str) -> Result<(), String> {
+    let output = std::process::Command::new("udisksctl")
+        .args(["mount", "--no-user-interaction", "--block-device", device])
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "udisksctl isn't installed".to_string()
+            } else {
+                format!("couldn't run udisksctl: {e}")
+            }
+        })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let error = String::from_utf8_lossy(&output.stderr);
+    // udisksctl's errors read "Error mounting /dev/sr0: GDBus.Error:<name>: <reason>".
+    let reason = error.trim().rsplit(": ").next().unwrap_or_default();
+    Err(if reason.is_empty() { "udisksctl failed".into() } else { reason.trim_end_matches('.').to_string() })
+}
+
 /// Whether Linux can't read CDs until the computer is restarted: its kernel was updated after it
 /// started, which removes the running kernel's modules, so the CD drive's driver (sr_mod) or the
 /// CD file system (iso9660), if not already loaded, can't be. Elsewhere, false.
