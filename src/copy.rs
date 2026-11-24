@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// The files copied, under the names they're given in the copy, small one first.
 const FILES: [&str; 2] = ["CNT.IDX", "OBJ.aaa"];
 
-/// How much is read from the CD at a time, and so how often progress and cancelling are checked.
-const CHUNK: usize = 1 << 20;
+/// How much is read from the CD at a time, and so how often progress and cancelling are checked:
+/// while a CD spins up, a read this size can take most of a second.
+const CHUNK: usize = 256 << 10;
 
 /// A copy's progress, shared between the thread copying and the screen showing it.
 #[derive(Default)]
