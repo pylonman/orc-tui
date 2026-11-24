@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use super::{APP_NAME, Browser, Overlay, Status};
 use super::input::closes;
+use super::copy_screen::{copy_screen, Copied};
 use super::mouse::Target;
 use super::options::{options_menu, Opt, Prefs};
 use super::theme::Theme;
@@ -56,12 +57,13 @@ pub(super) fn remember_data_folder(settings: &mut Settings, loc: &TitleLocation)
 }
 
 /// Folders searched for the data at startup: the one chosen last time (with no source), then the
-/// usual places, with why each is searched. Each folder appears once, though e.g. the current and
+/// folder ORC-TUI copies the CD to, then the usual places, with why each is searched. Each folder appears once, though e.g. the current and
 /// the program's folder are often the same.
 pub(super) fn data_search_folders(settings: &Settings) -> impl Iterator<Item = (PathBuf, Option<Source>)> {
     let mut seen = Vec::new();
     let saved = settings.data_folder().map(|f| (PathBuf::from(f), None));
-    saved.into_iter().chain(orc::default_search_folders().map(|(p, s)| (p, Some(s)))).filter(move |(p, _)| {
+    let copy = crate::settings::data_dir().map(|d| (d, Some(Source::Copy)));
+    saved.into_iter().chain(copy).chain(orc::default_search_folders().map(|(p, s)| (p, Some(s)))).filter(move |(p, _)| {
         let new = !seen.contains(p);
         if new {
             seen.push(p.clone());
@@ -83,6 +85,7 @@ pub(super) fn found_reason(source: &Source) -> String {
         Setup::CrossOver(bottle) => format!("the registry of CrossOver bottle \"{bottle}\""),
     };
     match source {
+        Source::Copy => "It's where ORC-TUI copies the CD to.".into(),
         Source::CurrentFolder => "It's the folder ORC-TUI was started from.".into(),
         Source::ProgramFolder => "It's the folder the ORC-TUI program is in.".into(),
         Source::DefaultInstall(setup) => format!("It's where the CD's setup installs the original viewer{}.", under(setup)),
@@ -92,12 +95,18 @@ pub(super) fn found_reason(source: &Source) -> String {
 }
 
 impl Browser<'_> {
-    /// Keys in the data-folder prompt: Enter opens the folder (the app then switches to it), Esc
-    /// goes back to the options menu.
+    /// Keys in the data-folder prompt: Enter opens the folder (the app then switches to it), Tab
+    /// copies the CD the data is read from to this computer, if it's read from a CD, and Esc goes
+    /// back to the options menu.
     pub(super) fn on_data_folder_key(&mut self, k: KeyEvent) {
-        let Some(Overlay::DataFolder { input, message }) = &mut self.overlay else { return };
+        let Some(Overlay::DataFolder { input, message, on_cd }) = &mut self.overlay else { return };
         match k.code {
             KeyCode::Esc => self.overlay = Some(options_menu(Opt::DataFolder)),
+            KeyCode::Tab if *on_cd => {
+                // This browser is dropped for the copy screen, so write down the reading place now.
+                self.save_place();
+                self.copy_cd = true;
+            }
             KeyCode::Enter => match open_data(&input.text) {
                 Ok(data) => {
                     // This browser is dropped on the switch, so write down the reading place now.
@@ -155,9 +164,10 @@ impl Browser<'_> {
     }
 
     pub(super) fn render_data_folder(&self, f: &mut Frame, area: Rect, theme: &Theme) {
-        let Some(Overlay::DataFolder { input, message }) = &self.overlay else { return };
+        let Some(Overlay::DataFolder { input, message, on_cd }) = &self.overlay else { return };
         let width = usize::from(area.width).saturating_sub(4).clamp(56, 80);
-        let inner = self.popup(f, area, "Data folder", "Enter open · Esc cancel", width, 7);
+        let (hint, height) = if *on_cd { ("Enter open · Tab copy the CD · Esc cancel", 8) } else { ("Enter open · Esc cancel", 7) };
+        let inner = self.popup(f, area, "Data folder", hint, width, height);
         input.render(f, row_rect(inner, 1), "  Folder: ", theme.popup.patch(theme.header), theme.popup, true);
         self.clicks.add(row_rect(inner, 1), Target::Text);
         if let Some(msg) = message {
@@ -165,6 +175,10 @@ impl Browser<'_> {
         }
         let help = "  The folder containing OBJ.aaa and CNT.IDX; ~ is your home folder.";
         f.render_widget(Paragraph::new(help).style(theme.popup.patch(theme.footer)), row_rect(inner, 4));
+        if *on_cd {
+            let copy = "  Tab copies the CD to this computer, so it isn't needed to read.";
+            f.render_widget(Paragraph::new(copy).style(theme.popup.patch(theme.footer)), row_rect(inner, 5));
+        }
     }
 }
 
@@ -182,19 +196,28 @@ pub(super) fn on_disc(folder: &Path, discs: &[PathBuf]) -> bool {
 /// Shown when Linux can't read CDs until the computer is restarted.
 const RESTART_FOR_CDS: &str = "Linux can't read CDs until the computer is restarted: its kernel was updated since the computer started, so the CD drive's driver can't be loaded.";
 
-/// The choices on the locate screen, top to bottom.
+/// The choices on the locate screen.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Choice {
     Cd,
+    Copy,
     Folder,
 }
+
+/// The choices, top to bottom.
+const CHOICES: [Choice; 3] = [Choice::Cd, Choice::Copy, Choice::Folder];
 
 /// What a key or click on the locate screen asks for.
 #[derive(PartialEq, Debug)]
 enum Action {
     Open(String),
-    /// Mount the disc in this drive, then read it.
-    Mount(String),
+    /// Copy the CD in this folder to this computer, and read the copy.
+    Copy(PathBuf),
+    /// Mount the disc in this drive, then read it, or copy it.
+    Mount {
+        device: String,
+        then_copy: bool,
+    },
     Quit,
     None,
 }
@@ -219,8 +242,8 @@ struct LocateScreen {
     restart_for_cds: bool,
     /// The folders searched at startup, as shown.
     searched: Vec<String>,
-    /// The two choices' rows on screen, for clicks; set while drawing.
-    rows: Cell<[Option<Rect>; 2]>,
+    /// The choices' rows on screen, for clicks; set while drawing.
+    rows: Cell<[Option<Rect>; 3]>,
     /// The choice a left button press was on, so letting go there clicks it.
     pressed: Option<Choice>,
 }
@@ -238,7 +261,7 @@ impl LocateScreen {
             unmounted: Vec::new(),
             restart_for_cds: orc::cds_need_restart(),
             searched: data_search_folders(settings).map(|(p, _)| display_path(&p)).collect(),
-            rows: Cell::new([None; 2]),
+            rows: Cell::new([None; 3]),
             pressed: None,
         };
         screen.found_discs(orc::disc_folders(), orc::unmounted_discs());
@@ -271,11 +294,14 @@ impl LocateScreen {
         match k.code {
             KeyCode::Esc => return Action::Quit,
             _ if ctrl_c => return Action::Quit,
-            KeyCode::Up | KeyCode::BackTab => self.choice = Choice::Cd,
-            KeyCode::Down | KeyCode::Tab => self.choice = Choice::Folder,
+            KeyCode::Up | KeyCode::BackTab | KeyCode::Down | KeyCode::Tab => {
+                let at = CHOICES.iter().position(|&c| c == self.choice).unwrap_or(0);
+                let up = matches!(k.code, KeyCode::Up | KeyCode::BackTab);
+                self.choice = CHOICES[if up { at.saturating_sub(1) } else { (at + 1).min(CHOICES.len() - 1) }];
+            }
             KeyCode::Enter => return self.activate(),
-            // Typing while the CD is chosen types the folder; other editing keys do nothing.
-            _ if self.choice == Choice::Cd && !(matches!(k.code, KeyCode::Char(_)) && types_char(&k)) => {}
+            // Typing while a CD choice is chosen types the folder; other editing keys do nothing.
+            _ if self.choice != Choice::Folder && !(matches!(k.code, KeyCode::Char(_)) && types_char(&k)) => {}
             _ => {
                 self.choice = Choice::Folder;
                 self.typed |= self.input.edit(&k);
@@ -288,8 +314,11 @@ impl LocateScreen {
     fn activate(&mut self) -> Action {
         match (self.choice, &self.cd) {
             (Choice::Cd, Some(cd)) => Action::Open(cd.to_string_lossy().into_owned()),
-            (Choice::Cd, None) if !self.unmounted.is_empty() => Action::Mount(self.unmounted[0].clone()),
-            (Choice::Cd, None) => {
+            (Choice::Copy, Some(cd)) => Action::Copy(cd.clone()),
+            (Choice::Cd | Choice::Copy, None) if !self.unmounted.is_empty() => {
+                Action::Mount { device: self.unmounted[0].clone(), then_copy: self.choice == Choice::Copy }
+            }
+            (Choice::Cd | Choice::Copy, None) => {
                 self.message = Some(if self.restart_for_cds {
                     "Restart the computer to read CDs (see above), or enter a folder below.".into()
                 } else {
@@ -304,9 +333,9 @@ impl LocateScreen {
     /// A left click chooses a row and lets go of it on the same row; a click on the chosen row opens
     /// it, and a click in the folder box also moves its cursor.
     fn on_mouse(&mut self, m: MouseEvent) -> Action {
-        let at = |rows: [Option<Rect>; 2]| {
+        let at = |rows: [Option<Rect>; 3]| {
             let pos = Position::new(m.column, m.row);
-            [Choice::Cd, Choice::Folder].into_iter().zip(rows).find(|(_, r)| r.is_some_and(|r| r.contains(pos))).map(|(c, _)| c)
+            CHOICES.into_iter().zip(rows).find(|(_, r)| r.is_some_and(|r| r.contains(pos))).map(|(c, _)| c)
         };
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => self.pressed = at(self.rows.get()),
@@ -320,11 +349,11 @@ impl LocateScreen {
                         self.input.click(m.column);
                     }
                     // Without a CD, there's nothing to choose, so say so at once.
-                    Choice::Cd if self.choice == Choice::Cd || (self.cd.is_none() && self.unmounted.is_empty()) => {
-                        self.choice = Choice::Cd;
+                    cd_choice if self.choice == cd_choice || (self.cd.is_none() && self.unmounted.is_empty()) => {
+                        self.choice = cd_choice;
                         return self.activate();
                     }
-                    Choice::Cd => self.choice = Choice::Cd,
+                    cd_choice => self.choice = cd_choice,
                 }
             }
             _ => {}
@@ -354,14 +383,14 @@ impl LocateScreen {
             ),
         }
         para(
-            "Read them from the CD, or enter the folder they were copied to. ORC-TUI remembers your choice for next time.",
+            "Read them from the CD, copy them to this computer so the CD isn't needed, or enter the folder they were copied to. ORC-TUI remembers your choice for next time.",
             Style::default(),
         );
         if self.restart_for_cds && self.cd.is_none() {
             para(RESTART_FOR_CDS, theme.error);
         }
         let first_choice = rows.len();
-        rows.extend(std::iter::repeat_n((String::new(), Style::default()), 2));
+        rows.extend(std::iter::repeat_n((String::new(), Style::default()), CHOICES.len()));
         rows.push((String::new(), Style::default()));
         // Wrapped, as an error names a folder, which may be long.
         let (note, style) = match (&self.opening, &self.message) {
@@ -374,14 +403,14 @@ impl LocateScreen {
         rows.push(("Looked in:".into(), theme.footer));
         rows.extend(self.searched.iter().map(|p| (format!("  {p}"), theme.footer)));
         for (i, (text, style)) in rows.iter().enumerate().take(usize::from(column.height)) {
-            if !(first_choice..first_choice + 2).contains(&i) {
+            if !(first_choice..first_choice + CHOICES.len()).contains(&i) {
                 f.render_widget(Paragraph::new(text.as_str()).style(*style), row_rect(column, i));
             }
         }
 
         let row = |i: usize| (first_choice + i < usize::from(column.height)).then(|| row_rect(column, first_choice + i));
-        let (cd_row, folder_row) = (row(0), row(1));
-        self.rows.set([cd_row, folder_row]);
+        let (cd_row, copy_row, folder_row) = (row(0), row(1), row(2));
+        self.rows.set([cd_row, copy_row, folder_row]);
         let label = |choice: Choice, text: &str| {
             let chosen = self.choice == choice;
             Span::styled(format!("{} {text}", if chosen { '▸' } else { ' ' }), if chosen { theme.selected } else { theme.header })
@@ -395,6 +424,11 @@ impl LocateScreen {
                 (None, None) => Span::styled("  Insert the CD; ORC-TUI is watching for it", theme.footer),
             };
             let line = Line::from(vec![label(Choice::Cd, "Read from the CD"), detail]);
+            f.render_widget(Paragraph::new(line), area);
+        }
+        if let Some(area) = copy_row {
+            let detail = if self.cd.is_some() { "  and read it from there, without the CD" } else { "" };
+            let line = Line::from(vec![label(Choice::Copy, "Copy the CD to this computer"), Span::styled(detail, theme.footer)]);
             f.render_widget(Paragraph::new(line), area);
         }
         if let Some(area) = folder_row {
@@ -420,6 +454,32 @@ fn open_showing(
     terminal.draw(|f| screen.render(f, theme))?;
     screen.opening = None;
     Ok(open_data(folder))
+}
+
+/// Copies the CD in `cd` to this computer on the copy screen and returns the copy, opened and
+/// remembered; or, if it's cancelled or fails, nothing (saying why on `screen`).
+fn copy_cd(
+    terminal: &mut DefaultTerminal,
+    theme: &Theme,
+    settings: &mut Settings,
+    screen: &mut LocateScreen,
+    cd: &Path,
+) -> io::Result<Option<(Title, TitleLocation)>> {
+    let Some(from) = orc::locate_title(cd) else {
+        screen.message = Some(format!("No OBJ.aaa / CNT.IDX found in {} any more", display_path(cd)));
+        return Ok(None);
+    };
+    Ok(match copy_screen(terminal, theme, &from)? {
+        Copied::Done(data) => {
+            let _ = remember_data_folder(settings, &data.1);
+            Some(*data)
+        }
+        Copied::Cancelled => None,
+        Copied::Failed(why) => {
+            screen.message = Some(why);
+            None
+        }
+    })
 }
 
 /// Shown when the data can't be found: offers a CD with the data, if one is in a drive, and asks
@@ -474,7 +534,12 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Setti
                 }
                 Err(msg) => screen.message = Some(msg),
             },
-            Action::Mount(device) => {
+            Action::Copy(cd) => {
+                if let Some(data) = copy_cd(terminal, theme, settings, &mut screen, &cd)? {
+                    return Ok(Some(data));
+                }
+            }
+            Action::Mount { device, then_copy } => {
                 screen.opening = Some(format!("the disc in {device}"));
                 terminal.draw(|f| screen.render(f, theme))?;
                 screen.opening = None;
@@ -484,8 +549,14 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &mut Setti
                     continue;
                 }
                 screen.found_discs(orc::disc_folders(), orc::unmounted_discs());
-                // Mounted: read it straight away if it's the ORC CD; if not, the CD row says so.
+                // Mounted: read or copy it straight away if it's the ORC CD; if not, the CD row says so.
                 if let Some(cd) = screen.cd.clone() {
+                    if then_copy {
+                        if let Some(data) = copy_cd(terminal, theme, settings, &mut screen, &cd)? {
+                            return Ok(Some(data));
+                        }
+                        continue;
+                    }
                     match open_showing(terminal, &mut screen, theme, &cd.to_string_lossy())? {
                         Ok(data) => {
                             let _ = remember_data_folder(settings, &data.1);
@@ -509,12 +580,12 @@ mod tests {
     fn a_folder_without_data_says_so_until_the_next_key() {
         let title = Title::empty();
         let mut b = browser(&title, Vec::new());
-        b.overlay = Some(Overlay::DataFolder { input: TextInput::new("no-orc-data-here"), message: None });
+        b.overlay = Some(Overlay::DataFolder { input: TextInput::new("no-orc-data-here"), message: None, on_cd: false });
         b.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(b.reload.is_none());
         assert!(matches!(&b.overlay, Some(Overlay::DataFolder { message: Some(m), .. }) if m.starts_with("No OBJ.aaa")));
         b.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
-        assert!(matches!(&b.overlay, Some(Overlay::DataFolder { input, message: None }) if input.text == "no-orc-data-herex"));
+        assert!(matches!(&b.overlay, Some(Overlay::DataFolder { input, message: None, .. }) if input.text == "no-orc-data-herex"));
     }
 
     /// A folder holding (empty) OBJ.aaa and CNT.IDX, standing for a CD; removed when dropped.
@@ -547,7 +618,13 @@ mod tests {
         screen.found_discs(Vec::new(), Vec::new());
         screen.restart_for_cds = false;
         assert_eq!(screen.choice, Choice::Folder);
+        // Up goes through the copy choice to the CD, and stops there.
         assert_eq!(press(&mut screen, KeyCode::Up), Action::None);
+        assert_eq!(screen.choice, Choice::Copy);
+        assert_eq!(press(&mut screen, KeyCode::Enter), Action::None);
+        assert!(screen.message.as_deref().is_some_and(|m| m.starts_with("No CD")));
+        press(&mut screen, KeyCode::Up);
+        press(&mut screen, KeyCode::Up);
         assert_eq!(screen.choice, Choice::Cd);
         assert_eq!(press(&mut screen, KeyCode::Enter), Action::None);
         assert!(screen.message.as_deref().is_some_and(|m| m.starts_with("No CD")));
@@ -590,7 +667,10 @@ mod tests {
         screen.found_discs(Vec::new(), Vec::new());
         assert!(screen.found_discs(Vec::new(), vec!["/dev/sr0".into()]));
         assert_eq!(screen.choice, Choice::Cd);
-        assert_eq!(press(&mut screen, KeyCode::Enter), Action::Mount("/dev/sr0".into()));
+        assert_eq!(press(&mut screen, KeyCode::Enter), Action::Mount { device: "/dev/sr0".into(), then_copy: false });
+        press(&mut screen, KeyCode::Down);
+        assert_eq!(press(&mut screen, KeyCode::Enter), Action::Mount { device: "/dev/sr0".into(), then_copy: true });
+        press(&mut screen, KeyCode::Up);
         // Once mounted, and it's the ORC CD, it's offered as usual and stays the choice.
         let cd = FakeCd::new("locate-mounted");
         assert!(screen.found_discs(vec![cd.0.clone()], Vec::new()));
@@ -606,7 +686,7 @@ mod tests {
         screen.restart_for_cds = false;
         let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
         terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();
-        let [Some(cd_row), Some(folder_row)] = screen.rows.get() else { panic!("both rows drawn") };
+        let [Some(cd_row), Some(copy_row), Some(folder_row)] = screen.rows.get() else { panic!("all rows drawn") };
         let click = |screen: &mut LocateScreen, row: Rect, column: u16| {
             let at = |kind| MouseEvent { kind, column, row: row.y, modifiers: KeyModifiers::NONE };
             screen.on_mouse(at(MouseEventKind::Down(MouseButton::Left)));
@@ -617,6 +697,9 @@ mod tests {
         assert_eq!(click(&mut screen, cd_row, cd_row.x + 1), Action::None);
         assert_eq!(screen.choice, Choice::Cd);
         assert_eq!(click(&mut screen, cd_row, cd_row.x + 1), Action::Open(cd.0.to_string_lossy().into_owned()));
+        assert_eq!(click(&mut screen, copy_row, copy_row.x + 1), Action::None);
+        assert_eq!(click(&mut screen, copy_row, copy_row.x + 1), Action::Copy(cd.0.clone()));
+        screen.choice = Choice::Cd;
         // Without a CD, a click on its row says so.
         screen.found_discs(Vec::new(), Vec::new());
         assert_eq!(click(&mut screen, cd_row, cd_row.x + 1), Action::None);
@@ -671,6 +754,19 @@ mod tests {
                 terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn tab_in_the_data_folder_prompt_copies_the_cd_only_when_reading_from_one() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        b.overlay = Some(Overlay::DataFolder { input: TextInput::new("x"), message: None, on_cd: false });
+        b.on_key(tab);
+        assert!(!b.copy_cd);
+        b.overlay = Some(Overlay::DataFolder { input: TextInput::new("x"), message: None, on_cd: true });
+        b.on_key(tab);
+        assert!(b.copy_cd);
     }
 
     #[test]

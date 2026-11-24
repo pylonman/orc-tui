@@ -59,6 +59,28 @@ pub fn config_dir() -> Option<PathBuf> {
     Some(DIR.with(PathBuf::clone))
 }
 
+/// The folder the CD's data files are copied to (see `copy`), or None if it can't be determined:
+/// `$XDG_DATA_HOME/orc-tui`, else `~/.local/share/orc-tui` on Linux and other Unix;
+/// `~/Library/Application Support/orc-tui` on macOS; `%LOCALAPPDATA%\orc-tui` on Windows.
+#[cfg(not(test))]
+pub fn data_dir() -> Option<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let dir = if cfg!(windows) {
+        env("LOCALAPPDATA")?
+    } else if cfg!(target_os = "macos") {
+        env("HOME")?.join("Library/Application Support")
+    } else {
+        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share")))?
+    };
+    Some(dir.join(APP))
+}
+
+/// For tests, a folder next to the test's own config folder (see `config_dir`).
+#[cfg(test)]
+pub fn data_dir() -> Option<PathBuf> {
+    Some(config_dir()?.with_file_name("orc-tui-data"))
+}
+
 /// Location of the settings file, or None if no config folder can be determined.
 pub fn path() -> Option<PathBuf> {
     Some(config_dir()?.join("settings.toml"))

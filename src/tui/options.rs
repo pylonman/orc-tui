@@ -218,7 +218,8 @@ impl Browser<'_> {
             Opt::Ruler if activate || left || right => self.toggle_ruler(),
             Opt::HidePageMarkers if activate || left || right => self.toggle_page_markers(),
             Opt::DataFolder if activate || right => {
-                self.overlay = Some(Overlay::DataFolder { input: TextInput::new(&self.data_folder), message: None });
+                let on_cd = super::locate::on_disc(&self.data_path, &crate::orc::disc_folders());
+                self.overlay = Some(Overlay::DataFolder { input: TextInput::new(&self.data_folder), message: None, on_cd });
             }
             Opt::About if activate || right => self.open_about(true),
             _ if matches!(k.code, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q' | 'o' | 'O')) => {

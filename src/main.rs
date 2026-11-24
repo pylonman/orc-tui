@@ -21,6 +21,7 @@
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod bookmarks;
+mod copy;
 mod layout;
 mod orc;
 mod search;

@@ -1,0 +1,201 @@
+//! Copying the CD's data files (OBJ.aaa and CNT.IDX) to this computer, so the CD isn't needed to
+//! read. The copy runs on its own thread and reports its progress through `Progress`, which can
+//! also cancel it.
+
+use crate::orc::{self, TitleLocation};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// The files copied, under the names they're given in the copy, small one first.
+const FILES: [&str; 2] = ["CNT.IDX", "OBJ.aaa"];
+
+/// How much is read from the CD at a time, and so how often progress and cancelling are checked.
+const CHUNK: usize = 1 << 20;
+
+/// A copy's progress, shared between the thread copying and the screen showing it.
+#[derive(Default)]
+pub struct Progress {
+    copied: AtomicU64,
+    cancel: AtomicBool,
+}
+
+impl Progress {
+    /// Bytes copied so far.
+    pub fn copied(&self) -> u64 {
+        self.copied.load(Ordering::Relaxed)
+    }
+
+    /// Asks the copy to stop; it deletes what it had copied and fails with `ErrorKind::Interrupted`.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The two files in `from`, in the order of `FILES`.
+fn sources(from: &TitleLocation) -> [&Path; 2] {
+    [&from.index, &from.title]
+}
+
+/// The size of the files to copy, in bytes.
+pub fn total_size(from: &TitleLocation) -> io::Result<u64> {
+    sources(from).iter().map(|p| fs::metadata(p).map(|m| m.len())).sum()
+}
+
+/// The space free in `dir` for new files, in bytes, if it can be found out. A folder that doesn't
+/// exist yet counts as the nearest one above it that does.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    let dir = dir.ancestors().find(|d| d.is_dir())?;
+    #[cfg(windows)]
+    return windows::free_space(dir);
+    #[cfg(not(windows))]
+    {
+        // POSIX df: a header line, then "<file system> <blocks> <used> <available> <capacity> <mounted on>" in KiB.
+        let output = std::process::Command::new("df").arg("-Pk").arg(dir).output().ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let available: u64 = text.lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()?;
+        Some(available * 1024)
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, free_to_caller: *mut u64, total: *mut u64, total_free: *mut u64) -> i32;
+    }
+
+    pub(super) fn free_space(dir: &Path) -> Option<u64> {
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: `wide` is NUL-terminated and outlives the call; `free` is a valid u64 to write,
+        // and the other two outputs may be null.
+        let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(free)
+    }
+}
+
+/// A file being written: deleted when dropped unless kept, so a failed or cancelled copy leaves
+/// nothing behind.
+struct Partial(PathBuf);
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+}
+
+/// Copies `from` to `to` in chunks, adding to `progress` as it goes, and flushes it to disk.
+fn copy_file(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
+    let mut source = fs::File::open(from)?;
+    let mut target = fs::File::create(to)?;
+    let mut buffer = vec![0; CHUNK];
+    loop {
+        if progress.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let n = match source.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        target.write_all(&buffer[..n])?;
+        progress.copied.fetch_add(n as u64, Ordering::Relaxed);
+    }
+    target.sync_all()
+}
+
+/// Copies OBJ.aaa and CNT.IDX from `from` into the folder `to` (made if need be), under those names.
+/// Each is written under a temporary name and checked for size; only when both are complete do
+/// they take their real names, replacing any earlier copy. Returns where they are.
+pub fn copy_data(from: &TitleLocation, to: &Path, progress: &Progress) -> io::Result<TitleLocation> {
+    fs::create_dir_all(to)?;
+    let mut partials = Vec::new();
+    for (source, name) in sources(from).into_iter().zip(FILES) {
+        let partial = Partial(to.join(format!("{name}.part")));
+        copy_file(source, &partial.0, progress)?;
+        let (want, got) = (fs::metadata(source)?.len(), fs::metadata(&partial.0)?.len());
+        if want != got {
+            return Err(io::Error::other(format!("{name} came out {got} bytes long instead of {want}")));
+        }
+        partials.push((partial, to.join(name)));
+    }
+    for (mut partial, target) in partials {
+        fs::rename(&partial.0, &target)?;
+        // Renamed: nothing left to delete.
+        partial.0 = PathBuf::new();
+    }
+    orc::locate_title(to).ok_or_else(|| io::Error::other("the copied files can't be found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder with made-up OBJ.aaa and CNT.IDX, named in lower case as on the CD, standing for
+    /// a CD; removed when dropped.
+    struct FakeCd(PathBuf);
+
+    impl FakeCd {
+        fn new(name: &str, size: usize) -> FakeCd {
+            let dir = std::env::temp_dir().join(format!("orc-tui-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("obj.aaa"), (0..size).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
+            fs::write(dir.join("cnt.idx"), "contents").unwrap();
+            FakeCd(dir)
+        }
+    }
+
+    impl Drop for FakeCd {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn copies_both_files_under_their_usual_names() {
+        // Over two chunks, so it's read in pieces.
+        let cd = FakeCd::new("copy-from", 2 * CHUNK + 123);
+        let from = orc::locate_title(&cd.0).unwrap();
+        let to = crate::settings::data_dir().unwrap();
+        let progress = Progress::default();
+        let copied = copy_data(&from, &to, &progress).unwrap();
+        assert_eq!(copied.title, to.join("OBJ.aaa"));
+        assert_eq!(copied.index, to.join("CNT.IDX"));
+        assert_eq!(fs::read(&copied.title).unwrap(), fs::read(&from.title).unwrap());
+        assert_eq!(fs::read(&copied.index).unwrap(), b"contents");
+        assert_eq!(progress.copied(), total_size(&from).unwrap());
+        let mut left: Vec<String> = fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["CNT.IDX", "OBJ.aaa"]);
+        // Copying again replaces the earlier copy.
+        assert!(copy_data(&from, &to, &Progress::default()).is_ok());
+    }
+
+    #[test]
+    fn a_cancelled_copy_leaves_nothing() {
+        let cd = FakeCd::new("copy-cancel", 1000);
+        let from = orc::locate_title(&cd.0).unwrap();
+        let to = crate::settings::data_dir().unwrap();
+        let progress = Progress::default();
+        progress.cancel();
+        let error = copy_data(&from, &to, &progress).err().expect("cancelled");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn knows_the_free_space() {
+        // Also for a folder that doesn't exist yet, from the one above it.
+        let missing = std::env::temp_dir().join("orc-tui-no-such-folder").join("below");
+        assert!(free_space(&missing).is_some_and(|n| n > 0));
+    }
+}
