@@ -69,6 +69,22 @@ fn time_left(remaining: u64, recent: &VecDeque<(Instant, u64)>) -> Option<String
     })
 }
 
+/// The screen while the sizes of the files on the CD in `from` are found.
+fn render_reading(f: &mut Frame, theme: &Theme, from: &TitleLocation) {
+    if too_small(f, theme.base) {
+        return;
+    }
+    let (body, _) = draw_frame(f, &format!("{APP_NAME} · Copy the CD to this computer"), theme);
+    let width = usize::from(body.width).saturating_sub(4).min(MAX_PROSE_WIDTH);
+    let text = format!("Reading the CD in {} …", display_path(from.title.parent().unwrap_or(&from.title)));
+    for (i, line) in wrap_plain(&text, width).iter().enumerate().take(usize::from(body.height.saturating_sub(1))) {
+        f.render_widget(
+            Paragraph::new(line.as_str()),
+            row_rect(Rect::new(body.x + 2, body.y + 1, width as u16, body.height.saturating_sub(1)), i),
+        );
+    }
+}
+
 struct CopyScreen<'a> {
     from: &'a TitleLocation,
     /// The folder the files are copied to.
@@ -191,6 +207,8 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
     let Some(to) = crate::settings::data_dir() else {
         return Ok(Copied::Failed("ORC-TUI can't tell where to put the copy: there's no home folder.".into()));
     };
+    // Finding the sizes reads the CD, which takes a moment or two if it has to spin up.
+    terminal.draw(|f| render_reading(f, theme, from))?;
     let title_length = orc::needed_length(&from.title);
     let (whole, just_data) = match (copy::total_size(from, None), title_length.map(|l| copy::total_size(from, Some(l)))) {
         (Ok(whole), Some(Ok(small))) => (whole, title_length.map(|l| (l, small))),
@@ -308,6 +326,21 @@ mod tests {
         terminal.draw(|f| screen.render(f, &theme)).unwrap();
         let buffer = terminal.backend().buffer();
         (0..h).map(|y| (0..w).map(|x| buffer[(x, y)].symbol()).collect::<String>().trim().to_string()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn says_it_is_reading_the_cd_before_the_sizes_are_known() {
+        let from = TitleLocation {
+            title: Path::new("/run/media/alice/OBJROM107/obj.aaa").into(),
+            index: Path::new("/run/media/alice/OBJROM107/cnt.idx").into(),
+        };
+        let theme = Prefs::load(&Settings::default()).current_theme().clone();
+        for (w, h) in [(100, 30), (20, 5), (1, 1)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal.draw(|f| render_reading(f, &theme, &from)).unwrap();
+            let shown: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+            assert_eq!(shown.contains("Reading the CD in /run/media/alice/OBJROM107 …"), w == 100);
+        }
     }
 
     #[test]
