@@ -43,7 +43,7 @@ pub fn config_dir() -> Option<PathBuf> {
 }
 
 /// Tests save settings and bookmarks too, so they get a folder under `target/` instead of the
-/// user's. Each test has its own, emptied when the test first uses it: libtest runs each test on
+/// user's. Each test has its own (with `data_dir` beside it), emptied when the test first uses it: libtest runs each test on
 /// a thread named after it, so tests running side by side don't see each other's files, nor
 /// files left from an earlier run.
 #[cfg(test)]
@@ -51,9 +51,9 @@ pub fn config_dir() -> Option<PathBuf> {
     thread_local! {
         static DIR: PathBuf = {
             let test = std::thread::current().name().unwrap_or("unnamed").replace("::", ".");
-            let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/test-config")).join(test).join(APP);
+            let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/test-config")).join(test);
             let _ = fs::remove_dir_all(&dir);
-            dir
+            dir.join(APP)
         };
     }
     Some(DIR.with(PathBuf::clone))

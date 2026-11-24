@@ -3,11 +3,12 @@
 
 use crate::copy::{self, Progress};
 use crate::orc::{self, Title, TitleLocation};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use ratatui::layout::Rect;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::widgets::Paragraph;
 use ratatui::{DefaultTerminal, Frame};
+use std::cell::Cell;
 use std::io;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -104,6 +105,8 @@ struct CopyScreen<'a> {
     recent: VecDeque<(Instant, u64)>,
     /// Esc was pressed while copying: waiting for the copy to stop and clean up.
     cancelling: bool,
+    /// Where the choices were last drawn (just the data, everything), for clicks.
+    choice_rows: Cell<[Option<Rect>; 2]>,
 }
 
 impl CopyScreen<'_> {
@@ -140,7 +143,8 @@ impl CopyScreen<'_> {
         let width = usize::from(body.width).saturating_sub(4).min(MAX_PROSE_WIDTH);
         let column = Rect::new(body.x + 2, body.y + 1, width as u16, body.height.saturating_sub(1));
         let mut rows: Vec<(String, Style)> = Vec::new();
-        let mut para = |text: &str, style: Style| {
+        // A paragraph and the blank line after it.
+        let para = |rows: &mut Vec<(String, Style)>, text: &str, style: Style| {
             rows.extend(wrap_plain(text, width).into_iter().map(|l| (l, style)));
             rows.push((String::new(), style));
         };
@@ -149,13 +153,16 @@ impl CopyScreen<'_> {
         let total = self.total();
         match &self.copying {
             None => para(
+                &mut rows,
                 &format!("ORC-TUI will copy the data files (OBJ.aaa and CNT.IDX) from the CD in {from} to {to}, and read them from there from now on, so the CD won't be needed. Copying from a CD can take a few minutes."),
                 Style::default(),
             ),
-            Some(_) => para(&format!("Copying the data files (OBJ.aaa and CNT.IDX, {}) from the CD in {from} to {to}.", size(total)), Style::default()),
+            Some(_) => para(&mut rows, &format!("Copying the data files (OBJ.aaa and CNT.IDX, {}) from the CD in {from} to {to}.", size(total)), Style::default()),
         }
+        // Where each choice is drawn, for clicks: just the data, then everything.
+        let mut choice_rows = [None; 2];
         if let (None, Some((_, small))) = (&self.copying, self.just_data) {
-            let filler = size(self.whole - small);
+            let filler = size(self.whole.saturating_sub(small));
             let choices = [
                 (
                     true,
@@ -166,16 +173,13 @@ impl CopyScreen<'_> {
             ];
             for (small, label, detail) in choices {
                 let chosen = small == self.small;
+                choice_rows[usize::from(!small)] = Some(rows.len());
                 rows.push((format!("{} {label}", if chosen { '▸' } else { ' ' }), if chosen { theme.selected } else { theme.header }));
                 rows.extend(wrap_plain(&detail, width.saturating_sub(4)).into_iter().map(|l| (format!("    {l}"), theme.footer)));
             }
             rows.push((String::new(), Style::default()));
         }
-        let mut para = |text: &str, style: Style| {
-            rows.extend(wrap_plain(text, width).into_iter().map(|l| (l, style)));
-            rows.push((String::new(), style));
-        };
-        para(&format!("The copy is for your own use only. The CD's license says: \u{201c}{LICENSE}\u{201d}"), Style::default());
+        para(&mut rows, &format!("The copy is for your own use only. The CD's license says: \u{201c}{LICENSE}\u{201d}"), Style::default());
         match (&self.copying, self.free) {
             (Some(progress), _) => {
                 let copied = progress.copied().min(total);
@@ -188,14 +192,25 @@ impl CopyScreen<'_> {
                 rows.push((format!("{} of {} ({percent}%)", size(copied), size(total)), Style::default()));
                 rows.push((time_left(total - copied, &self.recent).unwrap_or_default(), theme.footer));
             }
-            (None, Some(free)) if !self.fits() => {
-                para(&format!("There isn't room: the copy needs {}, and {} is free there.", size(total), size(free)), theme.error)
-            }
-            (None, Some(free)) => para(&format!("{} free there.", size(free)), theme.footer),
+            (None, Some(free)) if !self.fits() => para(
+                &mut rows,
+                &format!("There isn't room: the copy needs {}, and {} is free there.", size(total), size(free)),
+                theme.error,
+            ),
+            (None, Some(free)) => para(&mut rows, &format!("{} free there.", size(free)), theme.footer),
             (None, None) => {}
         }
         for (i, (text, style)) in rows.iter().enumerate().take(usize::from(column.height)) {
             f.render_widget(Paragraph::new(text.as_str()).style(*style), row_rect(column, i));
+        }
+        self.choice_rows.set(choice_rows.map(|i| i.filter(|&i| i < usize::from(column.height)).map(|i| row_rect(column, i))));
+    }
+
+    /// A click on a choice chooses it.
+    fn on_click(&mut self, column: u16, row: u16) {
+        let at = Position::new(column, row);
+        if let Some(i) = self.choice_rows.get().iter().position(|r| r.is_some_and(|r| r.contains(at))) {
+            self.small = i == 0;
         }
     }
 }
@@ -225,6 +240,7 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
         copying: None,
         recent: VecDeque::new(),
         cancelling: false,
+        choice_rows: Cell::default(),
     };
     let mut job: Option<JoinHandle<io::Result<TitleLocation>>> = None;
     let (mut redraw, mut next_tick) = (true, Instant::now());
@@ -268,6 +284,11 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
                 redraw = true;
                 continue;
             }
+            Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) && screen.copying.is_none() => {
+                screen.on_click(m.column, m.row);
+                redraw = true;
+                continue;
+            }
             _ => continue,
         };
         redraw = true;
@@ -278,8 +299,11 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
                 screen.cancelling = true;
             }
             (None, true) => return Ok(Copied::Cancelled),
-            (None, false) if matches!(k.code, KeyCode::Up | KeyCode::BackTab) && screen.just_data.is_some() => screen.small = true,
-            (None, false) if matches!(k.code, KeyCode::Down | KeyCode::Tab) => screen.small = false,
+            (None, false) if k.code == KeyCode::Up && screen.just_data.is_some() => screen.small = true,
+            (None, false) if k.code == KeyCode::Down => screen.small = false,
+            (None, false) if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) && screen.just_data.is_some() => {
+                screen.small = !screen.small
+            }
             (None, false) if k.code == KeyCode::Enter && screen.fits() => {
                 let progress = Arc::new(Progress::default());
                 let (from, to, length, shared) = (
@@ -359,6 +383,7 @@ mod tests {
             copying: None,
             recent: VecDeque::new(),
             cancelling: false,
+            choice_rows: Cell::default(),
         };
         let shown = text(&screen, 100, 30);
         assert!(shown.contains("from the CD in /run/media/alice/OBJROM107 to /home/alice/.local/share/orc-tui"));
@@ -368,6 +393,14 @@ mod tests {
         assert!(shown.contains("An exact copy of the CD's two files."));
         assert!(shown.contains("your own personal research and enjoyment"));
         assert!(shown.contains("100.0 GB free there.") && shown.contains("↑↓ choose  Enter copy  Esc back"));
+        // A click chooses either one.
+        let [Some(small_row), Some(whole_row)] = screen.choice_rows.get() else { panic!("both choices drawn") };
+        screen.on_click(whole_row.x + 3, whole_row.y);
+        assert!(!screen.small);
+        screen.on_click(whole_row.x + 3, whole_row.y + 1);
+        assert!(!screen.small, "the line under a choice describes it");
+        screen.on_click(small_row.x, small_row.y);
+        assert!(screen.small);
 
         // Room for just the data, but not for everything.
         screen.free = Some(200_000_000);
