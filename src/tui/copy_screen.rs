@@ -9,6 +9,7 @@ use ratatui::style::Style;
 use ratatui::widgets::Paragraph;
 use ratatui::{DefaultTerminal, Frame};
 use std::io;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -45,12 +46,19 @@ pub(super) fn size(bytes: u64) -> String {
     }
 }
 
-/// Roughly how long until the copy is done, once it has run long enough to tell.
-fn time_left(copied: u64, total: u64, elapsed: Duration) -> Option<String> {
-    if elapsed < Duration::from_secs(3) || copied == 0 {
+/// How far back the copy's speed is measured for the time left: a CD starts slowly while it spins
+/// up, and reads faster towards the outside of the disc, so the speed since the start misleads.
+const RATE_WINDOW: Duration = Duration::from_secs(10);
+
+/// Roughly how long until the `remaining` bytes are copied at the speed over `recent` progress
+/// (when, and bytes copied by then, oldest first), once there's enough of it to tell.
+fn time_left(remaining: u64, recent: &VecDeque<(Instant, u64)>) -> Option<String> {
+    let (&(start, copied_then), &(end, copied_now)) = (recent.front()?, recent.back()?);
+    let span = end.duration_since(start);
+    if span < Duration::from_secs(5) || copied_now <= copied_then {
         return None;
     }
-    let seconds = (total.saturating_sub(copied)) as f64 * elapsed.as_secs_f64() / copied as f64;
+    let seconds = remaining as f64 * span.as_secs_f64() / (copied_now - copied_then) as f64;
     Some(match seconds as u64 {
         0..5 => "Almost done".into(),
         s @ 5..90 => format!("About {} seconds left", s.div_ceil(5) * 5),
@@ -66,8 +74,10 @@ struct CopyScreen<'a> {
     total: u64,
     /// Space free where they go, if known.
     free: Option<u64>,
-    /// The copy, once started, with when it started.
-    copying: Option<(Arc<Progress>, Instant)>,
+    /// The copy, once started.
+    copying: Option<Arc<Progress>>,
+    /// The copy's progress over the last `RATE_WINDOW`, for the time left.
+    recent: VecDeque<(Instant, u64)>,
     /// Esc was pressed while copying: waiting for the copy to stop and clean up.
     cancelling: bool,
 }
@@ -103,22 +113,23 @@ impl CopyScreen<'_> {
         let to = display_path(&self.to);
         match &self.copying {
             None => para(
-                &format!("ORC-TUI will copy {what} from the CD in {from} to {to}, and read them from there from now on, so the CD won't be needed."),
+                &format!("ORC-TUI will copy {what} from the CD in {from} to {to}, and read them from there from now on, so the CD won't be needed. Copying from a CD takes a few minutes."),
                 Style::default(),
             ),
             Some(_) => para(&format!("Copying {what} from the CD in {from} to {to}."), Style::default()),
         }
         para(&format!("The copy is for your own use only. The CD's license says: \u{201c}{LICENSE}\u{201d}"), Style::default());
         match (&self.copying, self.free) {
-            (Some((progress, started)), _) => {
+            (Some(progress), _) => {
                 let copied = progress.copied().min(self.total);
                 let bar_width = BAR_WIDTH.min(width);
                 let done = (copied as f64 / self.total.max(1) as f64 * bar_width as f64) as usize;
                 let percent = copied * 100 / self.total.max(1);
                 let bar = format!("{}{}", "█".repeat(done), "░".repeat(bar_width - done));
+                rows.push(("This takes a few minutes; the library opens when it's done.".into(), theme.footer));
                 rows.push((bar, theme.header));
                 rows.push((format!("{} of {} ({percent}%)", size(copied), size(self.total)), Style::default()));
-                rows.push((time_left(copied, self.total, started.elapsed()).unwrap_or_default(), theme.footer));
+                rows.push((time_left(self.total - copied, &self.recent).unwrap_or_default(), theme.footer));
             }
             (None, Some(free)) if !self.fits() => {
                 para(&format!("There isn't room: the copy needs {}, and {} is free there.", size(self.total), size(free)), theme.error)
@@ -143,9 +154,16 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
         Ok(total) => total,
         Err(e) => return Ok(Copied::Failed(format!("Couldn't read the CD: {e}"))),
     };
-    let mut screen = CopyScreen { from, free: copy::free_space(&to), to, total, copying: None, cancelling: false };
+    let mut screen = CopyScreen { from, free: copy::free_space(&to), to, total, copying: None, recent: VecDeque::new(), cancelling: false };
     let mut job: Option<JoinHandle<io::Result<TitleLocation>>> = None;
     loop {
+        if let Some(progress) = &screen.copying {
+            let now = Instant::now();
+            screen.recent.push_back((now, progress.copied()));
+            while screen.recent.front().is_some_and(|&(when, _)| now.duration_since(when) > RATE_WINDOW) {
+                screen.recent.pop_front();
+            }
+        }
         terminal.draw(|f| screen.render(f, theme))?;
         if job.as_ref().is_some_and(JoinHandle::is_finished) {
             let result = job.take().and_then(|j| j.join().ok());
@@ -170,7 +188,7 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
         }
         let quit = k.code == KeyCode::Esc || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL));
         match (&screen.copying, quit) {
-            (Some((progress, _)), true) => {
+            (Some(progress), true) => {
                 progress.cancel();
                 screen.cancelling = true;
             }
@@ -180,7 +198,7 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
                 let (from, to, shared) =
                     (TitleLocation { title: from.title.clone(), index: from.index.clone() }, screen.to.clone(), progress.clone());
                 job = Some(std::thread::spawn(move || copy::copy_data(&from, &to, &shared)));
-                screen.copying = Some((progress, Instant::now()));
+                screen.copying = Some(progress);
             }
             _ => {}
         }
@@ -199,10 +217,16 @@ mod tests {
     fn sizes_and_times_read_naturally() {
         assert_eq!(size(458_552_376 + 1_513), "459 MB");
         assert_eq!(size(120_400_000_000), "120.4 GB");
-        assert_eq!(time_left(100, 1000, Duration::from_secs(1)), None, "too soon to tell");
-        assert_eq!(time_left(100_000_000, 459_000_000, Duration::from_secs(40)).as_deref(), Some("About 2 minutes left"));
-        assert_eq!(time_left(300, 459, Duration::from_secs(40)).as_deref(), Some("About 25 seconds left"));
-        assert_eq!(time_left(459, 459, Duration::from_secs(40)).as_deref(), Some("Almost done"));
+        // Progress over `seconds` at `speed` bytes a second.
+        let at = |seconds: u64, speed: u64| {
+            let start = Instant::now();
+            VecDeque::from([(start, 0), (start + Duration::from_secs(seconds), seconds * speed)])
+        };
+        assert_eq!(time_left(400_000_000, &at(3, 3_000_000)), None, "too soon to tell");
+        assert_eq!(time_left(360_000_000, &at(10, 3_000_000)).as_deref(), Some("About 2 minutes left"));
+        assert_eq!(time_left(60_000_000, &at(10, 3_000_000)).as_deref(), Some("About 20 seconds left"));
+        assert_eq!(time_left(1_000_000, &at(10, 3_000_000)).as_deref(), Some("Almost done"));
+        assert_eq!(time_left(1_000_000, &at(10, 0)), None, "stalled");
     }
 
     fn text(screen: &CopyScreen, w: u16, h: u16) -> String {
@@ -225,11 +249,13 @@ mod tests {
             total: 459_000_000,
             free: Some(100_000_000_000),
             copying: None,
+            recent: VecDeque::new(),
             cancelling: false,
         };
         let shown = text(&screen, 100, 30);
         assert!(shown.contains("from the CD in /run/media/alice/OBJROM107 to /home/alice/.local/share/orc-tui"));
         assert!(shown.contains("your own personal research and enjoyment"));
+        assert!(shown.contains("Copying from a CD takes a few minutes."));
         assert!(shown.contains("100.0 GB free there.") && shown.contains("Enter copy  Esc back"));
 
         screen.free = Some(200_000_000);
@@ -237,10 +263,10 @@ mod tests {
         assert!(shown.contains("There isn't room: the copy needs 459 MB, and 200 MB is free there."));
         assert!(!shown.contains("Enter copy"));
 
-        let progress = Arc::new(Progress::default());
-        screen.copying = Some((progress, Instant::now()));
+        screen.copying = Some(Arc::new(Progress::default()));
         let shown = text(&screen, 100, 30);
         assert!(shown.contains("0 MB of 459 MB (0%)") && shown.contains("Esc cancel"));
+        assert!(shown.contains("This takes a few minutes; the library opens when it's done."));
         for (w, h) in [(1, 1), (24, 8), (40, 12)] {
             text(&screen, w, h);
         }
