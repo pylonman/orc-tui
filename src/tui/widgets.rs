@@ -107,7 +107,7 @@ pub(super) fn fit_hints(hints: &[&str], room: usize) -> String {
 
 /// Shortens a path under the home directory to "~/...".
 pub(super) fn display_path(p: &Path) -> String {
-    match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+    match std::env::var_os("HOME").filter(|h| !h.is_empty()).map(std::path::PathBuf::from) {
         Some(home) if !cfg!(windows) && p.starts_with(&home) => {
             format!("~/{}", p.strip_prefix(&home).unwrap_or(p).display())
         }

@@ -27,7 +27,8 @@ const MAX_PROSE_WIDTH: usize = 76;
 /// A path typed by the user, with a leading "~" meaning the home folder.
 fn expand_home(input: &str) -> PathBuf {
     let input = input.trim();
-    match (input.strip_prefix('~'), std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })) {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|h| !h.is_empty());
+    match (input.strip_prefix('~'), home) {
         (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
             PathBuf::from(home).join(rest.trim_start_matches(['/', '\\']))
         }
@@ -61,7 +62,7 @@ pub(super) fn remember_data_folder(settings: &mut Settings, loc: &TitleLocation)
 /// the program's folder are often the same.
 pub(super) fn data_search_folders(settings: &Settings) -> impl Iterator<Item = (PathBuf, Option<Source>)> {
     let mut seen = Vec::new();
-    let saved = settings.data_folder().map(|f| (PathBuf::from(f), None));
+    let saved = settings.data_folder().map(|f| (expand_home(f), None));
     let copy = crate::settings::data_dir().map(|d| (d, Some(Source::Copy)));
     saved.into_iter().chain(copy).chain(orc::default_search_folders().map(|(p, s)| (p, Some(s)))).filter(move |(p, _)| {
         let new = !seen.contains(p);
@@ -418,8 +419,9 @@ impl LocateScreen {
         if let Some(area) = cd_row {
             let detail = match (&self.cd, self.other_discs.first()) {
                 (Some(cd), _) => Span::raw(format!(" in {}", display_path(cd))),
+                // Enter opens it, whatever other discs there are (see `activate`).
+                (None, _) if !self.unmounted.is_empty() => Span::styled("  A disc is in the drive: Enter opens it", theme.footer),
                 (None, Some(other)) => Span::styled(format!("  The disc in {} isn't the ORC CD", display_path(other)), theme.footer),
-                (None, None) if !self.unmounted.is_empty() => Span::styled("  A disc is in the drive: Enter opens it", theme.footer),
                 (None, None) if self.restart_for_cds => Span::styled("  Restart the computer first", theme.footer),
                 (None, None) => Span::styled("  Insert the CD; ORC-TUI is watching for it", theme.footer),
             };
@@ -678,6 +680,19 @@ mod tests {
     }
 
     #[test]
+    fn a_disc_not_yet_opened_is_offered_beside_another_disc() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut screen = LocateScreen::new(&Settings::default());
+        screen.found_discs(vec![std::env::temp_dir()], vec!["/dev/sr0".into()]);
+        screen.restart_for_cds = false;
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();
+        let text: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Read from the CD  A disc is in the drive: Enter opens it"));
+        assert_eq!(press(&mut screen, KeyCode::Enter), Action::Mount { device: "/dev/sr0".into(), then_copy: false });
+    }
+
+    #[test]
     fn clicks_choose_a_row_and_a_second_click_opens_it() {
         use ratatui::{backend::TestBackend, Terminal};
         let cd = FakeCd::new("locate-click");
@@ -823,6 +838,9 @@ mod tests {
         // The saved folder comes first, with no source: it was chosen, not found.
         assert_eq!(folders[0], (cwd.clone(), None));
         assert_eq!(folders.iter().filter(|(f, _)| *f == cwd).count(), 1);
+        // One typed into settings.toml by hand may start with ~.
+        settings.set_data_folder("~/ORC");
+        assert_eq!(data_search_folders(&settings).next(), Some((expand_home("~/ORC"), None)));
     }
 
     #[test]
