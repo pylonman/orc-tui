@@ -2,7 +2,7 @@
 //! - OBJ.aaa is a MediaView "title": a container of internal files (`container`). `title` loads
 //!   its phrases, fonts, books and topics; `record` decodes one paragraph or table row.
 //! - CNT.IDX is the table of contents (`contents`).
-//! - `find_files` finds the two files on disk.
+//! - `find_files` finds the two files: in folders, install folders and on CDs.
 
 mod container;
 mod contents;
@@ -11,7 +11,7 @@ mod record;
 mod title;
 
 pub use contents::{books, load_library, LibraryEntry};
-pub use find_files::{default_search_folders, locate_title, TitleLocation};
+pub use find_files::{cds_need_restart, default_search_folders, disc_folders, locate_title, mount_disc, unmounted_discs, TitleLocation};
 pub use title::{Align, Paragraph, Span, Title, Topic};
 
 /// The CD's data, for the tests marked `#[ignore]`: set ORC_DATA to the folder holding OBJ.aaa.
