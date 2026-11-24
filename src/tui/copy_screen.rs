@@ -2,7 +2,7 @@
 //! then copies them on Enter with a progress bar, which Esc cancels.
 
 use crate::copy::{self, Progress};
-use crate::orc::{Title, TitleLocation};
+use crate::orc::{self, Title, TitleLocation};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -70,8 +70,13 @@ struct CopyScreen<'a> {
     from: &'a TitleLocation,
     /// The folder the files are copied to.
     to: PathBuf,
-    /// Bytes to copy.
-    total: u64,
+    /// Bytes to copy for an exact copy.
+    whole: u64,
+    /// OBJ.aaa's length without the filler at its end (see `orc::needed_length`), and the bytes to
+    /// copy then; None if it has no filler, so only an exact copy is offered.
+    just_data: Option<(u64, u64)>,
+    /// Chosen: copy just the data, not the filler.
+    small: bool,
     /// Space free where they go, if known.
     free: Option<u64>,
     /// The copy, once started.
@@ -83,9 +88,19 @@ struct CopyScreen<'a> {
 }
 
 impl CopyScreen<'_> {
+    /// OBJ.aaa's length in the copy chosen: None to copy it whole.
+    fn title_length(&self) -> Option<u64> {
+        self.just_data.filter(|_| self.small).map(|(length, _)| length)
+    }
+
+    /// Bytes to copy for the copy chosen.
+    fn total(&self) -> u64 {
+        self.just_data.filter(|_| self.small).map_or(self.whole, |(_, total)| total)
+    }
+
     /// Whether there's room for the copy (or the free space isn't known).
     fn fits(&self) -> bool {
-        self.free.is_none_or(|free| free >= self.total)
+        self.free.is_none_or(|free| free >= self.total())
     }
 
     fn render(&self, f: &mut Frame, theme: &Theme) {
@@ -96,7 +111,9 @@ impl CopyScreen<'_> {
         let keys = match (&self.copying, self.fits()) {
             (Some(_), _) if self.cancelling => " Cancelling…",
             (Some(_), _) => " Esc cancel",
+            (None, true) if self.just_data.is_some() => " ↑↓ choose  Enter copy  Esc back",
             (None, true) => " Enter copy  Esc back",
+            (None, false) if self.just_data.is_some() => " ↑↓ choose  Esc back",
             (None, false) => " Esc back",
         };
         f.render_widget(Paragraph::new(keys).style(theme.footer), footer);
@@ -108,31 +125,52 @@ impl CopyScreen<'_> {
             rows.extend(wrap_plain(text, width).into_iter().map(|l| (l, style)));
             rows.push((String::new(), style));
         };
-        let what = format!("the data files (OBJ.aaa and CNT.IDX, {})", size(self.total));
         let from = display_path(self.from.title.parent().unwrap_or(&self.from.title));
         let to = display_path(&self.to);
+        let total = self.total();
         match &self.copying {
             None => para(
-                &format!("ORC-TUI will copy {what} from the CD in {from} to {to}, and read them from there from now on, so the CD won't be needed. Copying from a CD takes a few minutes."),
+                &format!("ORC-TUI will copy the data files (OBJ.aaa and CNT.IDX) from the CD in {from} to {to}, and read them from there from now on, so the CD won't be needed. Copying from a CD can take a few minutes."),
                 Style::default(),
             ),
-            Some(_) => para(&format!("Copying {what} from the CD in {from} to {to}."), Style::default()),
+            Some(_) => para(&format!("Copying the data files (OBJ.aaa and CNT.IDX, {}) from the CD in {from} to {to}.", size(total)), Style::default()),
         }
+        if let (None, Some((_, small))) = (&self.copying, self.just_data) {
+            let filler = size(self.whole - small);
+            let choices = [
+                (
+                    true,
+                    format!("Just the data ({})", size(small)),
+                    format!("Leaves out {filler} of filler that only pads out the CD. Neither ORC-TUI nor the original viewer reads it."),
+                ),
+                (false, format!("Everything ({})", size(self.whole)), "An exact copy of the CD's two files.".to_string()),
+            ];
+            for (small, label, detail) in choices {
+                let chosen = small == self.small;
+                rows.push((format!("{} {label}", if chosen { '▸' } else { ' ' }), if chosen { theme.selected } else { theme.header }));
+                rows.extend(wrap_plain(&detail, width.saturating_sub(4)).into_iter().map(|l| (format!("    {l}"), theme.footer)));
+            }
+            rows.push((String::new(), Style::default()));
+        }
+        let mut para = |text: &str, style: Style| {
+            rows.extend(wrap_plain(text, width).into_iter().map(|l| (l, style)));
+            rows.push((String::new(), style));
+        };
         para(&format!("The copy is for your own use only. The CD's license says: \u{201c}{LICENSE}\u{201d}"), Style::default());
         match (&self.copying, self.free) {
             (Some(progress), _) => {
-                let copied = progress.copied().min(self.total);
+                let copied = progress.copied().min(total);
                 let bar_width = BAR_WIDTH.min(width);
-                let done = (copied as f64 / self.total.max(1) as f64 * bar_width as f64) as usize;
-                let percent = copied * 100 / self.total.max(1);
+                let done = (copied as f64 / total.max(1) as f64 * bar_width as f64) as usize;
+                let percent = copied * 100 / total.max(1);
                 let bar = format!("{}{}", "█".repeat(done), "░".repeat(bar_width - done));
-                rows.push(("This takes a few minutes; the library opens when it's done.".into(), theme.footer));
+                rows.push(("This can take a few minutes; the library opens when it's done.".into(), theme.footer));
                 rows.push((bar, theme.header));
-                rows.push((format!("{} of {} ({percent}%)", size(copied), size(self.total)), Style::default()));
-                rows.push((time_left(self.total - copied, &self.recent).unwrap_or_default(), theme.footer));
+                rows.push((format!("{} of {} ({percent}%)", size(copied), size(total)), Style::default()));
+                rows.push((time_left(total - copied, &self.recent).unwrap_or_default(), theme.footer));
             }
             (None, Some(free)) if !self.fits() => {
-                para(&format!("There isn't room: the copy needs {}, and {} is free there.", size(self.total), size(free)), theme.error)
+                para(&format!("There isn't room: the copy needs {}, and {} is free there.", size(total), size(free)), theme.error)
             }
             (None, Some(free)) => para(&format!("{} free there.", size(free)), theme.footer),
             (None, None) => {}
@@ -143,18 +181,30 @@ impl CopyScreen<'_> {
     }
 }
 
-/// Shows what copying the CD in `from` involves and copies it to this computer on Enter (see
-/// `copy::copy_data`), then opens the copy. Esc goes back before the copy starts and cancels it
-/// after.
+/// Shows what copying the CD in `from` involves, with a choice between just the data and an exact
+/// copy, and copies it to this computer on Enter (see `copy::copy_data`), then opens the copy. Esc
+/// goes back before the copy starts and cancels it after.
 pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &TitleLocation) -> io::Result<Copied> {
     let Some(to) = crate::settings::data_dir() else {
         return Ok(Copied::Failed("ORC-TUI can't tell where to put the copy: there's no home folder.".into()));
     };
-    let total = match copy::total_size(from) {
-        Ok(total) => total,
-        Err(e) => return Ok(Copied::Failed(format!("Couldn't read the CD: {e}"))),
+    let title_length = orc::needed_length(&from.title);
+    let (whole, just_data) = match (copy::total_size(from, None), title_length.map(|l| copy::total_size(from, Some(l)))) {
+        (Ok(whole), Some(Ok(small))) => (whole, title_length.map(|l| (l, small))),
+        (Ok(whole), _) => (whole, None),
+        (Err(e), _) => return Ok(Copied::Failed(format!("Couldn't read the CD: {e}"))),
     };
-    let mut screen = CopyScreen { from, free: copy::free_space(&to), to, total, copying: None, recent: VecDeque::new(), cancelling: false };
+    let mut screen = CopyScreen {
+        from,
+        free: copy::free_space(&to),
+        to,
+        whole,
+        just_data,
+        small: just_data.is_some(),
+        copying: None,
+        recent: VecDeque::new(),
+        cancelling: false,
+    };
     let mut job: Option<JoinHandle<io::Result<TitleLocation>>> = None;
     loop {
         if let Some(progress) = &screen.copying {
@@ -193,11 +243,17 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
                 screen.cancelling = true;
             }
             (None, true) => return Ok(Copied::Cancelled),
+            (None, false) if matches!(k.code, KeyCode::Up | KeyCode::BackTab) && screen.just_data.is_some() => screen.small = true,
+            (None, false) if matches!(k.code, KeyCode::Down | KeyCode::Tab) => screen.small = false,
             (None, false) if k.code == KeyCode::Enter && screen.fits() => {
                 let progress = Arc::new(Progress::default());
-                let (from, to, shared) =
-                    (TitleLocation { title: from.title.clone(), index: from.index.clone() }, screen.to.clone(), progress.clone());
-                job = Some(std::thread::spawn(move || copy::copy_data(&from, &to, &shared)));
+                let (from, to, length, shared) = (
+                    TitleLocation { title: from.title.clone(), index: from.index.clone() },
+                    screen.to.clone(),
+                    screen.title_length(),
+                    progress.clone(),
+                );
+                job = Some(std::thread::spawn(move || copy::copy_data(&from, &to, length, &shared)));
                 screen.copying = Some(progress);
             }
             _ => {}
@@ -246,7 +302,9 @@ mod tests {
         let mut screen = CopyScreen {
             from: &from,
             to: "/home/alice/.local/share/orc-tui".into(),
-            total: 459_000_000,
+            whole: 459_000_000,
+            just_data: Some((26_552_320, 26_553_833)),
+            small: true,
             free: Some(100_000_000_000),
             copying: None,
             recent: VecDeque::new(),
@@ -254,21 +312,40 @@ mod tests {
         };
         let shown = text(&screen, 100, 30);
         assert!(shown.contains("from the CD in /run/media/alice/OBJROM107 to /home/alice/.local/share/orc-tui"));
+        assert!(shown.contains("Copying from a CD can take a few minutes."));
+        assert!(shown.contains("▸ Just the data (27 MB)") && shown.contains("Leaves out 432 MB of filler"));
+        assert!(shown.contains("Everything (459 MB)") && !shown.contains("▸ Everything"));
+        assert!(shown.contains("An exact copy of the CD's two files."));
         assert!(shown.contains("your own personal research and enjoyment"));
-        assert!(shown.contains("Copying from a CD takes a few minutes."));
-        assert!(shown.contains("100.0 GB free there.") && shown.contains("Enter copy  Esc back"));
+        assert!(shown.contains("100.0 GB free there.") && shown.contains("↑↓ choose  Enter copy  Esc back"));
 
+        // Room for just the data, but not for everything.
         screen.free = Some(200_000_000);
+        assert!(!text(&screen, 100, 30).contains("There isn't room"));
+        screen.small = false;
         let shown = text(&screen, 100, 30);
+        assert!(shown.contains("▸ Everything (459 MB)"));
         assert!(shown.contains("There isn't room: the copy needs 459 MB, and 200 MB is free there."));
         assert!(!shown.contains("Enter copy"));
+        assert_eq!(screen.title_length(), None);
+        screen.small = true;
+        assert_eq!(screen.title_length(), Some(26_552_320));
 
         screen.copying = Some(Arc::new(Progress::default()));
         let shown = text(&screen, 100, 30);
-        assert!(shown.contains("0 MB of 459 MB (0%)") && shown.contains("Esc cancel"));
-        assert!(shown.contains("This takes a few minutes; the library opens when it's done."));
+        assert!(shown.contains("0 MB of 27 MB (0%)") && shown.contains("Esc cancel"));
+        assert!(shown.contains("This can take a few minutes; the library opens when it's done."));
+        assert!(!shown.contains("Just the data"), "the choice is made");
         for (w, h) in [(1, 1), (24, 8), (40, 12)] {
             text(&screen, w, h);
         }
+
+        // A file without the filler: only an exact copy, with no choice.
+        screen.copying = None;
+        screen.just_data = None;
+        screen.free = None;
+        let shown = text(&screen, 100, 30);
+        assert!(!shown.contains("Just the data") && shown.contains(" Enter copy  Esc back"));
+        assert_eq!(screen.title_length(), None);
     }
 }

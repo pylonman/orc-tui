@@ -44,9 +44,10 @@ folder.
 If none of these has the data, ORC-TUI asks where to read it from: the CD, if it's in a drive (it
 notices a CD put in while it asks), or a folder you enter. It remembers your choice.
 
-It can also copy the CD to your computer (459 MB), so the CD isn't needed afterwards: choose
-"Copy the CD to this computer" there, or press Tab in Options › Data folder while reading from the
-CD. The copy goes to `~/.local/share/orc-tui` on Linux, `~/Library/Application Support/orc-tui`
+It can also copy the CD to your computer, so the CD isn't needed afterwards: choose "Copy the CD to
+this computer" there, or press Tab in Options › Data folder while reading from the CD. It copies
+just the data (27 MB), leaving out 432 MB of filler at the end of `OBJ.aaa` that only pads out the
+CD and that neither ORC-TUI nor the original viewer reads, or, if you choose, an exact copy (459 MB). The copy goes to `~/.local/share/orc-tui` on Linux, `~/Library/Application Support/orc-tui`
 on macOS and `%LOCALAPPDATA%\orc-tui` on Windows, and is for your own use only: the CD's license
 allows its use "for your own personal research and enjoyment".
 

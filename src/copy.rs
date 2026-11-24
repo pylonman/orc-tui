@@ -39,9 +39,10 @@ fn sources(from: &TitleLocation) -> [&Path; 2] {
     [&from.index, &from.title]
 }
 
-/// The size of the files to copy, in bytes.
-pub fn total_size(from: &TitleLocation) -> io::Result<u64> {
-    sources(from).iter().map(|p| fs::metadata(p).map(|m| m.len())).sum()
+/// The size of the files to copy, in bytes, with OBJ.aaa cut to `title_length` if given (see
+/// `orc::needed_length`).
+pub fn total_size(from: &TitleLocation, title_length: Option<u64>) -> io::Result<u64> {
+    Ok(fs::metadata(&from.index)?.len() + title_length.map_or_else(|| fs::metadata(&from.title).map(|m| m.len()), Ok)?)
 }
 
 /// The space free in `dir` for new files, in bytes, if it can be found out. A folder that doesn't
@@ -92,9 +93,10 @@ impl Drop for Partial {
     }
 }
 
-/// Copies `from` to `to` in chunks, adding to `progress` as it goes, and flushes it to disk.
-fn copy_file(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
-    let mut source = fs::File::open(from)?;
+/// Copies `from` to `to` in chunks, only its first `length` bytes if given, adding to `progress`
+/// as it goes, and flushes it to disk.
+fn copy_file(from: &Path, to: &Path, length: Option<u64>, progress: &Progress) -> io::Result<()> {
+    let mut source = fs::File::open(from)?.take(length.unwrap_or(u64::MAX));
     let mut target = fs::File::create(to)?;
     let mut buffer = vec![0; CHUNK];
     loop {
@@ -113,16 +115,17 @@ fn copy_file(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> {
     target.sync_all()
 }
 
-/// Copies OBJ.aaa and CNT.IDX from `from` into the folder `to` (made if need be), under those names.
-/// Each is written under a temporary name and checked for size; only when both are complete do
-/// they take their real names, replacing any earlier copy. Returns where they are.
-pub fn copy_data(from: &TitleLocation, to: &Path, progress: &Progress) -> io::Result<TitleLocation> {
+/// Copies OBJ.aaa and CNT.IDX from `from` into the folder `to` (made if need be), under those names,
+/// with OBJ.aaa cut to `title_length` if given (see `orc::needed_length`). Each is written under a
+/// temporary name and checked for size; only when both are complete do they take their real
+/// names, replacing any earlier copy. Returns where they are.
+pub fn copy_data(from: &TitleLocation, to: &Path, title_length: Option<u64>, progress: &Progress) -> io::Result<TitleLocation> {
     fs::create_dir_all(to)?;
     let mut partials = Vec::new();
-    for (source, name) in sources(from).into_iter().zip(FILES) {
+    for ((source, name), length) in sources(from).into_iter().zip(FILES).zip([None, title_length]) {
         let partial = Partial(to.join(format!("{name}.part")));
-        copy_file(source, &partial.0, progress)?;
-        let (want, got) = (fs::metadata(source)?.len(), fs::metadata(&partial.0)?.len());
+        copy_file(source, &partial.0, length, progress)?;
+        let (want, got) = (length.map_or_else(|| fs::metadata(source).map(|m| m.len()), Ok)?, fs::metadata(&partial.0)?.len());
         if want != got {
             return Err(io::Error::other(format!("{name} came out {got} bytes long instead of {want}")));
         }
@@ -168,17 +171,31 @@ mod tests {
         let from = orc::locate_title(&cd.0).unwrap();
         let to = crate::settings::data_dir().unwrap();
         let progress = Progress::default();
-        let copied = copy_data(&from, &to, &progress).unwrap();
+        let copied = copy_data(&from, &to, None, &progress).unwrap();
         assert_eq!(copied.title, to.join("OBJ.aaa"));
         assert_eq!(copied.index, to.join("CNT.IDX"));
         assert_eq!(fs::read(&copied.title).unwrap(), fs::read(&from.title).unwrap());
         assert_eq!(fs::read(&copied.index).unwrap(), b"contents");
-        assert_eq!(progress.copied(), total_size(&from).unwrap());
+        assert_eq!(progress.copied(), total_size(&from, None).unwrap());
         let mut left: Vec<String> = fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         assert_eq!(left, ["CNT.IDX", "OBJ.aaa"]);
-        // Copying again replaces the earlier copy.
-        assert!(copy_data(&from, &to, &Progress::default()).is_ok());
+        // Copying again replaces the earlier copy; here with OBJ.aaa cut short.
+        let progress = Progress::default();
+        let copied = copy_data(&from, &to, Some(CHUNK as u64 + 5), &progress).unwrap();
+        assert_eq!(fs::read(&copied.title).unwrap(), fs::read(&from.title).unwrap()[..CHUNK + 5]);
+        assert_eq!(progress.copied(), total_size(&from, Some(CHUNK as u64 + 5)).unwrap());
+    }
+
+    /// The CD's OBJ.aaa, cut where `orc::needed_length` says, decodes as the whole does: the test
+    /// `the_whole_cd_decodes_unchanged` passes on such a copy (made with `head -c`).
+    #[test]
+    #[ignore]
+    fn the_cds_data_ends_where_its_filler_starts() {
+        let (loc, _) = orc::test_data();
+        // A copy already cut there has nothing left to cut.
+        let whole = fs::metadata(&loc.title).unwrap().len() == 458_552_376;
+        assert_eq!(orc::needed_length(&loc.title), whole.then_some(26_552_320));
     }
 
     #[test]
@@ -188,7 +205,7 @@ mod tests {
         let to = crate::settings::data_dir().unwrap();
         let progress = Progress::default();
         progress.cancel();
-        let error = copy_data(&from, &to, &progress).err().expect("cancelled");
+        let error = copy_data(&from, &to, None, &progress).err().expect("cancelled");
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
     }
