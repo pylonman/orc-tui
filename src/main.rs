@@ -13,7 +13,7 @@
 //!
 //! Settings and bookmarks are saved in the platform's config folder (see `settings.rs`). Works on
 //! both the original OBJ.aaa (with its 432 MB SPACEFILE.XYZ padding) and copies with the padding
-//! stripped off the end.
+//! stripped off the end, which is how it copies the CD by default (see `copy.rs`).
 
 // See the mimalloc dependency in Cargo.toml.
 #[cfg(target_env = "musl")]

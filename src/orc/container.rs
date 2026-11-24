@@ -55,6 +55,8 @@ const BTREE_HEADER_SIZE: usize = 38;
 pub struct DataFile {
     file: File,
     file_size: u64,
+    /// Where the directory's internal file is.
+    directory_start: u32,
     directory: BTreeMap<String, u32>,
 }
 
@@ -62,7 +64,7 @@ impl DataFile {
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::open(path).map_err(|e| Error(format!("cannot open {}: {e}", path.display())))?;
         let file_size = file.metadata()?.len();
-        let mut df = DataFile { file, file_size, directory: BTreeMap::new() };
+        let mut df = DataFile { file, file_size, directory_start: 0, directory: BTreeMap::new() };
 
         let hdr = df.read_at(0, 16)?;
         if u32_at(&hdr, 0) != 0x0003_5F3F {
@@ -70,7 +72,8 @@ impl DataFile {
         }
         // entire_file_size (offset 12) is the original size; copies with the padding stripped are
         // shorter, which is fine as long as the files being read lie before the cut.
-        df.directory = df.btree_at(u32_at(&hdr, 4), |leaf, pos| {
+        df.directory_start = u32_at(&hdr, 4);
+        df.directory = df.btree_at(df.directory_start, |leaf, pos| {
             let Some(len) = leaf[*pos..].iter().position(|&b| b == 0) else {
                 return err("unterminated directory entry");
             };
@@ -89,6 +92,18 @@ impl DataFile {
     /// Internal file name -> offset of its file header.
     pub fn directory(&self) -> &BTreeMap<String, u32> {
         &self.directory
+    }
+
+    /// Where the directory and the internal files other than `except` end: the length of the file
+    /// they need. Only each file's used space counts, not space reserved after it.
+    pub fn end_without(&mut self, except: &str) -> Result<u64> {
+        let starts: Vec<u32> = self.directory.iter().filter(|(name, _)| *name != except).map(|(_, &o)| o).collect();
+        let mut end = 0;
+        for start in starts.into_iter().chain([self.directory_start]) {
+            let header = self.read_at(u64::from(start), 9)?;
+            end = end.max(u64::from(start) + 9 + u64::from(u32_at(&header, 4)));
+        }
+        Ok(end)
     }
 
     fn offset_of(&self, name: &str) -> Result<u32> {
