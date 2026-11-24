@@ -1,7 +1,7 @@
 //! Finding the ORC data: the folders searched, the locate-your-data screen (a CD or a folder) and
 //! the Data folder prompt.
 
-use crate::orc::{self, Title, TitleLocation};
+use crate::orc::{self, Setup, Source, Title, TitleLocation};
 use crate::settings::Settings;
 use ratatui::{DefaultTerminal, Frame};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -14,6 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use super::{APP_NAME, Browser, Overlay, Status};
+use super::input::closes;
 use super::mouse::Target;
 use super::options::{options_menu, Opt, Prefs};
 use super::theme::Theme;
@@ -48,23 +49,46 @@ fn open_data(input: &str) -> Result<(Title, TitleLocation), String> {
 
 /// Remembers the folder data was opened from in `settings` (and saves them), so it is found first
 /// next time.
-fn remember_data_folder(settings: &mut Settings, loc: &TitleLocation) -> io::Result<()> {
+pub(super) fn remember_data_folder(settings: &mut Settings, loc: &TitleLocation) -> io::Result<()> {
     let folder = loc.title.parent().unwrap_or(&loc.title);
     settings.set_data_folder(&folder.to_string_lossy());
     settings.save().map(|_| ())
 }
 
-/// Folders searched for the data at startup: the one chosen last time, then the usual places.
-/// Each folder appears once, though e.g. the current and the program's folder are often the same.
-pub(super) fn data_search_folders(settings: &Settings) -> impl Iterator<Item = PathBuf> {
+/// Folders searched for the data at startup: the one chosen last time (with no source), then the
+/// usual places, with why each is searched. Each folder appears once, though e.g. the current and
+/// the program's folder are often the same.
+pub(super) fn data_search_folders(settings: &Settings) -> impl Iterator<Item = (PathBuf, Option<Source>)> {
     let mut seen = Vec::new();
-    settings.data_folder().map(PathBuf::from).into_iter().chain(orc::default_search_folders()).filter(move |p| {
+    let saved = settings.data_folder().map(|f| (PathBuf::from(f), None));
+    saved.into_iter().chain(orc::default_search_folders().map(|(p, s)| (p, Some(s)))).filter(move |(p, _)| {
         let new = !seen.contains(p);
         if new {
             seen.push(p.clone());
         }
         new
     })
+}
+
+/// Why the data was found where it was, as a sentence for the found-data dialog.
+pub(super) fn found_reason(source: &Source) -> String {
+    let under = |setup: &Setup| match setup {
+        Setup::Windows => String::new(),
+        Setup::Wine(prefix) => format!(" under Wine ({})", display_path(prefix)),
+        Setup::CrossOver(bottle) => format!(" in CrossOver bottle \"{bottle}\""),
+    };
+    let registry = |setup: &Setup| match setup {
+        Setup::Windows => "the Windows registry".to_string(),
+        Setup::Wine(prefix) => format!("Wine's registry in {}", display_path(prefix)),
+        Setup::CrossOver(bottle) => format!("the registry of CrossOver bottle \"{bottle}\""),
+    };
+    match source {
+        Source::CurrentFolder => "It's the folder ORC-TUI was started from.".into(),
+        Source::ProgramFolder => "It's the folder the ORC-TUI program is in.".into(),
+        Source::DefaultInstall(setup) => format!("It's where the CD's setup installs the original viewer{}.", under(setup)),
+        Source::Installed(setup) => format!("The CD's setup installed the original viewer there, according to {}.", registry(setup)),
+        Source::SetupRunFrom(setup) => format!("The CD's setup was run from there, according to {}.", registry(setup)),
+    }
 }
 
 impl Browser<'_> {
@@ -89,6 +113,44 @@ impl Browser<'_> {
                 input.edit(&k);
                 *message = None;
             }
+        }
+    }
+
+    /// Keys in the found-data dialog: Enter or the keys that close a popup close it.
+    pub(super) fn on_data_found_key(&mut self, k: &KeyEvent) {
+        if k.code == KeyCode::Enter || closes(k) {
+            self.overlay = None;
+        }
+    }
+
+    /// The dialog shown once when the data was found by searching rather than chosen: where it
+    /// is, why ORC-TUI looked there, and that the folder is now remembered.
+    pub(super) fn render_data_found(&self, f: &mut Frame, area: Rect, theme: &Theme) {
+        let Some(Overlay::DataFound(source)) = &self.overlay else { return };
+        // As in About: 2 border columns plus 2 columns of padding each side.
+        let width = usize::from(area.width).saturating_sub(4).clamp(24, 66);
+        let text_width = width - 6;
+        // Paragraphs, each with a blank line after it but the first: the folder follows it at once.
+        let paragraphs = [
+            ("ORC-TUI found the data files (OBJ.aaa and CNT.IDX) in".to_string(), theme.popup, false),
+            (self.data_folder.clone(), theme.popup.patch(theme.header), true),
+            (found_reason(source), theme.popup, true),
+            (
+                "It will use this folder from now on. To change it, open Options › Data folder.".into(),
+                theme.popup.patch(theme.footer),
+                true,
+            ),
+        ];
+        let mut lines: Vec<(String, Style)> = vec![(String::new(), theme.popup)];
+        for (text, style, gap) in paragraphs {
+            lines.extend(wrap_plain(&text, text_width).into_iter().map(|l| (l, style)));
+            if gap {
+                lines.push((String::new(), theme.popup));
+            }
+        }
+        let inner = self.popup(f, area, "Data found", "Enter OK", width, lines.len() + 2);
+        for (k, (text, style)) in lines.iter().take(usize::from(inner.height)).enumerate() {
+            f.render_widget(Paragraph::new(format!("  {text}")).style(*style), row_rect(inner, k));
         }
     }
 
@@ -175,7 +237,7 @@ impl LocateScreen {
             other_discs: Vec::new(),
             unmounted: Vec::new(),
             restart_for_cds: orc::cds_need_restart(),
-            searched: data_search_folders(settings).map(|p| display_path(&p)).collect(),
+            searched: data_search_folders(settings).map(|(p, _)| display_path(&p)).collect(),
             rows: Cell::new([None; 2]),
             pressed: None,
         };
@@ -612,14 +674,59 @@ mod tests {
     }
 
     #[test]
+    fn the_found_data_dialog_says_where_and_why_and_closes_on_enter() {
+        use crate::orc::{Setup, Source};
+        use ratatui::{backend::TestBackend, Terminal};
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        let wine = Setup::Wine(PathBuf::from("/opt/wine-orc"));
+        b.overlay = Some(Overlay::DataFound(Source::Installed(wine)));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| b.render(f)).unwrap();
+        // The popup's lines, inside its borders, joined up again where they were wrapped.
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> =
+            (0..24).map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>().replace('│', " ").trim().to_string()).collect();
+        let text = rows.join(" ");
+        assert!(text.contains("Data found") && text.contains("found the data files"));
+        assert!(text.contains("installed the original viewer there, according to Wine's registry in /opt/wine-orc."));
+        assert!(text.contains("Options › Data folder"));
+        // Small windows don't break it.
+        for (w, h) in [(24, 8), (30, 10), (40, 12)] {
+            Terminal::new(TestBackend::new(w, h)).unwrap().draw(|f| b.render(f)).unwrap();
+        }
+        // Arrows don't close it; Enter does.
+        b.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert!(matches!(b.overlay, Some(Overlay::DataFound(_))));
+        b.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(b.overlay.is_none());
+    }
+
+    #[test]
+    fn found_reasons_name_the_windows_they_came_from() {
+        use crate::orc::{Setup, Source};
+        assert_eq!(found_reason(&Source::CurrentFolder), "It's the folder ORC-TUI was started from.");
+        assert_eq!(found_reason(&Source::DefaultInstall(Setup::Windows)), "It's where the CD's setup installs the original viewer.");
+        assert_eq!(
+            found_reason(&Source::SetupRunFrom(Setup::CrossOver("ORC".into()))),
+            "The CD's setup was run from there, according to the registry of CrossOver bottle \"ORC\"."
+        );
+        assert_eq!(
+            found_reason(&Source::Installed(Setup::Windows)),
+            "The CD's setup installed the original viewer there, according to the Windows registry."
+        );
+    }
+
+    #[test]
     fn searches_each_folder_once() {
         // The saved folder is also the current one, as when it was found there last time.
         let cwd = std::env::current_dir().unwrap();
         let mut settings = Settings::default();
         settings.set_data_folder(&cwd.to_string_lossy());
         let folders: Vec<_> = data_search_folders(&settings).collect();
-        assert_eq!(folders[0], cwd);
-        assert_eq!(folders.iter().filter(|&f| *f == cwd).count(), 1);
+        // The saved folder comes first, with no source: it was chosen, not found.
+        assert_eq!(folders[0], (cwd.clone(), None));
+        assert_eq!(folders.iter().filter(|(f, _)| *f == cwd).count(), 1);
     }
 
     #[test]

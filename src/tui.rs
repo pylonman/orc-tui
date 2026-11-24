@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
 use browse::{chapter_label, Book, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
-use locate::{data_search_folders, locate_screen, on_disc};
+use locate::{data_search_folders, locate_screen, on_disc, remember_data_folder};
 use mouse::{Clicks, MouseButtons};
 use options::Prefs;
 use tree::Tree;
@@ -77,6 +77,9 @@ enum Overlay {
     /// Choosing another data folder, from the options menu: the folder typed so far, and why the
     /// last one tried didn't open.
     DataFolder { input: TextInput, message: Option<String> },
+    /// Where the data was found and why, shown once when it was found by searching (see
+    /// `locate::found_reason`).
+    DataFound(orc::Source),
 }
 
 /// A message shown in the footer in place of the key hints until the next key press.
@@ -256,6 +259,7 @@ impl<'a> Browser<'a> {
             Some(Overlay::Find) => self.render_find(f, area, &theme),
             Some(Overlay::Results) => self.render_results(f, area, &theme),
             Some(Overlay::DataFolder { .. }) => self.render_data_folder(f, area, &theme),
+            Some(Overlay::DataFound(_)) => self.render_data_found(f, area, &theme),
             None => {}
         }
     }
@@ -342,11 +346,19 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
     let mut settings = Settings::load();
     // Data on a CD is offered on the locate screen rather than opened, unless it was chosen before.
     let discs = orc::disc_folders();
-    let saved = settings.data_folder().map(std::path::PathBuf::from);
-    let mut data = data_search_folders(&settings)
-        .filter(|f| Some(f) == saved.as_ref() || !on_disc(f, &discs))
-        .filter_map(|f| orc::locate_title(&f))
-        .find_map(|loc| Title::open(&loc.title).ok().map(|t| (t, loc)));
+    let found = data_search_folders(&settings).filter(|(f, source)| source.is_none() || !on_disc(f, &discs)).find_map(|(f, source)| {
+        let loc = orc::locate_title(&f)?;
+        Some((Title::open(&loc.title).ok()?, loc, source))
+    });
+    // Found by searching rather than in the folder chosen before: remember it, and say where.
+    let mut found_by = None;
+    let mut data = found.map(|(title, loc, source)| {
+        if source.is_some() {
+            let _ = remember_data_folder(&mut settings, &loc);
+            found_by = source;
+        }
+        (title, loc)
+    });
     let mut status = None;
     loop {
         let (title, loc) = match data.take() {
@@ -360,6 +372,9 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
         let mut browser = Browser::new(&title, &loc.title, library, std::mem::take(&mut settings));
         if status.is_some() {
             browser.status = status.take();
+        }
+        if let Some(source) = found_by.take() {
+            browser.overlay = Some(Overlay::DataFound(source));
         }
         let next = run_browser(terminal, &mut browser)?;
         settings = std::mem::take(&mut browser.settings);
