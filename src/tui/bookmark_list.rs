@@ -119,9 +119,21 @@ impl Browser<'_> {
         }
     }
 
-    /// Opens the bookmarks list with its books closed (unless there is only one).
+    /// The bookmarks the list shows (indexes into `bookmarks`), in its order: every book's, or
+    /// only the book whose chapter list it was opened from.
+    pub(super) fn listed_bookmarks(&self) -> Vec<usize> {
+        let mut order = bookmark_order(&self.library.entries, &self.bookmarks);
+        if let Some(book) = &self.bookmark_book {
+            order.retain(|&i| self.bookmarks[i].place.book == *book);
+        }
+        order
+    }
+
+    /// Opens the bookmarks list: from a book's chapter list, that book's bookmarks; elsewhere,
+    /// every book's, with the books closed (unless there is only one).
     pub(super) fn open_bookmarks(&mut self) {
-        let order = bookmark_order(&self.library.entries, &self.bookmarks);
+        self.bookmark_book = (self.view == View::Chapters).then(|| self.book.group.clone());
+        let order = self.listed_bookmarks();
         self.bookmark_tree = Tree::default();
         self.bookmark_tree.open_single(&bookmark_keys(&self.bookmarks, &order));
         self.overlay = Some(Overlay::Bookmarks);
@@ -138,7 +150,7 @@ impl Browser<'_> {
     /// Keys in the bookmarks list, after moving and paging.
     pub(super) fn on_bookmarks_key(&mut self, k: &KeyEvent) {
         let Directions { left, right, .. } = directions(k);
-        let order = bookmark_order(&self.library.entries, &self.bookmarks);
+        let order = self.listed_bookmarks();
         let keys = bookmark_keys(&self.bookmarks, &order);
         let enter = k.code == KeyCode::Enter;
         match k.code {
@@ -177,10 +189,14 @@ impl Browser<'_> {
 
     pub(super) fn render_bookmarks(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
         let width = usize::from(area.width).saturating_sub(4).clamp(40, 80);
-        let n = self.bookmarks.len();
-        let title = if n == 0 { "Bookmarks".to_string() } else { format!("Bookmarks ({n})") };
         // Owned, as line numbers below need &mut self.
-        let order = bookmark_order(&self.library.entries, &self.bookmarks);
+        let order = self.listed_bookmarks();
+        let n = order.len();
+        let name = match &self.bookmark_book {
+            Some(_) => format!("Bookmarks in {}", self.book.label),
+            None => "Bookmarks".to_string(),
+        };
+        let title = if n == 0 { name } else { format!("{name} ({n})") };
         let owned: Vec<(String, i32)> =
             order.iter().map(|&i| (self.bookmarks[i].place.book.clone(), self.bookmarks[i].place.topic)).collect();
         let keys: Vec<(&str, i32)> = owned.iter().map(|(b, t)| (b.as_str(), *t)).collect();
@@ -189,7 +205,10 @@ impl Browser<'_> {
         let hint = if n == 0 { "Esc close" } else { "→ open · ← close · Enter go · Del/r remove · Esc close" };
         let inner = self.popup(f, area, &title, hint, width, height + 2);
         if n == 0 {
-            let msg = "  No bookmarks yet. Press b while reading to add one.";
+            let msg = match self.bookmark_book {
+                Some(_) => "  No bookmarks in this book yet. Press b while reading to add one.",
+                None => "  No bookmarks yet. Press b while reading to add one.",
+            };
             f.render_widget(Paragraph::new(msg).style(theme.popup.patch(theme.footer)), row_rect(inner, 1));
             return;
         }

@@ -59,7 +59,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "Bookmarks",
         &[
             ("b", "While reading: add a bookmark, or remove the one on screen"),
-            ("b", "Elsewhere: list the bookmarks"),
+            ("b", "In the library: list all the bookmarks"),
+            ("b", "In a book's chapter list: list that book's bookmarks"),
             ("Del  R", "Remove the highlighted bookmark"),
         ],
     ),
