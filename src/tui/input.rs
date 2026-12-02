@@ -179,7 +179,8 @@ impl Browser<'_> {
             self.open_picker(false);
             return false;
         }
-        if ch('m') || ch('M') {
+        // l for last place; m is kept for margin notes.
+        if ch('l') || ch('L') {
             self.resume();
             return false;
         }

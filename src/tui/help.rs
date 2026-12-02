@@ -23,7 +23,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("PgUp PgDn  Z X", "Page up or down (Space pages down too)"),
             ("Home End  g G", "Go to the top or bottom"),
             ("Esc  Backspace", "Close a window, or go back"),
-            ("m", "Return to your last reading place"),
+            ("l", "Return to your last reading place"),
         ],
     ),
     (
