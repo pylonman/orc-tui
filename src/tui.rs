@@ -175,7 +175,7 @@ impl<'a> Browser<'a> {
         b.rebuild_rows();
         if let Some(place) = b.saved_place() {
             let chapter = title.topic(place.topic).map(chapter_label).unwrap_or_default();
-            b.status = Some(Status::info(format!("Press m to return to {} — {}", b.label_for(&place.book), chapter)));
+            b.status = Some(Status::info(format!("Press l to return to {} — {}", b.label_for(&place.book), chapter)));
         }
         b
     }
