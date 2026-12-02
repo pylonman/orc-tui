@@ -56,9 +56,9 @@ enum View {
 
 /// A popup over the current screen. Each window keeps its state in its variant, so it starts afresh
 /// when opened, except where the state outlasts the window: the find prompt remembers the last
-/// search and the matches stay for n/N. The bookmarks list's open books and chapters live in
-/// `Browser::bookmark_tree` (drawing it needs the rest of `Browser` too), reset whenever the list
-/// opens.
+/// search and the matches stay for n/N. The bookmarks list's open books and chapters, and the book
+/// it is limited to, live in `Browser::bookmark_tree` and `Browser::bookmark_book` (drawing it needs
+/// the rest of `Browser` too), reset whenever the list opens.
 enum Overlay {
     /// The options menu, with the highlighted entry and the first one shown.
     Options { sel: usize, top: usize },
@@ -117,6 +117,8 @@ struct Browser<'a> {
     bookmarks: Vec<Bookmark>,
     /// The bookmarks list, grouped by book and chapter.
     bookmark_tree: Tree,
+    /// The book the bookmarks list shows, when opened from its chapter list; None for every book.
+    bookmark_book: Option<String>,
     find: FindPrompt,
     search: Option<SearchResults>,
     view: View,
@@ -152,6 +154,7 @@ impl<'a> Browser<'a> {
             copy_cd: false,
             bookmarks: bookmarks::load(),
             bookmark_tree: Tree::default(),
+            bookmark_book: None,
             find: FindPrompt::default(),
             search: None,
             library: Library { entries: library, ..Library::default() },
@@ -734,6 +737,7 @@ mod tests_with_data {
             ("results", vec![key(KeyCode::Char('f')), key(KeyCode::Char('x')), enter]),
             ("results opened", vec![key(KeyCode::Char('f')), key(KeyCode::Char('x')), enter, right, down, right, down]),
             ("chapters", vec![end, enter]),
+            ("bookmarks in a book", vec![end, enter, key(KeyCode::Char('b'))]),
             ("reader", reader.clone()),
             ("reader at the end", reader_end),
             ("reader match", [reader, vec![key(KeyCode::Char('f')), key(KeyCode::Char('e')), enter]].concat()),

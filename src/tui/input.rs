@@ -2,7 +2,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::{Browser, Overlay, View};
-use super::bookmark_list::{bookmark_keys, bookmark_order};
+use super::bookmark_list::bookmark_keys;
 use super::find::{hit_keys, FindScope};
 use super::options::{options_menu, Opt, OPTIONS};
 use super::widgets::step;
@@ -73,7 +73,7 @@ impl Browser<'_> {
                 return;
             }
             Some(Overlay::Bookmarks) => {
-                let order = bookmark_order(&self.library.entries, &self.bookmarks);
+                let order = self.listed_bookmarks();
                 let rows = self.bookmark_tree.rows(&bookmark_keys(&self.bookmarks, &order)).len();
                 self.bookmark_tree.sel = step(self.bookmark_tree.sel, delta, rows);
                 return;
@@ -319,6 +319,41 @@ mod tests {
         press(&mut b, KeyCode::Down);
         press(&mut b, KeyCode::Char('r'));
         assert_eq!(b.bookmarks.len(), 1);
+    }
+
+    #[test]
+    fn the_chapter_list_lists_only_its_books_bookmarks() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        let press = |b: &mut Browser, code| b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let mark =
+            |book: &str, topic| Bookmark { place: Place { book: book.into(), topic, anchor: Anchor::new(0, 0) }, excerpt: String::new() };
+        b.bookmarks = vec![mark("A", 0), mark("B", 5), mark("A", 1), mark("B", 6)];
+        let listed = |b: &Browser| b.listed_bookmarks().iter().map(|&i| b.bookmarks[i].place.topic).collect::<Vec<_>>();
+
+        // From the library: every book's.
+        press(&mut b, KeyCode::Char('b'));
+        assert!(matches!(b.overlay, Some(Overlay::Bookmarks)));
+        assert_eq!(listed(&b), [0, 1, 5, 6]);
+        press(&mut b, KeyCode::Char('b'));
+        assert!(b.overlay.is_none());
+
+        // From B's chapter list: only B's, opened, and removing one removes that one.
+        b.view = View::Chapters;
+        b.book.group = "B".into();
+        press(&mut b, KeyCode::Char('b'));
+        assert_eq!(listed(&b), [5, 6]);
+        press(&mut b, KeyCode::Down);
+        press(&mut b, KeyCode::Down);
+        press(&mut b, KeyCode::Char('r'));
+        assert_eq!(b.bookmarks.iter().map(|m| m.place.topic).collect::<Vec<_>>(), [0, 5, 1]);
+        assert_eq!(listed(&b), [5]);
+
+        // Back in the library the list shows every book again.
+        press(&mut b, KeyCode::Esc);
+        b.view = View::Library;
+        press(&mut b, KeyCode::Char('b'));
+        assert_eq!(listed(&b), [0, 1, 5]);
     }
 
     #[test]
