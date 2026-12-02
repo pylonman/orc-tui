@@ -352,7 +352,7 @@ impl Browser<'_> {
         }
     }
 
-    /// Returns to the saved place (the `m` key).
+    /// Returns to the saved place (the `l` key).
     pub(super) fn resume(&mut self) {
         let Some(place) = self.saved_place() else {
             self.status = Some(Status::info("No saved place yet; it's recorded as you read."));
