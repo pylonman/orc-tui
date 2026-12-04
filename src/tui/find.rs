@@ -341,7 +341,7 @@ impl Browser<'_> {
             && !self.reader.lines.is_empty()
             && self.book.chapters.get(self.reader.chapter) == Some(&h.topic)
             && self.book.group == h.book;
-        let from = self.reading_place();
+        let from = self.jump_origin();
         if in_open_chapter {
             let line = self.line_of(anchor);
             if line < self.reader.scroll || line >= self.reader.scroll + self.body_height {

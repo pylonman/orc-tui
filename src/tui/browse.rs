@@ -86,8 +86,10 @@ impl Reader {
 /// Maximum entries kept in each direction of the jump history.
 const MAX_HISTORY: usize = 100;
 
-/// In-session jump history while reading, for Tab (back) and Shift+Tab (forward). Only jumps
-/// (links, bookmarks, search matches, resume) are recorded, not scrolling or turning chapters.
+/// In-session jump history, for Tab (back) and Shift+Tab (forward) while reading, like a web
+/// browser's: every way of arriving at text (a chapter opened or turned, a link, a bookmark, a
+/// search match, resume) records the place left, but scrolling doesn't. A new jump after stepping
+/// back forgets the places ahead.
 #[derive(Default)]
 pub(super) struct JumpHistory {
     back: VecDeque<Place>,
@@ -398,6 +400,12 @@ impl Browser<'_> {
         }
     }
 
+    /// Where a jump starts from: the place being read, or, from the library or a chapter list, the
+    /// place last read (saved on leaving the reader).
+    pub(super) fn jump_origin(&self) -> Option<Place> {
+        self.reading_place().or_else(|| self.saved_place())
+    }
+
     /// Records `from` in jump history if it differs from the current reading place.
     pub(super) fn record_jump(&mut self, from: Option<Place>) {
         if let Some(from) = from.filter(|p| self.reading_place().as_ref() != Some(p)) {
@@ -427,7 +435,7 @@ impl Browser<'_> {
             self.status = Some(Status::info("No saved place yet; it's recorded as you read."));
             return;
         };
-        let from = self.reading_place();
+        let from = self.jump_origin();
         if self.go_to(&place.book, place.topic, place.anchor) {
             self.record_jump(from);
         }

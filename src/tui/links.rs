@@ -118,7 +118,7 @@ impl Browser<'_> {
             self.status = Some(Status::error("That link doesn't lead anywhere in this title"));
             return;
         };
-        let from = self.reading_place();
+        let from = self.jump_origin();
         if !self.go_to(&book, to.topic, Anchor::default()) {
             return;
         }

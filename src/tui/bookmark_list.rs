@@ -142,7 +142,7 @@ impl Browser<'_> {
     fn open_bookmark(&mut self, index: usize) {
         let Some(p) = self.bookmarks.get(index).map(|b| b.place.clone()) else { return };
         self.overlay = None;
-        let from = self.reading_place();
+        let from = self.jump_origin();
         if self.go_to(&p.book, p.topic, p.anchor) {
             self.record_jump(from);
         } else {

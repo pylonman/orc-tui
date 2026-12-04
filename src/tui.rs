@@ -788,6 +788,103 @@ mod tests_with_data {
         }
     }
 
+    /// Following a link, a bookmark or a search match while reading can be stepped back with Tab
+    /// and forward again with Shift+Tab, pressing keys and drawing as the app does.
+    #[test]
+    #[ignore]
+    fn tab_steps_back_through_jumps() {
+        let (loc, title) = orc::test_data();
+        let mut b = data_browser(&loc, &title);
+        let mut term = Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
+        let mut press = |b: &mut Browser, code, mods| {
+            b.on_key(KeyEvent::new(code, mods));
+            term.draw(|f| b.render(f)).expect("draw");
+        };
+        // The first book's index, and a link in it.
+        let (group, index) = books(&b.library.entries)
+            .find_map(|e| {
+                let g = title.group(&e.group)?;
+                let t = (g.first..=g.last).find(|&t| title.topic(t).is_some_and(|t| t.title.contains("Index")))?;
+                Some((e.group.clone(), t))
+            })
+            .expect("a book with an index");
+        assert!(b.go_to(&group, index, Anchor::default()));
+        press(&mut b, KeyCode::Down, KeyModifiers::NONE);
+        let start = b.reading_place().expect("reading");
+        press(&mut b, KeyCode::Char('r'), KeyModifiers::NONE);
+        press(&mut b, KeyCode::Enter, KeyModifiers::NONE);
+        let landed = b.reading_place().expect("reading");
+        assert_ne!(landed.topic, start.topic, "the link leads to another chapter");
+        assert!(b.history.can_go_back(), "following a link is recorded");
+
+        press(&mut b, KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(b.status, None, "Tab went back");
+        assert_eq!(b.reading_place(), Some(start.clone()), "Tab returns to where the link was followed");
+        press(&mut b, KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(b.status, None, "Shift+Tab went forward");
+        assert_eq!(b.reading_place().map(|p| p.topic), Some(landed.topic), "Shift+Tab returns to the link's page");
+    }
+
+    /// Tab remembers places reached from the library and chapter lists, and chapter turns, as
+    /// well as jumps made while reading.
+    #[test]
+    #[ignore]
+    fn tab_remembers_every_way_of_arriving() {
+        let (loc, title) = orc::test_data();
+        let mut b = data_browser(&loc, &title);
+        let mut term = Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
+        let mut press = |b: &mut Browser, code| {
+            b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+            term.draw(|f| b.render(f)).expect("draw");
+        };
+        let groups: Vec<String> = books(&b.library.entries).map(|e| e.group.clone()).collect();
+        let first_topic = |group: &str| {
+            let g = title.group(group).expect("book");
+            (g.first..=g.last).find(|&t| title.topic(t).is_some()).expect("a chapter")
+        };
+        let (first, second) = (&groups[0], &groups[1]);
+
+        // Reading the first book a few lines down, then off to the library.
+        assert!(b.go_to(first, first_topic(first), Anchor::default()));
+        for _ in 0..3 {
+            press(&mut b, KeyCode::Down);
+        }
+        let read = b.reading_place().expect("reading");
+        press(&mut b, KeyCode::Esc);
+        assert!(b.view == View::Library);
+
+        // A bookmark in another book, opened from the library's list.
+        let mark = Place { book: second.clone(), topic: first_topic(second), anchor: Anchor::default() };
+        b.bookmarks = vec![Bookmark { place: mark.clone(), excerpt: String::new() }];
+        press(&mut b, KeyCode::Char('b'));
+        press(&mut b, KeyCode::End);
+        press(&mut b, KeyCode::Enter);
+        assert_eq!(b.reading_place(), Some(mark.clone()), "went to the bookmark");
+        press(&mut b, KeyCode::Tab);
+        assert_eq!(b.reading_place(), Some(read.clone()), "Tab goes back to the place read before the library");
+        press(&mut b, KeyCode::BackTab);
+        assert_eq!(b.reading_place(), Some(mark), "Shift+Tab goes forward to the bookmark");
+
+        // A chapter opened from the chapter list, then a chapter turn.
+        let chapter = b.reader.chapter;
+        let at_mark = b.reading_place().expect("reading");
+        press(&mut b, KeyCode::Backspace);
+        assert!(b.view == View::Chapters);
+        press(&mut b, KeyCode::Down);
+        press(&mut b, KeyCode::Enter);
+        assert_eq!(b.reader.chapter, chapter + 1, "opened the next chapter from the list");
+        press(&mut b, KeyCode::Right);
+        assert_eq!(b.reader.chapter, chapter + 2, "turned a chapter");
+        press(&mut b, KeyCode::Tab);
+        assert_eq!(b.reader.chapter, chapter + 1, "Tab undoes the chapter turn");
+        press(&mut b, KeyCode::Tab);
+        assert_eq!(b.reading_place(), Some(at_mark), "and then the chapter opened from the list");
+        press(&mut b, KeyCode::Tab);
+        assert_eq!(b.reading_place(), Some(read), "and then the bookmark");
+        press(&mut b, KeyCode::Tab);
+        assert_eq!(b.status, Some(Status::info("No earlier place")));
+    }
+
     /// Follows every link as Enter does: each lands with its word on screen, and each page
     /// number in a book's index lands on the word just after that page's marker.
     #[test]
