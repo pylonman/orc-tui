@@ -1,5 +1,6 @@
 //! The library, chapter list and reader: drawing them and moving between books and chapters.
 
+use crate::bookmarks::Place;
 use crate::layout::{layout, Anchor, TextLine, Run, RunColor};
 use crate::orc::{books, LibraryEntry, Paragraph as TextParagraph, Title, Topic};
 use ratatui::Frame;
@@ -7,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use super::{Browser, Status, View};
 use super::bookmark_list::BOOKMARK_MARK;
 use super::links::{find_links, LinkSpot};
@@ -65,7 +66,7 @@ pub(super) struct Reader {
     pub(super) placed: Option<(usize, Anchor)>,
     /// The links in `lines`, in reading order.
     pub(super) links: Vec<LinkSpot>,
-    /// The link Tab last selected, as an index into `links`.
+    /// The link r/R last selected, as an index into `links`.
     pub(super) link: Option<usize>,
     /// The word a followed link led to, highlighted until the next key.
     pub(super) landed: Option<Anchor>,
@@ -79,6 +80,51 @@ impl Reader {
             self.scroll = line;
             self.placed = None;
         }
+    }
+}
+
+/// Maximum entries kept in each direction of the jump history.
+const MAX_HISTORY: usize = 100;
+
+/// In-session jump history while reading, for Tab (back) and Shift+Tab (forward). Only jumps
+/// (links, bookmarks, search matches, resume) are recorded, not scrolling or turning chapters.
+#[derive(Default)]
+pub(super) struct JumpHistory {
+    back: VecDeque<Place>,
+    forward: VecDeque<Place>,
+}
+
+/// Adds `place` to the top of `stack` unless it's already there, dropping the oldest entry past
+/// `MAX_HISTORY`.
+fn push_capped(stack: &mut VecDeque<Place>, place: Place) {
+    if stack.back() != Some(&place) {
+        if stack.len() == MAX_HISTORY {
+            stack.pop_front();
+        }
+        stack.push_back(place);
+    }
+}
+
+impl JumpHistory {
+    pub(super) fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    /// Records a place jumped away from; a new jump forgets the places ahead.
+    pub(super) fn push(&mut self, place: Place) {
+        push_capped(&mut self.back, place);
+        self.forward.clear();
+    }
+
+    /// Takes the next place back (or forward), skipping any that are `current`.
+    fn take(&mut self, back: bool, current: Option<&Place>) -> Option<Place> {
+        let stack = if back { &mut self.back } else { &mut self.forward };
+        std::iter::from_fn(|| stack.pop_back()).find(|p| Some(p) != current)
+    }
+
+    /// Records `place`, just stepped away from, so the opposite step returns to it.
+    fn left(&mut self, back: bool, place: Place) {
+        push_capped(if back { &mut self.forward } else { &mut self.back }, place);
     }
 }
 
@@ -352,13 +398,39 @@ impl Browser<'_> {
         }
     }
 
+    /// Records `from` in jump history if it differs from the current reading place.
+    pub(super) fn record_jump(&mut self, from: Option<Place>) {
+        if let Some(from) = from.filter(|p| self.reading_place().as_ref() != Some(p)) {
+            self.history.push(from);
+        }
+    }
+
+    /// Steps back (`Tab`) or forward (`Shift+Tab`) in the jump history, passing over places that
+    /// can no longer be opened.
+    pub(super) fn step_history(&mut self, back: bool) {
+        let current = self.reading_place();
+        while let Some(place) = self.history.take(back, current.as_ref()) {
+            if self.go_to(&place.book, place.topic, place.anchor) {
+                if let Some(cur) = current {
+                    self.history.left(back, cur);
+                }
+                self.save_place();
+                return;
+            }
+        }
+        self.status = Some(Status::info(if back { "No earlier place" } else { "No later place" }));
+    }
+
     /// Returns to the saved place (the `l` key).
     pub(super) fn resume(&mut self) {
         let Some(place) = self.saved_place() else {
             self.status = Some(Status::info("No saved place yet; it's recorded as you read."));
             return;
         };
-        self.go_to(&place.book, place.topic, place.anchor);
+        let from = self.reading_place();
+        if self.go_to(&place.book, place.topic, place.anchor) {
+            self.record_jump(from);
+        }
     }
 
     /// Opens a book at a chapter, scrolled to a text position. Returns false if the book or
@@ -460,5 +532,38 @@ mod tests {
         assert_eq!(at(1, 0), 3); // a split word: the line it starts on
         assert_eq!(at(1, 7), 5);
         assert_eq!(at(9, 0), 5); // past the end: the last line
+    }
+
+    #[test]
+    fn jump_history_steps_back_and_forward() {
+        let p = |topic: i32, para: usize| Place { book: "B".into(), topic, anchor: Anchor::new(para, 0) };
+        let mut h = JumpHistory::default();
+        assert!(!h.can_go_back());
+        // Jumping from p(1,0) -> p(2,0) -> p(3,0).
+        h.push(p(1, 0));
+        h.push(p(1, 0)); // consecutive duplicate ignored
+        h.push(p(2, 0));
+        assert!(h.can_go_back());
+        // Step back from p(3,0) -> p(2,0) -> p(1,0).
+        assert_eq!(h.take(true, Some(&p(3, 0))), Some(p(2, 0)));
+        h.left(true, p(3, 0));
+        assert_eq!(h.take(true, Some(&p(2, 0))), Some(p(1, 0)));
+        h.left(true, p(2, 0));
+        assert_eq!(h.take(true, Some(&p(1, 0))), None);
+        // Step forward -> p(2,0).
+        assert_eq!(h.take(false, Some(&p(1, 0))), Some(p(2, 0)));
+        h.left(false, p(1, 0));
+        // A new jump forgets the places ahead.
+        h.push(p(2, 0));
+        assert_eq!(h.take(false, Some(&p(4, 0))), None);
+        assert_eq!(h.take(true, Some(&p(4, 0))), Some(p(2, 0)));
+        // The current place is skipped, and only the newest MAX_HISTORY are kept.
+        h.push(p(5, 0));
+        assert_eq!(h.take(true, Some(&p(5, 0))), Some(p(1, 0)));
+        for i in 0..150 {
+            h.push(p(i, 0));
+        }
+        assert_eq!(h.back.len(), MAX_HISTORY);
+        assert_eq!(h.back.front(), Some(&p(50, 0)));
     }
 }

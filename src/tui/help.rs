@@ -8,93 +8,112 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay};
-use super::input::closes;
+use super::input::{closes, directions, Directions};
 use super::options::{options_menu, Opt};
 use super::theme::Theme;
 use super::widgets::{display_path, row_rect, wrap_plain};
 
-/// The help window: sections of (keys, what they do), moving around first.
+type HelpSection = (&'static str, &'static [(&'static str, &'static str)]);
+
+/// The help window, split into logical pages: (page title, sections of (keys, what they do)).
+/// Case-insensitive letter keys are shown lowercase; uppercase means Shift is required.
 #[rustfmt::skip]
-const HELP: &[(&str, &[(&str, &str)])] = &[
+pub(super) const HELP_PAGES: &[(&str, &[HelpSection])] = &[
     (
-        "Moving around",
+        "Navigation & reading",
         &[
-            ("↑ ↓  W S", "Move; scroll a line while reading"),
-            ("PgUp PgDn  Z X", "Page up or down (Space pages down too)"),
-            ("Home End  g G", "Go to the top or bottom"),
-            ("Esc  Backspace", "Close a window, or go back"),
-            ("l", "Return to your last reading place"),
+            (
+                "Moving around",
+                &[
+                    ("↑ ↓  w s", "Move; scroll a line while reading"),
+                    ("PgUp PgDn  z x", "Page up or down"),
+                    ("Home End  g G", "Go to the top or bottom"),
+                    ("Tab  Shift+Tab", "Back or forward in jump history (while reading)"),
+                    ("l", "Return to your last reading place"),
+                    ("Esc  Backspace", "Close a window, or go back"),
+                ],
+            ),
+            (
+                "Library and chapters",
+                &[
+                    ("→  d", "Open"),
+                    ("←  a", "Close, or go up a level"),
+                    ("Enter", "Open or close; on a chapter, bookmark or match, go to it"),
+                ],
+            ),
+            (
+                "Reading",
+                &[
+                    ("→ d  ← a", "Next or previous chapter (← on chapter 1: chapters)"),
+                    ("r  R", "Select the next or previous link (index or contents)"),
+                    ("Enter", "Go to the selected link's page"),
+                    ("Backspace", "Back to the chapter list"),
+                    ("Esc", "Back to the library"),
+                ],
+            ),
         ],
     ),
     (
-        "Library and other lists",
+        "Bookmarks, find & options",
         &[
-            ("→  D", "Open"),
-            ("←  A", "Close, or go up a level"),
-            ("Enter", "Open or close; on a chapter, bookmark or match, go to it"),
+            (
+                "Bookmarks",
+                &[
+                    ("b", "While reading: add a bookmark, or remove the one on screen"),
+                    ("B", "While reading: list this book's bookmarks"),
+                    ("b", "In the library: all bookmarks; in chapters: this book's"),
+                    ("Del  r", "Remove the highlighted bookmark"),
+                ],
+            ),
+            (
+                "Find",
+                &[
+                    ("f", "Find in the library, a book, or the chapter you're reading"),
+                    ("Tab  Shift+Tab", "Move between the text box, the options and the checklist"),
+                    ("Space  ← →", "Tick or untick"),
+                    ("Alt+C  Alt+W", "Match case; whole word only"),
+                    ("Alt+A", "Tick all or none"),
+                    ("n  N", "Next or previous match (works from any screen)"),
+                    ("f", "While reading a match: back to the matches"),
+                    ("Esc", "End search while reading; in matches: back to Find"),
+                ],
+            ),
+            (
+                "Options and more",
+                &[
+                    ("o", "Options (← → or Space change a setting)"),
+                    ("t", "Choose a theme"),
+                    ("i", "About ORC-TUI"),
+                    ("h", "This help (← → or 1–3 turn pages)"),
+                    ("q  Ctrl+C", "Close a window (q), or quit (saving your place)"),
+                ],
+            ),
         ],
     ),
     (
-        "Reading",
+        "Mouse & text boxes",
         &[
-            ("→ D  ← A", "Next or previous chapter"),
-            ("Tab  Shift+Tab", "Select the next or previous link: the page numbers in a book's index or contents"),
-            ("Enter", "Go to the selected link's page"),
-            ("Backspace", "Back to the chapter list"),
-            ("Esc", "Back to the library"),
-        ],
-    ),
-    (
-        "Mouse",
-        &[
-            ("Wheel", "Scroll"),
-            ("Left click", "Interact; click a list row once to highlight it, again to open it"),
-            ("Left click", "On a link while reading: go to its page"),
-            ("Right click", "Go back, like Esc"),
-            ("Hold L, click R", "Page down"),
-            ("Hold R, click L", "Page up"),
-        ],
-    ),
-    (
-        "Bookmarks",
-        &[
-            ("b", "While reading: add a bookmark, or remove the one on screen"),
-            ("b", "In the library: list all the bookmarks"),
-            ("b", "In a book's chapter list: list that book's bookmarks"),
-            ("Del  R", "Remove the highlighted bookmark"),
-        ],
-    ),
-    (
-        "Find",
-        &[
-            ("f", "Find in the library, a book, or the chapter you're reading"),
-            ("Tab  Shift+Tab", "Move between the text box, the options and the checklist"),
-            ("Space  ← →", "Tick or untick"),
-            ("Alt+C  Alt+W", "Match case; whole word only"),
-            ("Alt+A", "Tick all or none"),
-            ("n  N", "Next or previous match"),
-            ("f", "While reading a match: back to the matches"),
-            ("Esc", "While reading a match: end the search"),
-        ],
-    ),
-    (
-        "Text boxes",
-        &[
-            ("Ctrl+A  Ctrl+E", "Start or end"),
-            ("Ctrl+B  Ctrl+F", "Back or forward a character"),
-            ("Alt+B  Alt+F", "Back or forward a word (also Ctrl+←→)"),
-            ("Ctrl+W  Alt+D", "Delete the word before or after the cursor"),
-            ("Ctrl+U  Ctrl+K", "Delete to the start or end"),
-        ],
-    ),
-    (
-        "Options and more",
-        &[
-            ("o", "Options (← → change a setting)"),
-            ("t", "Choose a theme"),
-            ("i", "About ORC-TUI"),
-            ("h", "This help"),
-            ("q  Ctrl+C", "Quit; your reading place is saved"),
+            (
+                "Mouse",
+                &[
+                    ("Wheel", "Scroll"),
+                    ("Left click", "Interact; click a list row once to highlight, again to open"),
+                    ("Left click", "On a link while reading: go to its page"),
+                    ("Right click", "Go back, like Esc"),
+                    ("Hold L, click R", "Page down"),
+                    ("Hold R, click L", "Page up"),
+                ],
+            ),
+            (
+                "Text boxes",
+                &[
+                    ("Ctrl+A  Ctrl+E", "Start or end"),
+                    ("Ctrl+B  Ctrl+F", "Back or forward a character"),
+                    ("Alt+B  Alt+F", "Back or forward a word (also Ctrl+←→)"),
+                    ("Ctrl+W  Alt+D", "Delete the word before or after the cursor"),
+                    ("Ctrl+U  Ctrl+K", "Delete to the start or end"),
+                ],
+            ),
         ],
     ),
 ];
@@ -167,15 +186,22 @@ impl Browser<'_> {
         }
     }
 
-    /// Lines of the help window for a text column `width` wide: a heading per section, then each
+    /// Lines of one help page for a text column `width` wide: a heading per section, then each
     /// shortcut with its keys in a column on the left (or on a line of their own when narrow).
-    fn help_lines(theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    fn help_lines(sections: &[HelpSection], theme: &Theme, width: usize) -> Vec<Line<'static>> {
         let heading = theme.popup.patch(theme.folder).add_modifier(Modifier::BOLD);
         let keys_style = theme.popup.patch(theme.header);
-        let key_width = HELP.iter().flat_map(|(_, rows)| rows.iter().map(|(k, _)| k.chars().count())).max().unwrap_or(0) + 2;
+        // Computed across all pages so the description column stays aligned as pages turn.
+        let key_width = HELP_PAGES
+            .iter()
+            .flat_map(|(_, page)| page.iter())
+            .flat_map(|(_, rows)| rows.iter().map(|(k, _)| k.chars().count()))
+            .max()
+            .unwrap_or(0)
+            + 2;
         let side_by_side = width >= key_width + 24;
         let mut lines = vec![Line::default()];
-        for (i, (section, rows)) in HELP.iter().enumerate() {
+        for (i, (section, rows)) in sections.iter().enumerate() {
             if i > 0 {
                 lines.push(Line::default());
             }
@@ -204,12 +230,20 @@ impl Browser<'_> {
     pub(super) fn render_help(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
         // Like About: 2 border columns plus 2 columns of padding each side.
         let width = usize::from(area.width).saturating_sub(4).clamp(24, 96);
-        let lines = Self::help_lines(theme, width - 6);
+        let text_width = width - 6;
+        let Some(Overlay::Help { page, .. }) = self.overlay else { return };
+        let page = page.min(HELP_PAGES.len() - 1);
+        let (page_title, sections) = HELP_PAGES[page];
+        let lines = Self::help_lines(sections, theme, text_width);
+        // Same frame height on every page so the popup doesn't jump as pages turn.
+        let max_lines = HELP_PAGES.iter().map(|(_, s)| Self::help_lines(s, theme, text_width).len()).max().unwrap_or(lines.len());
         let fits = lines.len() + 2 <= usize::from(area.height).saturating_sub(2);
-        let hint = if fits { "Esc close" } else { "↑↓ PgUp PgDn scroll · Esc close" };
-        let inner = self.popup(f, area, "Keys and mouse", hint, width, lines.len() + 2);
+        let title = format!("Keys and mouse ({}/{}) · {page_title}", page + 1, HELP_PAGES.len());
+        let hint = if fits { "←→ page · Esc/h close" } else { "←→ page · ↑↓ scroll · Esc/h close" };
+        let inner = self.popup(f, area, &title, hint, width, max_lines + 2);
         let visible = usize::from(inner.height).max(1);
-        let Some(Overlay::Help { scroll }) = self.overlay.as_mut() else { return };
+        let Some(Overlay::Help { page: cur_page, scroll }) = self.overlay.as_mut() else { return };
+        *cur_page = page;
         *scroll = (*scroll).min(lines.len().saturating_sub(visible));
         for (k, line) in lines.into_iter().skip(*scroll).take(visible).enumerate() {
             let mut spans = vec![Span::raw("  ")];
@@ -237,9 +271,41 @@ impl Browser<'_> {
         }
     }
 
-    /// Keys in the help window, after scrolling and paging.
+    /// Keys in the help window, after ↑/↓ scrolling: ←/→ (a/d), PgUp/PgDn (z/x) and 1–3 turn
+    /// pages; Home/End (g/G) scroll within the page; Esc, Backspace, q, h and Enter close it.
     pub(super) fn on_help_key(&mut self, k: &KeyEvent) {
-        if matches!(k.code, KeyCode::Enter | KeyCode::Char('h' | 'H')) || closes(k) {
+        let Directions { left, right, .. } = directions(k);
+        let Some(Overlay::Help { page, scroll }) = self.overlay.as_mut() else { return };
+        if right || matches!(k.code, KeyCode::PageDown | KeyCode::Char('x' | 'X')) {
+            let next = (*page + 1).min(HELP_PAGES.len() - 1);
+            if next != *page {
+                *page = next;
+                *scroll = 0;
+            }
+        } else if left || matches!(k.code, KeyCode::PageUp | KeyCode::Char('z' | 'Z')) {
+            let next = page.saturating_sub(1);
+            if next != *page {
+                *page = next;
+                *scroll = 0;
+            }
+        } else if let KeyCode::Char(c) = k.code {
+            if let Some(target) = c.to_digit(10).and_then(|d| d.checked_sub(1)).map(|d| d as usize).filter(|&i| i < HELP_PAGES.len()) {
+                if target != *page {
+                    *page = target;
+                    *scroll = 0;
+                }
+            } else if matches!(c, 'g') {
+                *scroll = 0;
+            } else if matches!(c, 'G') {
+                *scroll = usize::MAX;
+            } else if matches!(c, 'q' | 'h' | 'H') {
+                self.overlay = None;
+            }
+        } else if k.code == KeyCode::Home {
+            *scroll = 0;
+        } else if k.code == KeyCode::End {
+            *scroll = usize::MAX;
+        } else if matches!(k.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Backspace) {
             self.overlay = None;
         }
     }

@@ -104,7 +104,7 @@ impl Browser<'_> {
         let mark = Bookmark { place, excerpt: self.excerpt() };
         self.bookmarks.insert(0, mark);
         self.status = Some(match bookmarks::save(&self.bookmarks) {
-            Ok(()) => Status::info("Bookmark added; b in the library lists them"),
+            Ok(()) => Status::info("Bookmark added; B lists this book's bookmarks"),
             Err(e) => Status::error(format!("Couldn't save bookmarks: {e}")),
         });
     }
@@ -129,10 +129,10 @@ impl Browser<'_> {
         order
     }
 
-    /// Opens the bookmarks list: from a book's chapter list, that book's bookmarks; elsewhere,
-    /// every book's, with the books closed (unless there is only one).
+    /// Opens the bookmarks list: from a book's chapter list or reader, that book's bookmarks; from
+    /// the library, every book's, with the books closed (unless there is only one).
     pub(super) fn open_bookmarks(&mut self) {
-        self.bookmark_book = (self.view == View::Chapters).then(|| self.book.group.clone());
+        self.bookmark_book = (self.view != View::Library).then(|| self.book.group.clone());
         let order = self.listed_bookmarks();
         self.bookmark_tree = Tree::default();
         self.bookmark_tree.open_single(&bookmark_keys(&self.bookmarks, &order));
@@ -142,7 +142,10 @@ impl Browser<'_> {
     fn open_bookmark(&mut self, index: usize) {
         let Some(p) = self.bookmarks.get(index).map(|b| b.place.clone()) else { return };
         self.overlay = None;
-        if !self.go_to(&p.book, p.topic, p.anchor) {
+        let from = self.reading_place();
+        if self.go_to(&p.book, p.topic, p.anchor) {
+            self.record_jump(from);
+        } else {
             self.status = Some(Status::error("That bookmark's book or chapter isn't in this title"));
         }
     }

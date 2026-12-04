@@ -1,10 +1,10 @@
 //! Links while reading: the page numbers in the books' indexes and contents pages, each leading to
-//! that page's marker in the text. Tab and Shift+Tab select one, and Enter or a click follows it.
+//! that page's marker in the text. `r` and `R` select one, and Enter or a click follows it.
 
 use crate::layout::{columns, word_at, Anchor, TextLine};
 use crate::orc::books;
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use super::{Browser, Status};
 use super::find::JUMP_CONTEXT;
@@ -59,12 +59,13 @@ pub(super) fn find_links(lines: &[TextLine]) -> Vec<LinkSpot> {
 }
 
 impl Browser<'_> {
-    /// Tab and Shift+Tab select the next or previous link; Enter follows the selected link while
-    /// it's on screen. Returns false for other keys, and for Enter with no link on screen selected.
+    /// `r` and `R` select the next or previous link; Enter follows the selected link while it's on
+    /// screen. Returns false for other keys, and for Enter with no link on screen selected.
     pub(super) fn on_link_key(&mut self, k: &KeyEvent) -> bool {
+        let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match k.code {
-            KeyCode::Tab => self.step_link(true),
-            KeyCode::BackTab => self.step_link(false),
+            KeyCode::Char('r') if plain => self.step_link(true),
+            KeyCode::Char('R') if plain => self.step_link(false),
             KeyCode::Enter => match self.selected_link() {
                 Some(i) => self.follow_link(i),
                 None => return false,
@@ -117,6 +118,7 @@ impl Browser<'_> {
             self.status = Some(Status::error("That link doesn't lead anywhere in this title"));
             return;
         };
+        let from = self.reading_place();
         if !self.go_to(&book, to.topic, Anchor::default()) {
             return;
         }
@@ -132,6 +134,7 @@ impl Browser<'_> {
         self.reader.pending_anchor = Some(anchor);
         self.reader.pending_context = JUMP_CONTEXT;
         self.reader.landed = Some(anchor);
+        self.record_jump(from);
     }
 
     /// The book holding `topic`: the open one if it does, else the first in the library that does.
@@ -205,5 +208,33 @@ mod tests {
             find_links(&lines),
             [spot(1, &[(0, 12, 3)]), spot(2, &[(1, 0, 3)]), spot(3, &[(3, 4, 13), (4, 0, 11)]), spot(3, &[(5, 0, 5)])]
         );
+    }
+
+    #[test]
+    fn r_and_shift_r_step_through_links() {
+        use crate::tui::test_support::browser;
+        use crate::tui::View;
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        b.view = View::Reader;
+        b.body_height = 10;
+        let index = Paragraph {
+            spans: vec![span("See ", None), span("10", Some(1)), span(", ", None), span("20", Some(2))],
+            ..Paragraph::default()
+        };
+        b.reader.lines = layout(&title, &[index], 40, false);
+        b.reader.links = find_links(&b.reader.lines);
+        assert_eq!(b.reader.links.len(), 2);
+
+        b.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(b.reader.link, Some(0));
+        b.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(b.reader.link, Some(1));
+        b.on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT));
+        assert_eq!(b.reader.link, Some(0));
+        // Tab is jump history now, not links.
+        b.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(b.reader.link, Some(0));
+        assert_eq!(b.status, Some(Status::info("No earlier place")));
     }
 }
