@@ -17,8 +17,8 @@ own copy of the CD.
 - Find words or phrases in the whole library, in the books you tick, or in the chapter you're
   reading, with match case and whole word only. Step through the matches with `n` and `N`.
 - Bookmark any place, and pick up where you left off: ORC-TUI remembers your last reading place.
-- Follow the page numbers in a book's index or contents to that page: `Tab` selects one and `Enter`
-  (or a click) goes there.
+- Follow the page numbers in a book's index or contents to that page: `r`/`R` selects one and
+  `Enter` (or a click) goes there, and `Tab`/`Shift+Tab` step back and forward in jump history.
 - Twelve colour themes, or your terminal's own colours.
 - Mouse support: scroll with the wheel, click rows, checkboxes and text boxes, and click the keys
   shown in the footer or at the bottom of a window to press them. Right click goes back.
@@ -53,8 +53,9 @@ allows its use "for your own personal research and enjoyment".
 
 Press `h` for a list of all the keyboard and mouse shortcuts, `o` for Options (themes, text width,
 line spacing and more) and `i` for About. Arrow keys or WASD move, `z`/`x` page, `f` finds, `b`
-bookmarks, `Esc` goes back. With the mouse, holding one button and clicking the other pages down
-(hold left) or up (hold right).
+bookmarks (`B` lists the current book's bookmarks while reading), `Tab`/`Shift+Tab` step back and
+forward in jump history, `l` returns to your last reading place, `Esc` goes back. With the mouse,
+holding one button and clicking the other pages down (hold left) or up (hold right).
 
 On macOS the downloaded binary isn't signed by a registered developer, so Gatekeeper may block it.
 Run `xattr -d com.apple.quarantine orc-tui` once to allow it.

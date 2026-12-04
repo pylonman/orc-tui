@@ -33,7 +33,7 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
-use browse::{chapter_label, Book, Library, Reader};
+use browse::{chapter_label, Book, JumpHistory, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
 use locate::{data_search_folders, locate_screen, on_disc, remember_data_folder};
 use mouse::{Clicks, MouseButtons};
@@ -67,8 +67,8 @@ enum Overlay {
     Themes { original: usize, top: usize, from_options: bool },
     /// The About dialog, scrolled by `scroll` lines; `from_options` returns to the options menu.
     About { scroll: usize, from_options: bool },
-    /// The keyboard and mouse help, scrolled by `scroll` lines.
-    Help { scroll: usize },
+    /// The keyboard and mouse help: current page and vertical scroll (for short windows).
+    Help { page: usize, scroll: usize },
     /// The bookmarks list (state in `Browser::bookmark_tree`).
     Bookmarks,
     /// The find prompt (state in `Browser::find`).
@@ -117,8 +117,11 @@ struct Browser<'a> {
     bookmarks: Vec<Bookmark>,
     /// The bookmarks list, grouped by book and chapter.
     bookmark_tree: Tree,
-    /// The book the bookmarks list shows, when opened from its chapter list; None for every book.
+    /// The book the bookmarks list shows, when opened from a book's chapter list or reader; None
+    /// for every book.
     bookmark_book: Option<String>,
+    /// Places jumped away from while reading, for Tab (back) and Shift+Tab (forward).
+    history: JumpHistory,
     find: FindPrompt,
     search: Option<SearchResults>,
     view: View,
@@ -155,6 +158,7 @@ impl<'a> Browser<'a> {
             bookmarks: bookmarks::load(),
             bookmark_tree: Tree::default(),
             bookmark_book: None,
+            history: JumpHistory::default(),
             find: FindPrompt::default(),
             search: None,
             library: Library { entries: library, ..Library::default() },
@@ -231,10 +235,13 @@ impl<'a> Browser<'a> {
                         // Links get a hint only in chapters that have them.
                         let link = match self.selected_link() {
                             Some(_) => Some("Enter follow"),
-                            None => (!self.reader.links.is_empty()).then_some("Tab link"),
+                            None => (!self.reader.links.is_empty()).then_some("r link"),
                         };
                         let mut keys = vec!["↑↓ scroll", "←→ chapter"];
                         keys.extend(link);
+                        if self.history.can_go_back() {
+                            keys.push("Tab back");
+                        }
                         keys.extend(["b bookmark", "f find", "Esc library", "o options", "h help", "q quit"]);
                         keys
                     }
@@ -532,13 +539,24 @@ mod tests {
         b.status = None;
         let footer = screen_row(&mut b, 19);
         assert!(footer.contains("h help") && !footer.contains("last place"), "{footer}");
-        for close in [KeyCode::Char('h'), KeyCode::Esc, KeyCode::Char('q'), KeyCode::Left] {
+        for close in [KeyCode::Char('h'), KeyCode::Esc, KeyCode::Char('q'), KeyCode::Backspace] {
             b.on_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
-            assert!(matches!(b.overlay, Some(Overlay::Help { scroll: 0 })));
-            assert!((0..20).any(|y| screen_row(&mut b, y).contains("Keys and mouse")));
-            // Scrolls without leaving, then closes without quitting.
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
+            assert!((0..20).any(|y| screen_row(&mut b, y).contains("Keys and mouse (1/3)")));
+            // Right / PgDn turns pages without leaving; Left turns back without closing.
             b.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
-            assert!(matches!(b.overlay, Some(Overlay::Help { scroll }) if scroll > 0));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 1, scroll: 0 })));
+            assert!((0..20).any(|y| screen_row(&mut b, y).contains("Keys and mouse (2/3)")));
+            b.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 2, scroll: 0 })));
+            assert!((0..20).any(|y| screen_row(&mut b, y).contains("Keys and mouse (3/3)")));
+            b.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 1, scroll: 0 })));
+            b.on_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
+            // Left on page 1 stays open rather than closing.
+            b.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
             assert!(!b.on_key(KeyEvent::new(close, KeyModifiers::NONE)));
             assert!(b.overlay.is_none(), "{close:?} closes the help");
         }
@@ -730,6 +748,8 @@ mod tests_with_data {
             ("themes", vec![key(KeyCode::Char('t'))]),
             ("about", vec![key(KeyCode::Char('i'))]),
             ("help", vec![key(KeyCode::Char('h'))]),
+            ("help page 2", vec![key(KeyCode::Char('h')), right]),
+            ("help page 3", vec![key(KeyCode::Char('h')), right, right]),
             ("help at the end", vec![key(KeyCode::Char('h')), end]),
             ("bookmarks", vec![key(KeyCode::Char('b'))]),
             ("bookmarks opened", vec![key(KeyCode::Char('b')), right, down, right, down]),

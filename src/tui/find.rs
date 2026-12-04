@@ -341,13 +341,16 @@ impl Browser<'_> {
             && !self.reader.lines.is_empty()
             && self.book.chapters.get(self.reader.chapter) == Some(&h.topic)
             && self.book.group == h.book;
+        let from = self.reading_place();
         if in_open_chapter {
             let line = self.line_of(anchor);
             if line < self.reader.scroll || line >= self.reader.scroll + self.body_height {
                 self.reader.scroll_to(line.saturating_sub(JUMP_CONTEXT));
+                self.record_jump(from);
             }
         } else if self.go_to(&h.book, h.topic, anchor) {
             self.reader.pending_context = JUMP_CONTEXT;
+            self.record_jump(from);
         }
         self.status = Some(Status::info(format!("{progress} · n/N next/prev · {then}")));
     }

@@ -30,7 +30,7 @@ pub(super) fn directions(k: &KeyEvent) -> Directions {
 pub(super) fn paging(k: &KeyEvent, page: i64) -> Option<i64> {
     match k.code {
         KeyCode::PageUp | KeyCode::Char('z' | 'Z') => Some(-page),
-        KeyCode::PageDown | KeyCode::Char(' ' | 'x' | 'X') => Some(page),
+        KeyCode::PageDown | KeyCode::Char('x' | 'X') => Some(page),
         KeyCode::Home | KeyCode::Char('g') => Some(-1_000_000),
         KeyCode::End | KeyCode::Char('G') => Some(1_000_000),
         _ => None,
@@ -68,7 +68,7 @@ impl Browser<'_> {
                 return;
             }
             // Clamped to the text's length when drawn.
-            Some(Overlay::About { scroll, .. } | Overlay::Help { scroll }) => {
+            Some(Overlay::About { scroll, .. } | Overlay::Help { scroll, .. }) => {
                 *scroll = (*scroll as i64 + delta).max(0) as usize;
                 return;
             }
@@ -106,11 +106,9 @@ impl Browser<'_> {
         if down {
             return self.move_by(1);
         }
-        // The options menu has no paging: Space changes the highlighted setting there.
-        if !matches!(self.overlay, Some(Overlay::Options { .. })) {
-            // The help is long, so it pages a whole window at a time; lists page 5 rows.
-            let page = if matches!(self.overlay, Some(Overlay::Help { .. })) { (self.body_height as i64 - 1).max(1) } else { 5 };
-            if let Some(delta) = paging(&k, page) {
+        // Options has no paging (Space activates), and Help uses paging keys to turn pages.
+        if !matches!(self.overlay, Some(Overlay::Options { .. } | Overlay::Help { .. })) {
+            if let Some(delta) = paging(&k, 5) {
                 return self.move_by(delta);
             }
         }
@@ -171,7 +169,7 @@ impl Browser<'_> {
             return false;
         }
         if ch('h') || ch('H') {
-            self.overlay = Some(Overlay::Help { scroll: 0 });
+            self.overlay = Some(Overlay::Help { page: 0, scroll: 0 });
             return false;
         }
         // Shortcut straight to the theme picker.
@@ -206,9 +204,10 @@ impl Browser<'_> {
             self.search = None;
             return false;
         }
-        // While reading, 'b' adds or removes a bookmark; elsewhere it lists the bookmarks.
+        // While reading, 'b' adds or removes a bookmark and 'B' lists this book's bookmarks;
+        // elsewhere, both list the bookmarks (all in the library, this book's in its chapter list).
         if ch('b') || ch('B') {
-            if self.view == View::Reader {
+            if self.view == View::Reader && ch('b') {
                 self.toggle_bookmark();
             } else {
                 self.open_bookmarks();
@@ -216,8 +215,21 @@ impl Browser<'_> {
             return false;
         }
 
-        if self.view == View::Reader && self.on_link_key(&k) {
-            return false;
+        if self.view == View::Reader {
+            match k.code {
+                KeyCode::Tab => {
+                    self.step_history(true);
+                    return false;
+                }
+                KeyCode::BackTab => {
+                    self.step_history(false);
+                    return false;
+                }
+                _ => {}
+            }
+            if self.on_link_key(&k) {
+                return false;
+            }
         }
 
         let forward = right || k.code == KeyCode::Enter;
@@ -350,8 +362,25 @@ mod tests {
         assert_eq!(b.bookmarks.iter().map(|m| m.place.topic).collect::<Vec<_>>(), [0, 5, 1]);
         assert_eq!(listed(&b), [5]);
 
-        // Back in the library the list shows every book again.
+        // From the reader: lowercase b toggles a bookmark, uppercase B lists this book's bookmarks.
         press(&mut b, KeyCode::Esc);
+        b.view = View::Reader;
+        b.book.group = "B".into();
+        b.book.chapters = vec![5, 6];
+        b.reader.chapter = 0;
+        press(&mut b, KeyCode::Char('B'));
+        assert!(matches!(b.overlay, Some(Overlay::Bookmarks)));
+        assert_eq!(listed(&b), [5]);
+        press(&mut b, KeyCode::Char('B'));
+        assert!(b.overlay.is_none());
+        // Lowercase b adds a bookmark without opening the list.
+        let before = b.bookmarks.len();
+        press(&mut b, KeyCode::Char('b'));
+        assert!(b.overlay.is_none());
+        assert_eq!(b.bookmarks.len(), before + 1);
+        b.bookmarks.remove(0);
+
+        // Back in the library the list shows every book again.
         b.view = View::Library;
         press(&mut b, KeyCode::Char('b'));
         assert_eq!(listed(&b), [0, 1, 5]);
@@ -362,9 +391,11 @@ mod tests {
         let title = Title::empty();
         let mut b = browser(&title, Vec::new());
         let press = |b: &mut Browser, code| b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
-        // Lists page 5 rows; g and G go to the ends.
+        // Lists page 5 rows; g and G go to the ends; Space does not page.
         b.prefs.theme = 0;
         b.open_picker(false);
+        press(&mut b, KeyCode::Char(' '));
+        assert_eq!(b.prefs.theme, 0, "Space is unbound from paging");
         press(&mut b, KeyCode::Char('x'));
         assert_eq!(b.prefs.theme, 5.min(b.prefs.themes.len() - 1));
         press(&mut b, KeyCode::Char('G'));
@@ -372,13 +403,14 @@ mod tests {
         press(&mut b, KeyCode::Home);
         assert_eq!(b.prefs.theme, 0);
         press(&mut b, KeyCode::Esc);
-        // The help pages a whole window.
-        b.body_height = 20;
+        // Help turns pages with ←/→ and PgUp/PgDn (z/x), resetting vertical scroll.
         press(&mut b, KeyCode::Char('h'));
-        press(&mut b, KeyCode::Char(' '));
-        assert!(matches!(b.overlay, Some(Overlay::Help { scroll: 19 })));
+        press(&mut b, KeyCode::Down);
+        assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 1 })));
+        press(&mut b, KeyCode::Char('x'));
+        assert!(matches!(b.overlay, Some(Overlay::Help { page: 1, scroll: 0 })));
         press(&mut b, KeyCode::Char('z'));
-        assert!(matches!(b.overlay, Some(Overlay::Help { scroll: 0 })));
+        assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
         press(&mut b, KeyCode::Esc);
         // In Options, Space changes the highlighted setting and the paging keys do nothing.
         press(&mut b, KeyCode::Char('o'));
