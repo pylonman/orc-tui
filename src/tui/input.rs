@@ -247,7 +247,9 @@ impl Browser<'_> {
             }
             View::Chapters => {
                 if forward {
+                    let from = self.jump_origin();
                     if self.open_chapter(self.book.sel) {
+                        self.record_jump(from);
                         self.save_place();
                     }
                 } else if back {
@@ -258,11 +260,15 @@ impl Browser<'_> {
                 // Left/right page through the book's chapters; left on the first chapter (or
                 // Backspace) goes up to the chapter list, and Esc goes straight to the library.
                 if right {
+                    let from = self.jump_origin();
                     if self.open_chapter(self.reader.chapter + 1) {
+                        self.record_jump(from);
                         self.save_place();
                     }
                 } else if left && self.reader.chapter > 0 {
+                    let from = self.jump_origin();
                     if self.open_chapter(self.reader.chapter - 1) {
+                        self.record_jump(from);
                         self.save_place();
                     }
                 } else if esc {
