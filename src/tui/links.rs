@@ -155,7 +155,14 @@ impl Browser<'_> {
             let width = width.min(column.width.saturating_sub(col));
             row(line).map(|y| Rect::new(column.x + col, y, width, 1)).filter(|r| !r.is_empty())
         };
-        for (i, spot) in self.reader.links.iter().enumerate() {
+        // Links are in reading order, and an index chapter has 1,700: skip to the first that ends
+        // on screen, and stop at the first that starts below it.
+        let links = &self.reader.links;
+        let first = links.partition_point(|s| s.parts.last().is_some_and(|p| p.line < top));
+        for (i, spot) in links.iter().enumerate().skip(first) {
+            if spot.parts.first().is_some_and(|p| p.line >= top + self.body_height) {
+                break;
+            }
             for &LinkPart { line, col, width } in &spot.parts {
                 let Some(area) = paint(line, col, width) else { continue };
                 self.clicks.add(area, Target::Link(i));

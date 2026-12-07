@@ -222,20 +222,26 @@ fn draw_line(buf: &mut Buffer, area: Rect, line: &TextLine, theme: &Theme) {
     }
 }
 
-/// Index of the line that contains `target`, given each line's anchor (the first word on it):
-/// the first line starting with that word, else the last line starting before it. Anchors only
-/// increase down the text (a hard-split long word starts two lines).
-pub(super) fn line_of(anchors: impl Iterator<Item = Option<Anchor>>, target: Anchor) -> usize {
-    let mut found = 0;
-    for (i, a) in anchors.enumerate() {
-        match a {
-            Some(a) if a == target => return i,
-            Some(a) if a > target => break,
-            Some(_) => found = i,
-            None => {}
+/// Index of the line that contains `target`, given each line's anchor (the first word on it; None
+/// for a blank line): the first line starting with that word, else the last line starting before
+/// it. Anchors only increase down the text (a hard-split long word starts two lines), so this is a
+/// binary search: a chapter can run to 11,000 lines, and bookmarks look up their lines every frame.
+pub(super) fn line_of<T>(lines: &[T], anchor: impl Fn(&T) -> Option<Anchor>, target: Anchor) -> usize {
+    // The first anchor at or after line i (runs of blank lines are short), with its line.
+    let next = |i: usize| lines[i..].iter().enumerate().find_map(|(j, l)| anchor(l).map(|a| (i + j, a)));
+    // The first line whose next anchor isn't before the target.
+    let (mut lo, mut hi) = (0, lines.len());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match next(mid) {
+            Some((_, a)) if a < target => lo = mid + 1,
+            _ => hi = mid,
         }
     }
-    found
+    match next(lo) {
+        Some((j, a)) if a == target => j,
+        _ => lines[..lo].iter().rposition(|l| anchor(l).is_some()).unwrap_or(0),
+    }
 }
 
 pub(super) struct Row {
@@ -407,7 +413,7 @@ impl Browser<'_> {
 
     /// The line of the open chapter containing `anchor`.
     pub(super) fn line_of(&self, anchor: Anchor) -> usize {
-        line_of(self.reader.lines.iter().map(|l| l.anchor), anchor)
+        line_of(&self.reader.lines, |l| l.anchor, anchor)
     }
 
     /// The reading position: the pending one if the chapter hasn't been laid out yet, the word
@@ -555,7 +561,7 @@ mod tests {
         // whose long first word is hard-split over lines 3-4.
         let a = Anchor::new;
         let anchors = [Some(a(0, 0)), Some(a(0, 4)), None, Some(a(1, 0)), Some(a(1, 0)), Some(a(1, 1))];
-        let at = |p, w| line_of(anchors.iter().copied(), a(p, w));
+        let at = |p, w| line_of(&anchors, |&a| a, a(p, w));
         assert_eq!(at(0, 0), 0);
         assert_eq!(at(0, 3), 0);
         assert_eq!(at(0, 5), 1);

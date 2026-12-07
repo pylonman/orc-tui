@@ -187,7 +187,7 @@ impl Browser<'_> {
             .chapters
             .entry(p.topic)
             .or_insert_with(|| reader_lines(title, &title.text(p.topic), key).into_iter().map(|l| l.anchor).collect());
-        line_of(anchors.iter().copied(), p.anchor) + 1
+        line_of(anchors, |&a| a, p.anchor) + 1
     }
 
     pub(super) fn render_bookmarks(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
