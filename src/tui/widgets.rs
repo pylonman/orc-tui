@@ -42,7 +42,17 @@ pub(super) fn draw_frame(f: &mut Frame, title: &str, theme: &Theme) -> (Rect, Re
     let (header, rule1, rule2, footer) = (row(area.y), row(area.y + 1), row(area.bottom() - 2), row(area.bottom() - 1));
     let body = Rect::new(area.x, area.y + 2, area.width, area.height - 4);
     let buf = f.buffer_mut();
-    buf.set_style(area, theme.base);
+    // Setting an empty style (the Terminal theme's) changes nothing, and the frame usually covers
+    // the whole buffer, whose cells can then be styled without working out their positions.
+    if theme.base != Style::default() {
+        if area == buf.area {
+            for cell in &mut buf.content {
+                cell.set_style(theme.base);
+            }
+        } else {
+            buf.set_style(area, theme.base);
+        }
+    }
     put_line(buf, header, &format!(" {title}"), theme.header, Alignment::Left);
     unofficial_tag(buf, header, title.chars().count() + 1, theme);
     for row in [rule1, rule2] {
@@ -73,7 +83,9 @@ pub(super) fn put_line(buf: &mut Buffer, area: Rect, text: &str, style: Style, a
 fn unofficial_tag(buf: &mut Buffer, header: Rect, used: usize, theme: &Theme) {
     let room = usize::from(header.width).saturating_sub(used + 3);
     if let Some(tag) = [UNOFFICIAL, UNOFFICIAL_SHORT].into_iter().find(|t| t.chars().count() <= room) {
-        put_line(buf, header, tag, theme.footer, Alignment::Right);
+        // Only the tag's own cells: the title earlier in the row keeps the header style.
+        let width = tag.width() as u16;
+        buf.set_stringn(header.right() - width, header.y, tag, usize::from(width), theme.footer);
     }
 }
 
