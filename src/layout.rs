@@ -397,7 +397,8 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
     let mut prev_table = false;
     // Reused from paragraph to paragraph.
     let (mut para_words, mut pool) = (Vec::new(), Pool::default());
-    let mut out: Vec<(TextLine, usize)> = Vec::new();
+    // The indent each of a paragraph's lines starts with.
+    let mut indents: Vec<usize> = Vec::new();
     for (pi, para) in paragraphs.iter().enumerate() {
         WordSplitter::words(title, para, hide_page_markers, &mut para_words, &mut pool);
         if para_words.is_empty() {
@@ -417,41 +418,47 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
         let first = (left + para.first_indent / 180).clamp(0, max_indent) as usize;
         let left = left as usize;
 
+        // A line starts with room for a typical line's words, and the indent run (which plain
+        // text merges into) with room for the line's text, so neither grows a word at a time.
         let start_line = |indent: usize| {
-            let mut l = TextLine::default();
+            let mut l = TextLine { words: Vec::with_capacity(width / 6), ..TextLine::default() };
             if indent > 0 {
-                l.runs.push(Run::plain(" ".repeat(indent)));
+                let mut text = String::with_capacity(width);
+                text.extend(std::iter::repeat_n(' ', indent));
+                l.runs.push(Run::plain(text));
             }
             l
         };
 
-        // Each line with the indent it starts with.
-        out.clear();
+        indents.clear();
+        let para_start = lines.len();
         let mut cur = start_line(first);
         let mut cur_width = first;
         let mut indent_now = first;
 
         for w in &para_words {
             if w.break_before {
-                out.push((std::mem::replace(&mut cur, start_line(left)), indent_now));
+                lines.push(std::mem::replace(&mut cur, start_line(left)));
+                indents.push(indent_now);
                 cur_width = left;
                 indent_now = left;
             }
             let mut at_start = cur_width == indent_now;
             let need = usize::from(!at_start && w.space_before) + w.width;
             if !at_start && cur_width + need > width {
-                out.push((std::mem::replace(&mut cur, start_line(left)), indent_now));
+                lines.push(std::mem::replace(&mut cur, start_line(left)));
+                indents.push(indent_now);
                 cur_width = left;
                 indent_now = left;
                 at_start = true;
             }
             if !at_start && w.space_before {
-                // Only carry link/underline styling across the gap when both sides have it.
-                let mut space = pool.runs[w.frags.start].with_text(" ".into());
-                if !cur.runs.last().is_some_and(|r| r.same_style(&space)) {
-                    space = Run::plain(" ");
+                // Only carry link/underline styling across the gap when both sides have it;
+                // otherwise the space is plain. It almost always extends the last run.
+                match cur.runs.last_mut() {
+                    Some(last) if last.same_style(&pool.runs[w.frags.start]) || last.same_style(&Run::default()) => last.text.push(' '),
+                    _ => cur.runs.push(Run::plain(" ")),
                 }
-                cur.push(space);
                 cur_width += 1;
             }
             cur.anchor.get_or_insert(Anchor::new(pi, w.src));
@@ -488,7 +495,8 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                         cur.push(f.with_text(head));
                     }
                     cur.words.extend(pos.take());
-                    out.push((std::mem::replace(&mut cur, start_line(left)), indent_now));
+                    lines.push(std::mem::replace(&mut cur, start_line(left)));
+                    indents.push(indent_now);
                     cur.anchor = Some(Anchor::new(pi, w.src));
                     cur_width = left;
                     indent_now = left;
@@ -499,34 +507,35 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
             }
             cur.words.extend(pos.take());
         }
-        if cur_width > indent_now || out.is_empty() {
-            out.push((cur, indent_now));
+        if cur_width > indent_now || lines.len() == para_start {
+            lines.push(cur);
+            indents.push(indent_now);
         }
 
-        for (mut l, indent) in out.drain(..) {
-            if para.align != Align::Left {
-                // Re-pad from scratch: drop the indent and centre/right-align the text. The indent
-                // run may have merged with plain text after it, so cut exactly its width.
-                if indent > 0 {
-                    if let Some(first) = l.runs.first_mut() {
-                        first.text.drain(..indent); // spaces, one byte each
-                        if first.text.is_empty() {
-                            l.runs.remove(0);
-                        }
+        if para.align == Align::Left {
+            continue;
+        }
+        for (l, &indent) in lines[para_start..].iter_mut().zip(&indents) {
+            // Re-pad from scratch: drop the indent and centre/right-align the text. The indent
+            // run may have merged with plain text after it, so cut exactly its width.
+            if indent > 0 {
+                if let Some(first) = l.runs.first_mut() {
+                    first.text.drain(..indent); // spaces, one byte each
+                    if first.text.is_empty() {
+                        l.runs.remove(0);
                     }
                 }
-                let mut pad = width.saturating_sub(l.width());
-                if para.align == Align::Center {
-                    pad /= 2;
-                }
-                if pad > 0 {
-                    l.runs.insert(0, Run::plain(" ".repeat(pad)));
-                }
-                for w in &mut l.words {
-                    w.col = (usize::from(w.col) + pad - indent) as u16;
-                }
             }
-            lines.push(l);
+            let mut pad = width.saturating_sub(l.width());
+            if para.align == Align::Center {
+                pad /= 2;
+            }
+            if pad > 0 {
+                l.runs.insert(0, Run::plain(" ".repeat(pad)));
+            }
+            for w in &mut l.words {
+                w.col = (usize::from(w.col) + pad - indent) as u16;
+            }
         }
     }
     while lines.last().is_some_and(TextLine::is_blank) {
