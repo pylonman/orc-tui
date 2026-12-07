@@ -3,7 +3,6 @@
 use super::find_files::TitleLocation;
 use super::title::{cp1252_to_string, Title};
 use std::fs;
-use std::path::Path;
 
 /// One entry of the contents tree: a folder or a book backed by a group.
 #[derive(Clone)]
@@ -40,9 +39,8 @@ pub fn books(entries: &[LibraryEntry]) -> impl Iterator<Item = &LibraryEntry> {
     .filter(|e| !e.is_folder())
 }
 
-fn read_lines(path: &Path) -> Vec<Vec<u8>> {
-    let Ok(data) = fs::read(path) else { return Vec::new() };
-    data.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec()).collect()
+fn lines(data: &[u8]) -> Vec<&[u8]> {
+    data.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).collect()
 }
 
 /// Finds the most recent entry with the given id, depth-first.
@@ -74,8 +72,9 @@ pub fn load_library(loc: &TitleLocation, title: &Title) -> Vec<LibraryEntry> {
     let mut roots = Vec::new();
     // Line 1: the data file's name (Obj.aaa). Then records: "@", id, type, group, 3 unused,
     // label, 4 numbers. A line starting with "!" ends the list.
-    let lines = read_lines(&loc.index);
-    let text = |i: usize| String::from_utf8_lossy(&lines[i]).into_owned();
+    let data = fs::read(&loc.index).unwrap_or_default();
+    let lines = lines(&data);
+    let text = |i: usize| String::from_utf8_lossy(lines[i]).into_owned();
     let mut i = 1;
     while i < lines.len() {
         if lines[i].first() == Some(&b'!') {
@@ -93,7 +92,7 @@ pub fn load_library(loc: &TitleLocation, title: &Title) -> Vec<LibraryEntry> {
             id: text(i + 1),
             kind: lines[i + 2].first().map_or('+', |&c| char::from(c)),
             group: text(i + 3),
-            label: cp1252_to_string(&lines[i + 7]),
+            label: cp1252_to_string(lines[i + 7]),
             children: Vec::new(),
         };
         // Books take OBJ.aaa's spelling of their group; index entries with no group in OBJ.aaa are
