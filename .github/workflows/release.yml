@@ -24,8 +24,10 @@ jobs:
           - name: windows-x86_64
             os: windows-latest
             targets: x86_64-pc-windows-msvc
+          # Built on Intel: jobs for the arm64 runners (macos-latest) sat queued until GitHub
+          # cancelled them for lack of capacity. Both targets cross-compile on either kind.
           - name: macos-universal
-            os: macos-latest
+            os: macos-15-intel
             targets: aarch64-apple-darwin x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     defaults:
