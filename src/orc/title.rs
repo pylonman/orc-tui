@@ -67,7 +67,7 @@ pub struct Paragraph {
 impl Paragraph {
     /// True if the paragraph has no text but spaces and line breaks.
     pub fn is_blank(&self) -> bool {
-        self.spans.iter().all(|s| s.text.chars().all(|c| c == ' ' || c == '\n'))
+        self.spans.iter().all(|s| s.text.bytes().all(|b| b == b' ' || b == b'\n'))
     }
 }
 
@@ -115,8 +115,13 @@ struct Record {
 }
 
 pub struct Title {
-    /// |Phrases, which LinkData2 refers to (see `unphrase`). Windows-1252.
-    phrases: Vec<Vec<u8>>,
+    /// |Phrases, which LinkData2 refers to (see `unphrase`), back to back. Windows-1252.
+    phrases: Vec<u8>,
+    /// Where each phrase starts in `phrases`, and where the last ends: phrase k is
+    /// `phrase_offsets[k]..phrase_offsets[k + 1]`.
+    phrase_offsets: Vec<u16>,
+    /// The longest phrase's length.
+    longest_phrase: usize,
     /// Indexed by the font number in formatting command 0x80.
     fonts: Vec<FontInfo>,
     /// All topic blocks decompressed back to back.
@@ -152,9 +157,7 @@ pub(super) fn push_cp1252(out: &mut String, bytes: &[u8]) {
     let mut i = 0;
     while i < bytes.len() {
         let start = i;
-        while i < bytes.len() && bytes[i] < 0x80 {
-            i += 1;
-        }
+        i += bytes[i..].iter().position(|&b| b >= 0x80).unwrap_or(bytes.len() - i);
         if i > start {
             out.push_str(std::str::from_utf8(&bytes[start..i]).unwrap_or_default());
         }
@@ -174,22 +177,19 @@ pub(super) fn push_cp1252(out: &mut String, bytes: &[u8]) {
 /// Zeck LZ77, as used for topic blocks and the phrase table. Flag bytes are read LSB first; a
 /// set bit is a 2-byte back-reference (12-bit distance - 1, 4-bit length - 3).
 fn lz77(src: &[u8], limit: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    let n = lz77_into(src, limit, &mut out);
+    // Every 17 input bytes (a flag byte and eight back-references) expand to at most 144, so a
+    // corrupt `limit` can't ask for more than 9x.
+    let mut out = vec![0; limit.min(src.len().saturating_mul(9))];
+    let n = lz77_into(src, &mut out);
     out.truncate(n);
     out
 }
 
-/// `lz77` into `out`, a buffer that can be reused: returns how many bytes of it were written.
-/// Writing by index into a buffer sized up front, and copying back-references in one go when they
-/// don't overlap their own output, makes opening the title about 10% faster than pushing bytes.
-fn lz77_into(src: &[u8], limit: usize, out: &mut Vec<u8>) -> usize {
-    // Size the whole output up front. Every 17 input bytes (a flag byte and eight
-    // back-references) expand to at most 144, so a corrupt `limit` can't ask for more than 9x.
-    let cap = limit.min(src.len().saturating_mul(9));
-    if out.len() < cap {
-        out.resize(cap, 0);
-    }
+/// `lz77` into `out`, up to its length: returns how many bytes were written. Writing by index
+/// into a buffer sized up front, and copying back-references in one go when they don't overlap
+/// their own output, makes opening the title about 10% faster than pushing bytes.
+fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
+    let limit = out.len();
     let (mut pos, mut i) = (0, 0);
     while i < src.len() && pos < limit {
         let flags = src[i];
@@ -210,7 +210,8 @@ fn lz77_into(src: &[u8], limit: usize, out: &mut Vec<u8>) -> usize {
                     return pos; // corrupt; stop rather than read out of bounds
                 }
                 if dist >= len {
-                    out.copy_within(pos - dist..pos - dist + len, pos);
+                    let (before, after) = out.split_at_mut(pos);
+                    after[..len].copy_from_slice(&before[pos - dist..pos - dist + len]);
                     pos += len;
                 } else {
                     for _ in 0..len {
@@ -233,6 +234,8 @@ impl Title {
     pub(crate) fn empty() -> Title {
         Title {
             phrases: Vec::new(),
+            phrase_offsets: Vec::new(),
+            longest_phrase: 0,
             fonts: Vec::new(),
             stream: Vec::new(),
             topics: Vec::new(),
@@ -294,14 +297,15 @@ impl Title {
             return err("cannot locate phrase table");
         };
 
-        let data = lz77(&ph[table + table_size..], expanded_size);
-        let offset = |k: usize| usize::from(u16_at(&ph, table + 2 * k)).wrapping_sub(table_size);
-        for k in 0..count {
-            let (start, end) = (offset(k), offset(k + 1));
-            if end > data.len() || start > end {
+        self.phrases = lz77(&ph[table + table_size..], expanded_size);
+        let offset = |k: usize| u16_at(&ph, table + 2 * k).wrapping_sub(table_size as u16);
+        self.phrase_offsets = (0..=count).map(offset).collect();
+        for w in self.phrase_offsets.windows(2) {
+            let (start, end) = (usize::from(w[0]), usize::from(w[1]));
+            if end > self.phrases.len() || start > end {
                 return err("bad phrase offset");
             }
-            self.phrases.push(data[start..end].to_vec());
+            self.longest_phrase = self.longest_phrase.max(end - start);
         }
         Ok(())
     }
@@ -346,6 +350,9 @@ impl Title {
         // Each block: a 12-byte header, whose i32 at 4 is the block's first record, then
         // LZ77-compressed data. `block_start` is where each block's data begins in `stream`.
         let mut block_start = Vec::new();
+        // The CD's blocks decompress to 1.34 times their size: room for that up front saves
+        // growing the stream by doubling, which copied 28 MB.
+        self.stream.reserve(topic.len() + topic.len() / 2);
         let mut block_buf = vec![0u8; BLOCK_SPAN - 12]; // each block decompressed, in turn
         let mut at = 0;
         while at < topic.len() {
@@ -354,14 +361,13 @@ impl Title {
                 break;
             }
             block_start.push(self.stream.len());
-            let n = lz77_into(&topic[at + 12..at + len], BLOCK_SPAN - 12, &mut block_buf);
+            let n = lz77_into(&topic[at + 12..at + len], &mut block_buf);
             self.stream.extend_from_slice(&block_buf[..n]);
             at += BLOCK_SIZE;
         }
         if block_start.is_empty() {
             return err("empty |TOPIC");
         }
-        // The stream grew by doubling: 14 MB of data held 23 MB. Give back what's unused.
         self.stream.shrink_to_fit();
 
         // Turns a record position into an index into `stream`.
@@ -471,18 +477,20 @@ impl Title {
     /// held, so one buffer can serve a whole chapter's records.
     fn unphrase(&self, src: &[u8], expanded_len: usize, out: &mut Vec<u8>) {
         out.clear();
-        if expanded_len <= src.len() || self.phrases.is_empty() {
+        if expanded_len <= src.len() || self.phrase_offsets.is_empty() {
             out.extend_from_slice(&src[..expanded_len.min(src.len())]);
             return;
         }
-        out.reserve(expanded_len);
+        // Each 2-byte reference expands to at most the longest phrase and a space, so a corrupt
+        // `expanded_len` can't ask for more than that.
+        out.reserve(expanded_len.min(src.len().saturating_mul(self.longest_phrase / 2 + 1)));
         let mut i = 0;
         while i < src.len() {
             let b = src[i];
             if (1..0x10).contains(&b) && i + 1 < src.len() {
                 i += 1;
                 let n = (usize::from(b) - 1) * 256 + usize::from(src[i]);
-                if let Some(phrase) = self.phrases.get(n / 2) {
+                if let Some(phrase) = self.phrase(n / 2) {
                     out.extend_from_slice(phrase);
                 }
                 if n % 2 == 1 {
@@ -495,13 +503,19 @@ impl Title {
         }
     }
 
+    /// Phrase `k` of |Phrases.
+    fn phrase(&self, k: usize) -> Option<&[u8]> {
+        let (&start, &end) = (self.phrase_offsets.get(k)?, self.phrase_offsets.get(k + 1)?);
+        Some(&self.phrases[usize::from(start)..usize::from(end)])
+    }
+
     /// Decodes the paragraphs of one topic.
     pub fn text(&self, topic_number: i32) -> Vec<Paragraph> {
-        let (mut out, mut text) = (Vec::new(), Vec::new());
-        if let Some(&i) = self.topic_index.get(&topic_number) {
-            for rec in &self.topic_records[i] {
-                self.decode_record(rec, &mut text, &mut out, None);
-            }
+        let Some(&i) = self.topic_index.get(&topic_number) else { return Vec::new() };
+        let records = &self.topic_records[i];
+        let (mut out, mut text) = (Vec::with_capacity(records.len()), Vec::new());
+        for rec in records {
+            self.decode_record(rec, &mut text, &mut out, None);
         }
         out
     }
