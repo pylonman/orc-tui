@@ -385,16 +385,20 @@ impl Browser<'_> {
     pub(super) fn highlight_matches(&self, f: &mut Frame, column: Rect, theme: &Theme) {
         let Some(s) = &self.search else { return };
         let Some(&topic) = self.book.chapters.get(self.reader.chapter) else { return };
-        let hits: Vec<(usize, &Hit)> = s.hits.iter().enumerate().filter(|(_, h)| h.topic == topic && h.book == self.book.group).collect();
+        // A chapter's matches are together, in reading order.
+        let here = |h: &Hit| h.topic == topic && h.book == self.book.group;
+        let Some(start) = s.hits.iter().position(here) else { return };
+        let count = s.hits[start..].iter().take_while(|&h| here(h)).count();
+        let hits: &[Hit] = &s.hits[start..start + count];
         // Matches and lines are both in reading order, so only the matches between the first and
         // last word on screen need checking.
         let lines = self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height);
         let (Some(first), Some(last)) = (lines.clone().find_map(|l| l.words.first()), lines.rev().find_map(|l| l.words.last())) else {
             return;
         };
-        let from = hits.partition_point(|(_, h)| h.last.anchor < first.anchor);
-        let to = hits.partition_point(|(_, h)| h.start.anchor <= last.anchor);
-        let hits = &hits[from..to];
+        let from = hits.partition_point(|h| h.last.anchor < first.anchor);
+        let to = hits.partition_point(|h| h.start.anchor <= last.anchor);
+        let (hits, first_index) = (&hits[from..to], start + from);
         if hits.is_empty() {
             return;
         }
@@ -409,7 +413,7 @@ impl Browser<'_> {
         for (row, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
             for (wi, wp) in line.words.iter().enumerate() {
                 // A match lies within one paragraph, so this is its words.
-                for &(index, h) in hits {
+                for (index, h) in (first_index..).zip(hits) {
                     if wp.anchor < h.start.anchor || wp.anchor > h.last.anchor {
                         continue;
                     }
