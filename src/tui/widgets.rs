@@ -83,7 +83,9 @@ pub(super) fn put_line(buf: &mut Buffer, area: Rect, text: &str, style: Style, a
 fn unofficial_tag(buf: &mut Buffer, header: Rect, used: usize, theme: &Theme) {
     let room = usize::from(header.width).saturating_sub(used + 3);
     if let Some(tag) = [UNOFFICIAL, UNOFFICIAL_SHORT].into_iter().find(|t| t.chars().count() <= room) {
-        put_line(buf, header, tag, theme.footer, Alignment::Right);
+        // Only the tag's own cells: the title earlier in the row keeps the header style.
+        let width = tag.width() as u16;
+        buf.set_stringn(header.right() - width, header.y, tag, usize::from(width), theme.footer);
     }
 }
 
