@@ -42,7 +42,17 @@ pub(super) fn draw_frame(f: &mut Frame, title: &str, theme: &Theme) -> (Rect, Re
     let (header, rule1, rule2, footer) = (row(area.y), row(area.y + 1), row(area.bottom() - 2), row(area.bottom() - 1));
     let body = Rect::new(area.x, area.y + 2, area.width, area.height - 4);
     let buf = f.buffer_mut();
-    buf.set_style(area, theme.base);
+    // Setting an empty style (the Terminal theme's) changes nothing, and the frame usually covers
+    // the whole buffer, whose cells can then be styled without working out their positions.
+    if theme.base != Style::default() {
+        if area == buf.area {
+            for cell in &mut buf.content {
+                cell.set_style(theme.base);
+            }
+        } else {
+            buf.set_style(area, theme.base);
+        }
+    }
     put_line(buf, header, &format!(" {title}"), theme.header, Alignment::Left);
     unofficial_tag(buf, header, title.chars().count() + 1, theme);
     for row in [rule1, rule2] {
