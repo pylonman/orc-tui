@@ -39,11 +39,11 @@ pub const MAX_HITS: usize = 2000;
 /// One more match than is kept is collected, to tell "exactly MAX_HITS" from "more".
 const COLLECT: usize = MAX_HITS + 1;
 
-/// A paragraph as searched: its words (page markers removed) joined by single spaces, the
-/// (word, character) each character came from, and the characters as matched (case-folded unless
-/// matching case). One is reused for every paragraph of a chapter, so searching doesn't allocate
-/// per paragraph or per word, except for the few words with page markers and paragraphs with
-/// matches.
+/// A paragraph as searched: its words (page markers removed) joined by single spaces, as matched
+/// (`hay`, case-folded unless matching case) and as written (`chars`), with the (word, character)
+/// each character came from (`pos`). `fill_hay` builds only `hay`; `fill_positions` builds the
+/// rest, only for the few paragraphs that match. One is reused for every paragraph of a chapter, so
+/// searching doesn't allocate per paragraph or per word, except for paragraphs with matches.
 #[derive(Default)]
 struct Searchable {
     chars: Vec<char>,
@@ -54,7 +54,84 @@ struct Searchable {
 }
 
 impl Searchable {
-    fn fill(&mut self, para: &Paragraph, match_case: bool) {
+    /// Builds `hay`, reading the text's UTF-8 directly (ASCII needs no decoding).
+    fn fill_hay(&mut self, para: &Paragraph, match_case: bool) {
+        self.hay.clear();
+        let (mut in_word, mut has_lt, mut added_space, mut word_start) = (false, false, false, 0);
+        for span in &para.spans {
+            let bytes = span.text.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                let b = bytes[i];
+                let ch = if b < 0x80 {
+                    i += 1;
+                    let c = char::from(b);
+                    if is_word_break(c) {
+                        if in_word {
+                            if has_lt {
+                                self.strip_page_markers(word_start, added_space);
+                            }
+                            in_word = false;
+                            has_lt = false;
+                        }
+                        continue;
+                    }
+                    if match_case {
+                        c
+                    } else {
+                        c.to_ascii_lowercase()
+                    }
+                } else {
+                    let c = span.text[i..].chars().next().unwrap_or('\u{FFFD}');
+                    i += c.len_utf8();
+                    if c == '\u{A0}' {
+                        ' '
+                    } else {
+                        fold(c, match_case)
+                    }
+                };
+                if !in_word {
+                    added_space = !self.hay.is_empty();
+                    if added_space {
+                        self.hay.push(' ');
+                    }
+                    word_start = self.hay.len();
+                    in_word = true;
+                }
+                has_lt |= ch == '<';
+                self.hay.push(ch);
+            }
+        }
+        if in_word && has_lt {
+            self.strip_page_markers(word_start, added_space);
+        }
+    }
+
+    /// Strips page markers from the word at `hay[word_start..]`; if nothing remains, also drops
+    /// the space added before it (`added_space`). `hay` is already case-folded, whereas
+    /// `add_word` strips before folding: the same, as long as no character folds to an ASCII
+    /// letter or digit, and Windows-1252 has none that do (`fill_positions` checks in debug builds).
+    fn strip_page_markers(&mut self, word_start: usize, added_space: bool) {
+        let markers = page_marker_ranges(&self.hay[word_start..]);
+        if markers.is_empty() {
+            return;
+        }
+        let mut write = word_start;
+        for i in 0..self.hay.len() - word_start {
+            if markers.iter().any(|&(a, b)| (a..b).contains(&i)) {
+                continue;
+            }
+            self.hay[write] = self.hay[word_start + i];
+            write += 1;
+        }
+        if write == word_start && added_space {
+            write -= 1;
+        }
+        self.hay.truncate(write);
+    }
+
+    /// Builds `chars` and `pos`, after `fill_hay`.
+    fn fill_positions(&mut self, para: &Paragraph) {
         self.chars.clear();
         self.pos.clear();
         self.word.clear();
@@ -77,8 +154,7 @@ impl Searchable {
         if !self.word.is_empty() {
             self.add_word(wi);
         }
-        self.hay.clear();
-        self.hay.extend(self.chars.iter().map(|&c| fold(c, match_case)));
+        debug_assert_eq!(self.hay.len(), self.chars.len(), "hay and chars line up");
     }
 
     /// Appends word number `wi`, read into `self.word`, without its page markers; a page marker
@@ -127,8 +203,14 @@ fn find_all(hay: &[char], needle: &[char], whole_word: bool) -> Vec<usize> {
     if needle.is_empty() || needle.len() > hay.len() {
         return out;
     }
+    let last_start = hay.len() - needle.len();
     let mut i = 0;
-    while i + needle.len() <= hay.len() {
+    while i <= last_start {
+        // Skip to the next place the first character matches.
+        match hay[i..=last_start].iter().position(|&c| c == needle[0]) {
+            Some(p) => i += p,
+            None => break,
+        }
         let end = i + needle.len();
         let bounded = || {
             !whole_word
@@ -166,8 +248,13 @@ fn snippet(chars: &[char], start: usize, end: usize) -> (String, (usize, usize))
 fn search_paragraphs(paragraphs: &[Paragraph], book: &str, topic: i32, needle: &[char], opts: Options, hits: &mut Vec<Hit>) {
     let mut s = Searchable::default();
     for (pi, para) in paragraphs.iter().enumerate() {
-        s.fill(para, opts.match_case);
-        for start in find_all(&s.hay, needle, opts.whole_word) {
+        s.fill_hay(para, opts.match_case);
+        let found = find_all(&s.hay, needle, opts.whole_word);
+        if found.is_empty() {
+            continue;
+        }
+        s.fill_positions(para);
+        for start in found {
             if hits.len() >= COLLECT {
                 return;
             }
