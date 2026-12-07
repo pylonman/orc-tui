@@ -155,7 +155,12 @@ pub(super) fn push_cp1252(out: &mut String, bytes: &[u8]) {
         0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019,
         0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
     ];
-    // Text is mostly ASCII, which is the same in UTF-8: copy each run of it at once.
+    // Text is mostly ASCII, which is the same in UTF-8: copy each run of it at once, and the whole
+    // text if it is all ASCII, as it usually is.
+    if bytes.is_ascii() {
+        out.push_str(std::str::from_utf8(bytes).unwrap_or_default());
+        return;
+    }
     out.reserve(bytes.len());
     let mut i = 0;
     while i < bytes.len() {

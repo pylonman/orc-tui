@@ -176,7 +176,8 @@ impl<'a> Decoder<'a> {
     fn next_string(&mut self) -> &'a [u8] {
         let text = self.text;
         let start = self.text_pos.min(text.len());
-        let end = text[start..].iter().position(|&b| b == 0).map_or(text.len(), |i| start + i);
+        // CStr finds the NUL with the standard library's memchr, several bytes at a time.
+        let end = std::ffi::CStr::from_bytes_until_nul(&text[start..]).map_or(text.len(), |s| start + s.to_bytes().len());
         self.text_pos = end + 1;
         if let Some(mark) = self.mark.filter(|m| (start..=end).contains(m) && self.marked.is_none()) {
             // Windows-1252 text is one character per byte.
