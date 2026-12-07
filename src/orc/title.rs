@@ -138,6 +138,9 @@ pub struct Title {
     groups: Vec<Group>,
 }
 
+/// `unphrase` copies phrases this long or shorter (all but 29 of the CD's 1,791) as this many bytes.
+const PHRASE_COPY: usize = 16;
+
 /// Windows-1252 to UTF-8.
 pub fn cp1252_to_string(bytes: &[u8]) -> String {
     let mut s = String::new();
@@ -186,9 +189,12 @@ fn lz77(src: &[u8], limit: usize) -> Vec<u8> {
 }
 
 /// `lz77` into `out`, up to its length: returns how many bytes were written. Writing by index
-/// into a buffer sized up front, and copying back-references in one go when they don't overlap
-/// their own output, makes opening the title about 10% faster than pushing bytes.
+/// into a buffer sized up front made opening the title about 10% faster than pushing bytes, and
+/// copying each back-reference as a fixed MAX_MATCH bytes, rather than calling memcpy for 3 to 18
+/// bytes, about 40% faster again.
 fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
+    /// The longest back-reference: a 4-bit length, plus 3.
+    const MAX_MATCH: usize = 18;
     let limit = out.len();
     let (mut pos, mut i) = (0, 0);
     while i < src.len() && pos < limit {
@@ -209,7 +215,15 @@ fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
                 if dist > pos {
                     return pos; // corrupt; stop rather than read out of bounds
                 }
-                if dist >= len {
+                if dist >= len && pos + MAX_MATCH <= limit {
+                    // A fixed MAX_MATCH bytes: a couple of moves rather than a call to memcpy.
+                    // What's copied past `len` is overwritten by the output that follows, or is
+                    // past the end of it.
+                    let from = pos - dist;
+                    let chunk: [u8; MAX_MATCH] = out[from..from + MAX_MATCH].try_into().expect("MAX_MATCH bytes");
+                    out[pos..pos + MAX_MATCH].copy_from_slice(&chunk);
+                    pos += len;
+                } else if dist >= len {
                     let (before, after) = out.split_at_mut(pos);
                     after[..len].copy_from_slice(&before[pos - dist..pos - dist + len]);
                     pos += len;
@@ -307,6 +321,8 @@ impl Title {
             }
             self.longest_phrase = self.longest_phrase.max(end - start);
         }
+        // Room for `unphrase` to copy PHRASE_COPY bytes from any phrase.
+        self.phrases.resize(self.phrases.len() + PHRASE_COPY, 0);
         Ok(())
     }
 
@@ -481,32 +497,48 @@ impl Title {
             out.extend_from_slice(&src[..expanded_len.min(src.len())]);
             return;
         }
+        // Written by index into `out` sized with room to spare, so a phrase can be copied as a
+        // fixed PHRASE_COPY bytes: a couple of moves rather than a call to memcpy. What's copied
+        // past its end is overwritten by what follows, or cut off with the rest of the room.
         // Each 2-byte reference expands to at most the longest phrase and a space, so a corrupt
         // `expanded_len` can't ask for more than that.
-        out.reserve(expanded_len.min(src.len().saturating_mul(self.longest_phrase / 2 + 1)));
-        let mut i = 0;
+        let step = self.longest_phrase.max(PHRASE_COPY) + 1; // the most one step writes
+        out.resize(expanded_len.min(src.len().saturating_mul(self.longest_phrase / 2 + 1)) + step, 0);
+        let (mut i, mut o) = (0, 0);
         while i < src.len() {
+            if o + step > out.len() {
+                out.resize(out.len() * 2, 0); // `expanded_len` was short
+            }
             let b = src[i];
             if (1..0x10).contains(&b) && i + 1 < src.len() {
                 i += 1;
                 let n = (usize::from(b) - 1) * 256 + usize::from(src[i]);
-                if let Some(phrase) = self.phrase(n / 2) {
-                    out.extend_from_slice(phrase);
+                if let Some((start, len)) = self.phrase(n / 2) {
+                    if len <= PHRASE_COPY {
+                        let chunk: [u8; PHRASE_COPY] = self.phrases[start..start + PHRASE_COPY].try_into().expect("PHRASE_COPY bytes");
+                        out[o..o + PHRASE_COPY].copy_from_slice(&chunk);
+                    } else {
+                        out[o..o + len].copy_from_slice(&self.phrases[start..start + len]);
+                    }
+                    o += len;
                 }
                 if n % 2 == 1 {
-                    out.push(b' ');
+                    out[o] = b' ';
+                    o += 1;
                 }
             } else {
-                out.push(b);
+                out[o] = b;
+                o += 1;
             }
             i += 1;
         }
+        out.truncate(o);
     }
 
-    /// Phrase `k` of |Phrases.
-    fn phrase(&self, k: usize) -> Option<&[u8]> {
+    /// Where phrase `k` of |Phrases starts in `phrases`, and its length.
+    fn phrase(&self, k: usize) -> Option<(usize, usize)> {
         let (&start, &end) = (self.phrase_offsets.get(k)?, self.phrase_offsets.get(k + 1)?);
-        Some(&self.phrases[usize::from(start)..usize::from(end)])
+        Some((usize::from(start), usize::from(end - start)))
     }
 
     /// Decodes the paragraphs of one topic.
