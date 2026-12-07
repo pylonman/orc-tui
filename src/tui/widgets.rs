@@ -3,10 +3,10 @@
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
+use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use std::cell::Cell;
 use std::path::Path;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -37,27 +37,43 @@ pub(super) fn too_small(f: &mut Frame, style: Style) -> bool {
 /// above and below the body. Returns the body and footer areas.
 pub(super) fn draw_frame(f: &mut Frame, title: &str, theme: &Theme) -> (Rect, Rect) {
     let area = f.area();
-    f.render_widget(Block::new().style(theme.base), area);
-    let [header, rule1, body, rule2, footer] =
-        Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0), Constraint::Length(1), Constraint::Length(1)])
-            .areas(area);
-    let title = format!(" {title}");
-    f.render_widget(Paragraph::new(title.as_str()).style(theme.header), header);
-    unofficial_tag(f, header, title.chars().count(), theme);
-    let rule = "─".repeat(usize::from(area.width));
+    debug_assert!(area.height >= MIN_SIZE.1, "too_small comes first");
+    let row = |y| Rect::new(area.x, y, area.width, 1);
+    let (header, rule1, rule2, footer) = (row(area.y), row(area.y + 1), row(area.bottom() - 2), row(area.bottom() - 1));
+    let body = Rect::new(area.x, area.y + 2, area.width, area.height - 4);
+    let buf = f.buffer_mut();
+    buf.set_style(area, theme.base);
+    put_line(buf, header, &format!(" {title}"), theme.header, Alignment::Left);
+    unofficial_tag(buf, header, title.chars().count() + 1, theme);
     for row in [rule1, rule2] {
-        f.render_widget(Paragraph::new(rule.as_str()).style(theme.rule), row);
+        for x in row.left()..row.right() {
+            buf[(x, row.y)].set_symbol("─").set_style(theme.rule);
+        }
     }
     (body, footer)
+}
+
+/// Draws `text` on the first row of `area` as a one-line `Paragraph` would, `style` filling the
+/// whole area, but writes the buffer directly: the frame and footer are drawn on every frame.
+pub(super) fn put_line(buf: &mut Buffer, area: Rect, text: &str, style: Style, align: Alignment) {
+    buf.set_style(area, style);
+    let room = area.width.saturating_sub(text.width().try_into().unwrap_or(u16::MAX));
+    let x = area.x
+        + match align {
+            Alignment::Left => 0,
+            Alignment::Center => room / 2,
+            Alignment::Right => room,
+        };
+    buf.set_stringn(x, area.y, text, usize::from(area.right() - x), style);
 }
 
 /// Draws the "unofficial reader" tag at the right of the title bar, whose first `used` columns hold
 /// the title: the whole tag if it fits, else the short one, else nothing. It makes clear this
 /// isn't part of the original product.
-fn unofficial_tag(f: &mut Frame, header: Rect, used: usize, theme: &Theme) {
+fn unofficial_tag(buf: &mut Buffer, header: Rect, used: usize, theme: &Theme) {
     let room = usize::from(header.width).saturating_sub(used + 3);
     if let Some(tag) = [UNOFFICIAL, UNOFFICIAL_SHORT].into_iter().find(|t| t.chars().count() <= room) {
-        f.render_widget(Paragraph::new(tag).alignment(Alignment::Right).style(theme.footer), header);
+        put_line(buf, header, tag, theme.footer, Alignment::Right);
     }
 }
 

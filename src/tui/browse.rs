@@ -4,9 +4,9 @@ use crate::bookmarks::Place;
 use crate::layout::{layout, Anchor, TextLine, Run, RunColor};
 use crate::orc::{books, LibraryEntry, Paragraph as TextParagraph, Title, Topic};
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::collections::{HashSet, VecDeque};
 use super::{Browser, Status, View};
@@ -199,8 +199,27 @@ fn run_style(r: &Run, theme: &Theme) -> Style {
     s.patch(colour)
 }
 
-fn render_line<'a>(line: &'a TextLine, theme: &Theme) -> Line<'a> {
-    Line::from(line.runs.iter().map(|r| Span::styled(r.text.as_str(), run_style(r, theme))).collect::<Vec<_>>())
+/// Draws a laid-out line at the left of `area`, cut to its width. Writes the buffer directly: the
+/// line is already wrapped, and ASCII text (nearly all of it) needs no grapheme or width lookup.
+fn draw_line(buf: &mut Buffer, area: Rect, line: &TextLine, theme: &Theme) {
+    let (mut x, right) = (area.x, area.right().min(buf.area.right()));
+    for r in &line.runs {
+        if x >= right {
+            break;
+        }
+        let style = run_style(r, theme);
+        if r.text.is_ascii() {
+            for b in r.text.bytes().filter(|b| !b.is_ascii_control()) {
+                if x >= right {
+                    break;
+                }
+                buf[(x, area.y)].set_char(char::from(b)).set_style(style);
+                x += 1;
+            }
+        } else {
+            x = buf.set_stringn(x, area.y, &r.text, usize::from(right - x), style).0;
+        }
+    }
 }
 
 /// Index of the line that contains `target`, given each line's anchor (the first word on it):
@@ -293,12 +312,13 @@ impl Browser<'_> {
         }
     }
 
-    pub(super) fn render_reader(&mut self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) {
+    /// Draws the reader's text. Returns true if a bookmarked line is on screen.
+    pub(super) fn render_reader(&mut self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) -> bool {
         self.reader.scroll_to(self.reader.scroll.min(self.max_scroll()));
         let width = (width as u16).min(body.width);
         let column = Rect::new(body.x + (body.width - width) / 2, body.y, width, body.height);
         for (k, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
-            f.render_widget(Paragraph::new(render_line(line, theme)), row_rect(column, k));
+            draw_line(f.buffer_mut(), row_rect(column, k), line, theme);
         }
         self.highlight_matches(f, column, theme);
         self.draw_links(f, column, theme);
@@ -314,8 +334,9 @@ impl Browser<'_> {
         }
         // Bookmarked lines get a star in the margin, two columns left of the text (on the ruler
         // when it's shown).
+        let bookmarks = self.visible_bookmarks();
         if column.x >= body.x + 2 {
-            for (_, k) in self.visible_bookmarks() {
+            for &(_, k) in &bookmarks {
                 let gutter = Rect::new(column.x - 2, column.y + k as u16, 1, 1);
                 f.render_widget(Paragraph::new(BOOKMARK_MARK).style(theme.header), gutter);
             }
@@ -323,6 +344,7 @@ impl Browser<'_> {
         if self.reader.lines.is_empty() {
             f.render_widget(Paragraph::new("(This topic has no text.)").style(theme.footer), row_rect(column, 0));
         }
+        !bookmarks.is_empty()
     }
 
     pub(super) fn relayout(&mut self, key: LayoutKey) {

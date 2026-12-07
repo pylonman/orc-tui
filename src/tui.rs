@@ -25,21 +25,21 @@ use crate::orc::{self, LibraryEntry, Title, TitleLocation};
 use crate::settings::Settings;
 use ratatui::{DefaultTerminal, Frame};
 use ratatui::crossterm::execute;
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseEventKind};
+use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEvent, KeyEventKind, MouseEventKind};
 use ratatui::layout::{Alignment, Rect};
-use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use std::io;
+use unicode_width::UnicodeWidthStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
 use browse::{chapter_label, Book, JumpHistory, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
 use locate::{data_search_folders, locate_screen, on_disc, remember_data_folder};
-use mouse::{Clicks, MouseButtons};
+use mouse::{hint_keys, Clicks, MouseButtons};
 use options::Prefs;
 use tree::Tree;
-use widgets::{dim_background, display_path, draw_frame, fit_hints, too_small, TextInput};
+use widgets::{dim_background, display_path, draw_frame, fit_hints, put_line, too_small, TextInput};
 
 const APP_NAME: &str = "ORC-TUI";
 
@@ -144,6 +144,17 @@ struct Browser<'a> {
     /// The reading place last written to the settings, so unchanged places aren't rewritten.
     saved_place: Option<Place>,
     status: Option<Status>,
+    /// The footer's hints as last fitted. Kept while the keys and width stay the same, as they
+    /// do from frame to frame.
+    footer_hints: Option<FooterHints>,
+}
+
+struct FooterHints {
+    keys: Vec<&'static str>,
+    width: u16,
+    text: String,
+    /// Where the keys are in `text`, from `hint_keys`.
+    targets: Vec<(usize, usize, KeyEvent)>,
 }
 
 impl<'a> Browser<'a> {
@@ -175,6 +186,7 @@ impl<'a> Browser<'a> {
             settings,
             saved_place: None,
             status: None,
+            footer_hints: None,
         };
         b.rebuild_rows();
         if let Some(place) = b.saved_place() {
@@ -198,7 +210,7 @@ impl<'a> Browser<'a> {
 
         // Width taken by the reader's position indicator at the right of the footer.
         let mut indicator_width = 0;
-        let keys: Vec<&str> = match self.view {
+        let keys: Vec<&'static str> = match self.view {
             View::Library => {
                 self.render_library(f, body, &theme);
                 vec!["↑↓ move", "Enter open", "b bookmarks", "f find", "o options", "h help", "q quit"]
@@ -213,7 +225,7 @@ impl<'a> Browser<'a> {
                 if self.reader.layout != Some(key) {
                     self.relayout(key);
                 }
-                self.render_reader(f, body, width, &theme);
+                let bookmark_shown = self.render_reader(f, body, width, &theme);
                 let position = format!(
                     "{}/{}  line {}/{} ",
                     self.reader.chapter + 1,
@@ -222,10 +234,13 @@ impl<'a> Browser<'a> {
                     self.reader.lines.len()
                 );
                 // A star when a bookmarked line is on screen.
-                let mark = if self.visible_bookmarks().is_empty() { "" } else { BOOKMARK_MARK };
-                let indicator = Line::from(vec![Span::styled(format!("{mark} "), theme.header), Span::styled(position, theme.footer)]);
-                indicator_width = indicator.width() as u16 + 2;
-                f.render_widget(Paragraph::new(indicator).alignment(Alignment::Right), footer);
+                let mark = format!("{} ", if bookmark_shown { BOOKMARK_MARK } else { "" });
+                let used = u16::try_from(mark.width() + position.width()).unwrap_or(u16::MAX);
+                indicator_width = used.saturating_add(2);
+                let x = footer.x + footer.width.saturating_sub(used);
+                let buf = f.buffer_mut();
+                let x = buf.set_stringn(x, footer.y, &mark, usize::from(footer.right() - x), theme.header).0;
+                buf.set_stringn(x, footer.y, &position, usize::from(footer.right() - x), theme.footer);
                 match &self.search {
                     Some(s) if s.scope != FindScope::Chapter => {
                         vec!["↑↓ scroll", "n/N next/prev match", "f results", "Esc end search", "o options", "h help", "q quit"]
@@ -252,12 +267,18 @@ impl<'a> Browser<'a> {
         match &self.status {
             Some(status) => {
                 let style = if status.error { theme.error } else { theme.footer };
-                f.render_widget(Paragraph::new(format!(" {}", status.text)).style(style), hints);
+                put_line(f.buffer_mut(), hints, &format!(" {}", status.text), style, Alignment::Left);
             }
             None => {
-                let text = fit_hints(&keys, usize::from(hints.width));
-                self.clicks.add_hints(&text, "  ", hints);
-                f.render_widget(Paragraph::new(text).style(theme.footer), hints);
+                if !self.footer_hints.as_ref().is_some_and(|h| h.width == hints.width && h.keys == keys) {
+                    let text = fit_hints(&keys, usize::from(hints.width));
+                    let targets = hint_keys(&text, "  ");
+                    self.footer_hints = Some(FooterHints { keys, width: hints.width, text, targets });
+                }
+                if let Some(h) = &self.footer_hints {
+                    self.clicks.add_keys(&h.targets, hints);
+                    put_line(f.buffer_mut(), hints, &h.text, theme.footer, Alignment::Left);
+                }
             }
         }
         // Only an open window can be clicked, not the screen behind it.

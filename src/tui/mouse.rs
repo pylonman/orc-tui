@@ -59,7 +59,12 @@ impl Clicks {
     /// Makes the keys in a line of hints drawn at `area` clickable. Hints are separated by
     /// `sep`, as in " Enter find · Esc cancel ".
     pub(super) fn add_hints(&self, text: &str, sep: &str, area: Rect) {
-        for (start, width, key) in hint_keys(text, sep) {
+        self.add_keys(&hint_keys(text, sep), area);
+    }
+
+    /// Makes the keys `hint_keys` found in a line of hints drawn at `area` clickable.
+    pub(super) fn add_keys(&self, keys: &[(usize, usize, KeyEvent)], area: Rect) {
+        for &(start, width, key) in keys {
             let (Ok(start), Ok(width)) = (u16::try_from(start), u16::try_from(width)) else { continue };
             let width = width.min(area.width.saturating_sub(start));
             self.add(Rect::new(area.x + start, area.y, width, 1), Target::Key(key));

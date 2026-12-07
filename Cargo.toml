@@ -7,7 +7,7 @@ description = "Unofficial third-party terminal reader for the Objectivism Resear
 
 [dependencies]
 # Only the crossterm backend: the defaults add widgets, macros and underline colors that aren't used.
-ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 # Already used by ratatui; the text boxes need it to place the cursor after wide characters.
 unicode-width = "0.2"
 
