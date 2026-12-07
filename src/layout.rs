@@ -1,6 +1,7 @@
 //! Word-wraps decoded paragraphs into styled lines for a fixed-width display.
 
 use crate::orc::{Align, Paragraph, Span, Title};
+use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum RunColor {
@@ -106,6 +107,14 @@ impl TextLine {
         self.runs.iter().map(|r| columns(&r.text)).sum()
     }
 
+    /// Like `push`, copying the run (from a `Pool`).
+    fn push_ref(&mut self, run: &Run) {
+        match self.runs.last_mut() {
+            Some(last) if last.same_style(run) => last.text.push_str(&run.text),
+            _ => self.runs.push(run.clone()),
+        }
+    }
+
     fn push(&mut self, run: Run) {
         match self.runs.last_mut() {
             Some(last) if last.same_style(&run) => last.text.push_str(&run.text),
@@ -148,10 +157,10 @@ fn style_for(title: &Title, span: &Span) -> Run {
     Run { text: String::new(), bold: f.bold, italic: f.italic, underline: f.underline, link: span.link, page_marker: false, color }
 }
 
-/// A word may change style part-way through (e.g. an italic title followed by "'s").
-#[derive(Default)]
+/// A word, which may change style part-way through (e.g. an italic title followed by "'s"):
+/// its fragments are `Pool::runs[frags]`.
 struct Word {
-    frags: Vec<Run>,
+    frags: Range<usize>,
     width: usize,
     space_before: bool,
     /// Forced line break ('\n') before this word.
@@ -184,91 +193,193 @@ pub fn page_marker_ranges(chars: &[char]) -> Vec<(usize, usize)> {
     out
 }
 
-/// Marks the page markers in a word as such, or removes them when `hide` is set. Returns false
-/// when nothing is left of the word.
-fn apply_page_markers(word: &mut Word, hide: bool) -> bool {
-    if !word.frags.iter().any(|f| f.text.contains('<')) {
+/// Marks the page markers in a word's fragments as such, or removes them when `hide` is set, and
+/// updates `width`. Returns false when nothing is left of the word.
+fn apply_page_markers(frags: &mut Vec<Run>, width: &mut usize, hide: bool) -> bool {
+    if !frags.iter().any(|f| f.text.contains('<')) {
         return true;
     }
-    let chars: Vec<(char, usize)> = word.frags.iter().enumerate().flat_map(|(fi, f)| f.text.chars().map(move |c| (c, fi))).collect();
+    let chars: Vec<(char, usize)> = frags.iter().enumerate().flat_map(|(fi, f)| f.text.chars().map(move |c| (c, fi))).collect();
     let plain: Vec<char> = chars.iter().map(|&(c, _)| c).collect();
     let ranges = page_marker_ranges(&plain);
     if ranges.is_empty() {
         return true;
     }
-    let mut frags: Vec<Run> = Vec::new();
+    let mut marked: Vec<Run> = Vec::new();
     for (i, &(c, fi)) in chars.iter().enumerate() {
         let marker = ranges.iter().any(|&(a, b)| (a..b).contains(&i));
         if marker && hide {
             continue;
         }
-        let style = Run { page_marker: marker, ..word.frags[fi].with_text(String::new()) };
-        match frags.last_mut() {
+        let style = Run { page_marker: marker, ..frags[fi].with_text(String::new()) };
+        match marked.last_mut() {
             Some(last) if last.same_style(&style) => last.text.push(c),
-            _ => frags.push(Run { text: c.to_string(), ..style }),
+            _ => marked.push(Run { text: c.to_string(), ..style }),
         }
     }
-    word.width = frags.iter().map(|f| columns(&f.text)).sum();
-    word.frags = frags;
-    !word.frags.is_empty()
+    *width = marked.iter().map(|f| columns(&f.text)).sum();
+    *frags = marked;
+    !frags.is_empty()
 }
 
-fn words(title: &Title, para: &Paragraph, hide_page_markers: bool) -> Vec<Word> {
-    let mut out = Vec::new();
-    let mut cur = Word::default();
-    let (mut pending_space, mut pending_break) = (false, false);
+/// The fragments of one paragraph's words, reused from paragraph to paragraph. Runs past `len`
+/// are left over from longer paragraphs and keep their text's memory for the next words, so
+/// splitting a paragraph into words rarely allocates.
+#[derive(Default)]
+struct Pool {
+    runs: Vec<Run>,
+    len: usize,
+}
 
-    // A word that disappears entirely (a hidden page marker) hands its leading space and line
-    // break on to the next word.
-    let mut src = 0;
-    let finish = |cur: &mut Word, out: &mut Vec<Word>, pending_space: &mut bool, pending_break: &mut bool, src: &mut usize| {
-        if cur.frags.is_empty() {
-            return;
-        }
-        let mut w = std::mem::take(cur);
-        w.src = *src;
-        *src += 1;
-        if apply_page_markers(&mut w, hide_page_markers) {
-            out.push(w);
+impl Pool {
+    /// Adds an empty fragment in `style`.
+    fn push_style(&mut self, style: &Run) {
+        if let Some(r) = self.runs.get_mut(self.len) {
+            let mut text = std::mem::take(&mut r.text);
+            text.clear();
+            *r = style.with_text(text);
         } else {
-            *pending_space |= w.space_before;
-            *pending_break |= w.break_before;
+            self.runs.push(style.with_text(String::new()));
         }
-    };
+        self.len += 1;
+    }
 
-    for span in &para.spans {
-        let style = style_for(title, span);
-        for ch in span.text.chars() {
-            match ch {
-                '\n' => {
-                    finish(&mut cur, &mut out, &mut pending_space, &mut pending_break, &mut src);
-                    pending_break = true;
-                    pending_space = false;
+    fn push(&mut self, run: Run) {
+        if let Some(r) = self.runs.get_mut(self.len) {
+            *r = run;
+        } else {
+            self.runs.push(run);
+        }
+        self.len += 1;
+    }
+}
+
+/// Splits paragraphs into words, the fragments going into a `Pool`.
+#[derive(Default)]
+struct WordSplitter {
+    hide_page_markers: bool,
+    /// The word being read: where its fragments start in the pool, its width, and whether a space
+    /// or a line break came before it.
+    begin: usize,
+    width: usize,
+    space_before: bool,
+    break_before: bool,
+    /// A space or line break seen since the last word, for the next one.
+    pending_space: bool,
+    pending_break: bool,
+    /// The next word's index in the paragraph's source text.
+    src: usize,
+}
+
+impl WordSplitter {
+    /// The words of `para`, into `out` (emptied first) and `pool`.
+    fn words(title: &Title, para: &Paragraph, hide_page_markers: bool, out: &mut Vec<Word>, pool: &mut Pool) {
+        out.clear();
+        pool.len = 0;
+        let mut s = WordSplitter { hide_page_markers, ..WordSplitter::default() };
+        for span in &para.spans {
+            let style = style_for(title, span);
+            let text = span.text.as_str();
+            let bytes = text.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'\n' {
+                    s.finish(out, pool);
+                    s.pending_break = true;
+                    s.pending_space = false;
+                    i += 1;
+                    continue;
                 }
-                c if is_word_break(c) => {
-                    finish(&mut cur, &mut out, &mut pending_space, &mut pending_break, &mut src);
-                    pending_space = true;
+                if is_word_break(char::from(bytes[i])) {
+                    s.finish(out, pool);
+                    s.pending_space = true;
+                    i += 1;
+                    continue;
                 }
-                _ => {
-                    if cur.frags.is_empty() {
-                        cur.space_before = pending_space;
-                        cur.break_before = pending_break;
-                        pending_space = false;
-                        pending_break = false;
+                // Copy the run of characters up to the next break or non-breaking space at once.
+                // Word breaks are ASCII, so only other characters need decoding.
+                let start = i;
+                let mut chars = 0;
+                let mut nbsp = false;
+                while i < bytes.len() {
+                    if bytes[i] < 0x80 {
+                        if is_word_break(char::from(bytes[i])) {
+                            break;
+                        }
+                        i += 1;
+                    } else {
+                        let c = text[i..].chars().next().unwrap_or_default();
+                        if c == '\u{A0}' {
+                            nbsp = true;
+                            break;
+                        }
+                        i += c.len_utf8();
                     }
+                    chars += 1;
+                }
+                if i > start {
+                    s.fragment(pool, &style).push_str(&text[start..i]);
+                    s.width += chars;
+                }
+                if nbsp {
                     // A non-breaking space stays inside the word.
-                    let ch = if ch == '\u{A0}' { ' ' } else { ch };
-                    match cur.frags.last_mut() {
-                        Some(last) if last.same_style(&style) => last.text.push(ch),
-                        _ => cur.frags.push(Run { text: ch.to_string(), ..style.clone() }),
-                    }
-                    cur.width += 1;
+                    s.fragment(pool, &style).push(' ');
+                    s.width += 1;
+                    i += '\u{A0}'.len_utf8();
                 }
             }
         }
+        s.finish(out, pool);
     }
-    finish(&mut cur, &mut out, &mut pending_space, &mut pending_break, &mut src);
-    out
+
+    /// The text of the current word's last fragment, if it's in `style`, or of a new one.
+    fn fragment<'p>(&mut self, pool: &'p mut Pool, style: &Run) -> &'p mut String {
+        if pool.len == self.begin {
+            self.space_before = std::mem::take(&mut self.pending_space);
+            self.break_before = std::mem::take(&mut self.pending_break);
+            pool.push_style(style);
+        } else if !pool.runs[pool.len - 1].same_style(style) {
+            pool.push_style(style);
+        }
+        &mut pool.runs[pool.len - 1].text
+    }
+
+    /// Ends the word being read. A word that disappears entirely (a hidden page marker) hands its
+    /// leading space and line break on to the next word.
+    fn finish(&mut self, out: &mut Vec<Word>, pool: &mut Pool) {
+        if pool.len == self.begin {
+            return;
+        }
+        let src = self.src;
+        self.src += 1;
+        // Few words hold a page marker; they are copied out, marked and put back.
+        let frags = &pool.runs[self.begin..pool.len];
+        let kept = !frags.iter().any(|f| f.text.contains('<')) || {
+            let mut frags = frags.to_vec();
+            let kept = apply_page_markers(&mut frags, &mut self.width, self.hide_page_markers);
+            pool.len = self.begin;
+            for f in frags {
+                pool.push(f);
+            }
+            kept
+        };
+        if kept {
+            out.push(Word {
+                frags: self.begin..pool.len,
+                width: self.width,
+                space_before: self.space_before,
+                break_before: self.break_before,
+                src,
+            });
+            self.begin = pool.len;
+        } else {
+            self.pending_space |= self.space_before;
+            self.pending_break |= self.break_before;
+        }
+        self.width = 0;
+        self.space_before = false;
+        self.break_before = false;
+    }
 }
 
 /// Wraps paragraphs to `width` columns. Paragraphs are separated by one blank line (table rows
@@ -284,8 +395,11 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
     }
 
     let mut prev_table = false;
+    // Reused from paragraph to paragraph.
+    let (mut para_words, mut pool) = (Vec::new(), Pool::default());
+    let mut out: Vec<(TextLine, usize)> = Vec::new();
     for (pi, para) in paragraphs.iter().enumerate() {
-        let para_words = words(title, para, hide_page_markers);
+        WordSplitter::words(title, para, hide_page_markers, &mut para_words, &mut pool);
         if para_words.is_empty() {
             // Empty paragraphs (including ones that held only a hidden page marker) are vertical space.
             blank_line(&mut lines);
@@ -312,12 +426,12 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
         };
 
         // Each line with the indent it starts with.
-        let mut out: Vec<(TextLine, usize)> = Vec::new();
+        out.clear();
         let mut cur = start_line(first);
         let mut cur_width = first;
         let mut indent_now = first;
 
-        for w in para_words {
+        for w in &para_words {
             if w.break_before {
                 out.push((std::mem::replace(&mut cur, start_line(left)), indent_now));
                 cur_width = left;
@@ -333,7 +447,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
             }
             if !at_start && w.space_before {
                 // Only carry link/underline styling across the gap when both sides have it.
-                let mut space = w.frags[0].with_text(" ".into());
+                let mut space = pool.runs[w.frags.start].with_text(" ".into());
                 if !cur.runs.last().is_some_and(|r| r.same_style(&space)) {
                     space = Run::plain(" ");
                 }
@@ -352,13 +466,15 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                 p.len += n as u16;
                 placed += n;
             };
-            for f in w.frags {
+            // A word of one fragment has its width already.
+            let single = w.frags.len() == 1;
+            for f in &pool.runs[w.frags.clone()] {
                 // Almost every fragment fits as it is; skip the character copy below for those.
-                let len = columns(&f.text);
+                let len = if single { w.width } else { columns(&f.text) };
                 if cur_width + len <= width {
                     note(&mut pos, cur_width, len, f.page_marker);
                     cur_width += len;
-                    cur.push(f);
+                    cur.push_ref(f);
                     continue;
                 }
                 // Hard-split words longer than the line. Each new line starts at the indent, which
@@ -387,7 +503,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
             out.push((cur, indent_now));
         }
 
-        for (mut l, indent) in out {
+        for (mut l, indent) in out.drain(..) {
             if para.align != Align::Left {
                 // Re-pad from scratch: drop the indent and centre/right-align the text. The indent
                 // run may have merged with plain text after it, so cut exactly its width.
@@ -425,40 +541,32 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
 mod tests {
     use super::*;
 
-    fn word(text: &str) -> Word {
-        Word { frags: vec![Run::plain(text)], width: columns(text), ..Word::default() }
+    /// `apply_page_markers` on a word of one fragment: whether anything is left, the width, and
+    /// (text, is_page_marker) for each fragment.
+    fn mark(text: &str, hide: bool) -> (bool, usize, Vec<(String, bool)>) {
+        let mut frags = vec![Run::plain(text)];
+        let mut width = columns(text);
+        let kept = apply_page_markers(&mut frags, &mut width, hide);
+        (kept, width, frags.into_iter().map(|f| (f.text, f.page_marker)).collect())
     }
 
-    /// (text, is_page_marker) for each fragment.
-    fn parts(w: &Word) -> Vec<(&str, bool)> {
-        w.frags.iter().map(|f| (f.text.as_str(), f.page_marker)).collect()
+    fn parts(p: &[(&str, bool)]) -> Vec<(String, bool)> {
+        p.iter().map(|&(t, m)| (t.to_string(), m)).collect()
     }
 
     #[test]
     fn glued_markers_are_dimmed_separately() {
-        let mut w = word("<nonfict_99>Americans");
-        assert!(apply_page_markers(&mut w, false));
-        assert_eq!(parts(&w), [("<nonfict_99>", true), ("Americans", false)]);
-
-        let mut w = word("worker—<vor_252>");
-        assert!(apply_page_markers(&mut w, false));
-        assert_eq!(parts(&w), [("worker—", false), ("<vor_252>", true)]);
+        assert_eq!(mark("<nonfict_99>Americans", false), (true, 21, parts(&[("<nonfict_99>", true), ("Americans", false)])));
+        assert_eq!(mark("worker—<vor_252>", false), (true, 16, parts(&[("worker—", false), ("<vor_252>", true)])));
     }
 
     #[test]
     fn hiding_removes_only_the_marker() {
-        let mut w = word("<nonfict_99>Americans");
-        assert!(apply_page_markers(&mut w, true));
-        assert_eq!(parts(&w), [("Americans", false)]);
-        assert_eq!(w.width, 9);
-
+        assert_eq!(mark("<nonfict_99>Americans", true), (true, 9, parts(&[("Americans", false)])));
         for marker in ["<an_12>", "<vi>", "<nonfict_nonfict_1>", "<>"] {
-            let mut w = word(marker);
-            assert!(!apply_page_markers(&mut w, true), "{marker} should disappear");
+            assert!(!mark(marker, true).0, "{marker} should disappear");
         }
-        let mut w = word("rights.<>");
-        assert!(apply_page_markers(&mut w, true));
-        assert_eq!(parts(&w), [("rights.", false)]);
+        assert_eq!(mark("rights.<>", true), (true, 7, parts(&[("rights.", false)])));
     }
 
     fn para(text: &str, align: Align, left_indent: i32) -> Paragraph {
@@ -506,9 +614,7 @@ mod tests {
     #[test]
     fn other_angle_brackets_are_left_alone() {
         for text in ["a<b", "<not a marker", "x<y-z>", "<a.b>"] {
-            let mut w = word(text);
-            assert!(apply_page_markers(&mut w, true));
-            assert_eq!(parts(&w), [(text, false)], "{text}");
+            assert_eq!(mark(text, true), (true, columns(text), parts(&[(text, false)])), "{text}");
         }
     }
 }
