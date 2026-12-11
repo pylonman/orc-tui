@@ -597,7 +597,7 @@ mod tests {
 
     /// Checksums everything read from OBJ.aaa and CNT.IDX, so any change to the decoded text,
     /// fonts or contents fails here. The text is in the dump format used to compare releases
-    /// since 1.0.0, and its checksum is that of 1.0.0's output.
+    /// since 1.0.0.
     #[test]
     #[ignore]
     fn the_whole_cd_decodes_unchanged() {
@@ -629,7 +629,8 @@ mod tests {
         let sums = [("text", text), ("topics", topics), ("fonts", fonts), ("groups", groups), ("library", library)]
             .map(|(name, s)| (name, fnv1a(&s)));
         let expected = [
-            ("text", 0x21e3_69a3_b3ee_1ccf),
+            // 1.0.0's output, but with "accomplice" (topic 19) no longer split by an optional hyphen.
+            ("text", 0xcb98_9d7b_3cbb_f9ad),
             ("topics", 0x2033_32a6_56b1_041f),
             ("fonts", 0x58be_5766_f31d_17db),
             ("groups", 0x0629_448f_2f09_01a7),
@@ -637,6 +638,16 @@ mod tests {
             ("library", 0xf21a_4805_7c6b_194f),
         ];
         assert_eq!(sums, expected);
+    }
+
+    /// The CD's one optional hyphen, in Atlas Shrugged part 1 chapter 2, is hidden as the
+    /// original viewer hides it.
+    #[test]
+    #[ignore]
+    fn optional_hyphen_is_hidden() {
+        let (_, title) = test_data();
+        let text: String = title.text(19).iter().flat_map(|p| &p.spans).map(|s| s.text.as_str()).collect();
+        assert!(text.contains("like a fellow accomplice in a great celebration"), "{text}");
     }
 
     /// Every link on the CD leads somewhere, and each page number in a book's index leads to just

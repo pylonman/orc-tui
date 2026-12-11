@@ -229,9 +229,17 @@ impl<'a> Decoder<'a> {
                         self.finish_paragraph();
                     }
                 }
-                0x83 => self.push("    "),          // tab
-                0x89 => self.link = None,           // end of hotspot
-                0x8C => self.push("-"),             // non-breaking hyphen
+                0x83 => self.push("    "), // tab
+                0x89 => self.link = None,  // end of hotspot
+                0x8C => {
+                    // An optional hyphen. Its "-" is already at the end of the text before it, as
+                    // Quin Gillespie's libhlp (github.com/accessware/libhlp) found, and the original
+                    // viewer shows it only where it ends a line. Lines here break only at spaces, so
+                    // leave it out: "ac-" 0x8C "complice" reads "accomplice".
+                    if let Some(text) = self.para.spans.last_mut().map(|s| &mut s.text).filter(|t| t.ends_with('-')) {
+                        text.pop();
+                    }
+                }
                 0xE3 => self.link = Some(c.u32()?), // start of hotspot (cross-reference) and its target
                 _ => return err("unknown formatting command"),
             }
@@ -298,5 +306,26 @@ impl<'a> Decoder<'a> {
         self.para.first_indent = first_indent;
         self.para.table_row = true;
         self.finish_paragraph();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A record whose text is split by an optional hyphen (0x8C), as in "ac-" 0x8C "complice".
+    #[test]
+    fn optional_hyphen_is_left_out() {
+        let commands = [
+            0x00, 0x80, // topic size 0
+            0x00, // text length 0
+            0, 0, 0, 0, 0, 0,    // paragraph settings: none
+            0x8C, // optional hyphen
+            0xFF, // end of the command list
+        ];
+        let mut out = Vec::new();
+        decode(&commands, b"ac-\0complice, self-made\0", false, &mut out, None);
+        let text: String = out.iter().flat_map(|p| &p.spans).map(|s| s.text.as_str()).collect();
+        assert_eq!(text, "accomplice, self-made");
     }
 }
