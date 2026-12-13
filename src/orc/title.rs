@@ -847,9 +847,6 @@ mod tests {
         text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
     }
 
-    /// Checksums everything read from OBJ.aaa and CNT.IDX, so any change to the decoded text,
-    /// fonts or contents fails here. The text is in the dump format used to compare releases
-    /// since 1.0.0.
     /// A damaged file's record can start anywhere in its block, even past the end of the block's
     /// text. Reading the stream there is an error or nothing, never a panic.
     #[test]
@@ -869,7 +866,6 @@ mod tests {
         let path = std::env::temp_dir().join(format!("orc-tui-blocks-{}", std::process::id()));
         std::fs::write(&path, &topic).expect("write blocks");
         let file = std::fs::File::open(&path).expect("open blocks");
-        let _ = std::fs::remove_file(&path);
         let mut blocks = Blocks::new(&file, 0, topic.len(), true).expect("blocks");
         let pos = |block: usize, off: usize| i32::try_from(block * BLOCK_SPAN + off).expect("position");
 
@@ -886,8 +882,15 @@ mod tests {
         // And a record past the last block's text is past the end of the stream.
         let last = blocks.position(pos(23, BLOCK_SPAN - 100)).expect("block 23");
         assert!(blocks.get(last..last + 21).expect("no error").is_none());
+        // Windows can't delete a file that's open.
+        drop(blocks);
+        drop(file);
+        let _ = std::fs::remove_file(&path);
     }
 
+    /// Checksums everything read from OBJ.aaa and CNT.IDX, so any change to the decoded text,
+    /// fonts or contents fails here. The text is in the dump format used to compare releases
+    /// since 1.0.0.
     #[test]
     #[ignore]
     fn the_whole_cd_decodes_unchanged() {
