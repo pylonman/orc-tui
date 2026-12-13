@@ -36,8 +36,8 @@ fn expand_home(input: &str) -> PathBuf {
     }
 }
 
-/// Opens OBJ.aaa and CNT.IDX in a folder typed by the user.
-fn open_data(input: &str) -> Result<(Title, TitleLocation), String> {
+/// Opens OBJ.aaa and CNT.IDX in a folder typed by the user, in reduced memory mode if `reduced`.
+fn open_data(input: &str, reduced: bool) -> Result<(Title, TitleLocation), String> {
     if input.trim().is_empty() {
         return Err("Type the folder that contains OBJ.aaa and CNT.IDX".into());
     }
@@ -45,7 +45,7 @@ fn open_data(input: &str) -> Result<(Title, TitleLocation), String> {
     // In full, so the folder remembered still points here when started from another folder.
     let path = std::path::absolute(&path).unwrap_or(path);
     let loc = orc::locate_title(&path).ok_or_else(|| format!("No OBJ.aaa / CNT.IDX found in {}", display_path(&path)))?;
-    let title = Title::open(&loc.title).map_err(|e| format!("Couldn't read {}: {e}", display_path(&loc.title)))?;
+    let title = Title::open(&loc.title, reduced).map_err(|e| format!("Couldn't read {}: {e}", display_path(&loc.title)))?;
     Ok((title, loc))
 }
 
@@ -108,7 +108,7 @@ impl Browser<'_> {
                 self.save_place();
                 self.copy_cd = true;
             }
-            KeyCode::Enter => match open_data(&input.text) {
+            KeyCode::Enter => match open_data(&input.text, self.prefs.reduced_memory) {
                 Ok(data) => {
                     // This browser is dropped on the switch, so write down the reading place now.
                     self.save_place();
@@ -132,7 +132,7 @@ impl Browser<'_> {
     /// (saying why it failed).
     pub(super) fn copy_the_cd(&mut self, terminal: &mut DefaultTerminal) -> io::Result<Option<(Title, TitleLocation)>> {
         let copied = match orc::locate_title(&self.data_path) {
-            Some(from) => copy_screen(terminal, self.prefs.current_theme(), &from)?,
+            Some(from) => copy_screen(terminal, self.prefs.current_theme(), &from, self.prefs.reduced_memory)?,
             None => Copied::Failed(format!("No OBJ.aaa / CNT.IDX found in {} any more", self.data_folder)),
         };
         Ok(match copied {
@@ -514,33 +514,36 @@ impl LocateScreen {
     }
 }
 
-/// Opens the data in `folder`, saying so on `screen` first: reading a CD that has just been put in
-/// can take a few seconds.
+/// Opens the data in `folder` (in reduced memory mode if `reduced`), saying so on `screen` first:
+/// reading a CD that has just been put in can take a few seconds.
 fn open_showing(
     terminal: &mut DefaultTerminal,
     screen: &mut LocateScreen,
     theme: &Theme,
     folder: &str,
+    reduced: bool,
 ) -> io::Result<Result<(Title, TitleLocation), String>> {
     screen.opening = Some(display_path(&expand_home(folder)));
     terminal.draw(|f| screen.render(f, theme))?;
     screen.opening = None;
-    Ok(open_data(folder))
+    Ok(open_data(folder, reduced))
 }
 
-/// Copies the CD in `cd` to this computer on the copy screen and returns the copy, opened; or, if
-/// it's cancelled or fails, nothing (saying why on `screen`).
+/// Copies the CD in `cd` to this computer on the copy screen and returns the copy, opened (in
+/// reduced memory mode if `reduced`); or, if it's cancelled or fails, nothing (saying why on
+/// `screen`).
 fn copy_cd(
     terminal: &mut DefaultTerminal,
     theme: &Theme,
     screen: &mut LocateScreen,
     cd: &Path,
+    reduced: bool,
 ) -> io::Result<Option<(Title, TitleLocation)>> {
     let Some(from) = orc::locate_title(cd) else {
         screen.message = Some(format!("No OBJ.aaa / CNT.IDX found in {} any more", display_path(cd)));
         return Ok(None);
     };
-    Ok(match copy_screen(terminal, theme, &from)? {
+    Ok(match copy_screen(terminal, theme, &from, reduced)? {
         Copied::Done(data) => Some(*data),
         Copied::Cancelled => None,
         Copied::Failed(why) => {
@@ -557,6 +560,7 @@ fn copy_cd(
 pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &Settings) -> io::Result<Option<(Title, TitleLocation)>> {
     let prefs = Prefs::load(settings);
     let theme = prefs.current_theme();
+    let reduced = prefs.reduced_memory;
     let mut screen = LocateScreen::new(settings);
     let saved = settings.data_folder().map(str::to_owned);
     let saved_there = |saved: &Option<String>| saved.as_deref().is_some_and(|s| orc::locate_title(&expand_home(s)).is_some());
@@ -570,7 +574,7 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &Settings)
             let there = saved_there(&saved);
             // Not while a folder is being typed, which would be cut off.
             if there && !was_there && !screen.typed {
-                if let Ok(data) = open_showing(terminal, &mut screen, theme, saved.as_deref().unwrap_or_default())? {
+                if let Ok(data) = open_showing(terminal, &mut screen, theme, saved.as_deref().unwrap_or_default(), reduced)? {
                     return Ok(Some(data));
                 }
                 redraw = true;
@@ -596,12 +600,12 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &Settings)
         redraw = true;
         match action {
             Action::Quit => return Ok(None),
-            Action::Open(folder) => match open_showing(terminal, &mut screen, theme, &folder)? {
+            Action::Open(folder) => match open_showing(terminal, &mut screen, theme, &folder, reduced)? {
                 Ok(data) => return Ok(Some(data)),
                 Err(msg) => screen.message = Some(msg),
             },
             Action::Copy(cd) => {
-                if let Some(data) = copy_cd(terminal, theme, &mut screen, &cd)? {
+                if let Some(data) = copy_cd(terminal, theme, &mut screen, &cd, reduced)? {
                     return Ok(Some(data));
                 }
             }
@@ -618,12 +622,12 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &Settings)
                 // Mounted: read or copy it straight away if it's the ORC CD; if not, the CD row says so.
                 if let Some(cd) = screen.cd.clone() {
                     if then_copy {
-                        if let Some(data) = copy_cd(terminal, theme, &mut screen, &cd)? {
+                        if let Some(data) = copy_cd(terminal, theme, &mut screen, &cd, reduced)? {
                             return Ok(Some(data));
                         }
                         continue;
                     }
-                    match open_showing(terminal, &mut screen, theme, &cd.to_string_lossy())? {
+                    match open_showing(terminal, &mut screen, theme, &cd.to_string_lossy(), reduced)? {
                         Ok(data) => return Ok(Some(data)),
                         Err(msg) => screen.message = Some(msg),
                     }

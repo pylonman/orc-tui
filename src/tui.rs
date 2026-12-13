@@ -203,6 +203,8 @@ impl<'a> Browser<'a> {
             let chapter = title.topic(place.topic).map(chapter_label).unwrap_or_default();
             b.status = Some(Status::info(format!("Press l to return to {} — {}", b.label_for(&place.book), chapter)));
         }
+        // The title is opened in reduced memory mode when it's chosen (`Title::open`), which this
+        // leaves as it is; one opened otherwise (in tests) is switched.
         if b.prefs.reduced_memory {
             if let Err(e) = title.set_reduced(true) {
                 b.read_failed(e);
@@ -409,11 +411,12 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
     // Read once. The locate screen and then each browser change and save them, and a browser
     // hands them back when it ends.
     let mut settings = Settings::load();
+    let reduced = Prefs::load(&settings).reduced_memory;
     // Data on a CD is offered on the locate screen rather than opened, unless it was chosen before.
     let discs = orc::disc_folders();
     let found = data_search_folders(&settings).filter(|(f, source)| source.is_none() || !on_disc(f, &discs)).find_map(|(f, source)| {
         let loc = orc::locate_title(&f)?;
-        Some((Title::open(&loc.title).ok()?, loc, source))
+        Some((Title::open(&loc.title, reduced).ok()?, loc, source))
     });
     // Found by searching rather than in the folder chosen before: remember it, and say where.
     let mut found_by = None;
@@ -808,7 +811,7 @@ mod tests_with_data {
         std::fs::create_dir_all(&dir).expect("temp folder");
         let copy = dir.join("OBJ.aaa");
         std::fs::copy(&loc.title, &copy).expect("copy OBJ.aaa");
-        let title = Title::open(&copy).expect("open the copy");
+        let title = Title::open(&copy, false).expect("open the copy");
         let mut b = Browser::new(&title, &copy, orc::load_library(&loc, &title), Settings::default());
         for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter] {
             b.on_key(key(c));
@@ -835,7 +838,7 @@ mod tests_with_data {
         // Deleted, with the text in memory: reduced memory can't be turned on, and reading goes on.
         let copy2 = dir.join("copy2.aaa");
         std::fs::copy(&loc.title, &copy2).expect("copy again");
-        let title2 = Title::open(&copy2).expect("open the second copy");
+        let title2 = Title::open(&copy2, false).expect("open the second copy");
         std::fs::remove_file(&copy2).expect("delete");
         let mut b2 = Browser::new(&title2, &copy2, Vec::new(), Settings::default());
         b2.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory), top: 0 });
