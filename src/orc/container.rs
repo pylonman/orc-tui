@@ -122,11 +122,17 @@ impl DataFile {
         self.read_at(at, len)
     }
 
-    /// Where an internal file's payload is in the file, and its length.
+    /// Where an internal file's payload is in the file, and its length, which a damaged header can't
+    /// put past the end of the file.
     pub fn data_range(&mut self, name: &str) -> Result<(u64, u64)> {
         let off = self.offset_of(name)?;
         let header = self.read_at(u64::from(off), 9)?;
-        Ok((u64::from(off) + 9, u64::from(u32_at(&header, 4))))
+        // Both from u32s, so this can't overflow.
+        let (at, len) = (u64::from(off) + 9, u64::from(u32_at(&header, 4)));
+        if at + len > self.file_size {
+            return err("read past end of file");
+        }
+        Ok((at, len))
     }
 
     /// The open file, to read from with `read_exact_at`.

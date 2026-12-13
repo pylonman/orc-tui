@@ -331,9 +331,13 @@ impl<'a> Blocks<'a> {
     }
 
     /// The stream in `range`, decompressing as far as its end; nothing if the stream ends first.
-    /// Positions before what was dropped (`forget_before`) aren't asked for: records only link
-    /// forward.
+    /// Records only link forward, but a damaged file's can start past the end of their block's
+    /// text, and the next block's first record is then before what was dropped (`forget_before`):
+    /// an error.
     fn get(&mut self, range: Range<usize>) -> Result<Option<&[u8]>> {
+        if range.start < self.base {
+            return err("corrupt topic record");
+        }
         while self.base + self.bytes.len() < range.end {
             if !self.read_block()? {
                 return Ok(None);
@@ -343,10 +347,12 @@ impl<'a> Blocks<'a> {
     }
 
     /// Drops the stream before `pos` when it isn't kept, once enough has built up to be worth it.
+    /// A damaged file's `pos` can be past what's decompressed, or before what was dropped.
     fn forget_before(&mut self, pos: usize) {
-        if self.check.is_some() && pos - self.base > Self::FORGET_AFTER {
-            self.bytes.drain(..pos - self.base);
-            self.base = pos;
+        let drop = pos.saturating_sub(self.base).min(self.bytes.len());
+        if self.check.is_some() && drop > Self::FORGET_AFTER {
+            self.bytes.drain(..drop);
+            self.base += drop;
         }
     }
 
@@ -818,7 +824,7 @@ impl Title {
 
 #[cfg(test)]
 mod tests {
-    use super::{block_hash, Content, Title, BLOCK_SIZE};
+    use super::{block_hash, Blocks, Content, Title, BLOCK_SIZE, BLOCK_SPAN};
     use crate::orc::container::DataFile;
     use crate::orc::{load_library, test_data, LibraryEntry, Paragraph};
     use std::fmt::Write as _;
@@ -844,6 +850,44 @@ mod tests {
     /// Checksums everything read from OBJ.aaa and CNT.IDX, so any change to the decoded text,
     /// fonts or contents fails here. The text is in the dump format used to compare releases
     /// since 1.0.0.
+    /// A damaged file's record can start anywhere in its block, even past the end of the block's
+    /// text. Reading the stream there is an error or nothing, never a panic.
+    #[test]
+    fn blocks_survive_positions_a_damaged_file_gives() {
+        // 24 blocks of literals only: a 12-byte header, then flag bytes of 0, each followed by 8
+        // literal bytes. Each decompresses to well under BLOCK_SPAN.
+        let mut topic = Vec::new();
+        for b in 0..24u8 {
+            let mut block = vec![0u8; 12];
+            while block.len() + 9 <= BLOCK_SIZE {
+                block.push(0);
+                block.extend([b; 8]);
+            }
+            block.resize(BLOCK_SIZE, 0);
+            topic.extend(block);
+        }
+        let path = std::env::temp_dir().join(format!("orc-tui-blocks-{}", std::process::id()));
+        std::fs::write(&path, &topic).expect("write blocks");
+        let file = std::fs::File::open(&path).expect("open blocks");
+        let _ = std::fs::remove_file(&path);
+        let mut blocks = Blocks::new(&file, 0, topic.len(), true).expect("blocks");
+        let pos = |block: usize, off: usize| i32::try_from(block * BLOCK_SPAN + off).expect("position");
+
+        // A record near the end of block 20's span: past all that's decompressed so far.
+        let far = blocks.position(pos(20, BLOCK_SPAN - 100)).expect("block 20");
+        assert!(far > blocks.base + blocks.bytes.len());
+        blocks.forget_before(far);
+        assert!(blocks.base > Blocks::FORGET_AFTER, "dropped what was decompressed");
+        // The next block's first record is then before what was dropped.
+        let back = blocks.position(pos(19, 12)).expect("block 19");
+        assert!(back < blocks.base);
+        blocks.forget_before(back);
+        assert!(blocks.get(back..back + 21).is_err());
+        // And a record past the last block's text is past the end of the stream.
+        let last = blocks.position(pos(23, BLOCK_SPAN - 100)).expect("block 23");
+        assert!(blocks.get(last..last + 21).expect("no error").is_none());
+    }
+
     #[test]
     #[ignore]
     fn the_whole_cd_decodes_unchanged() {
