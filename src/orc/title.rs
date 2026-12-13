@@ -71,24 +71,40 @@ pub struct Group {
     pub last: i32,
 }
 
-/// Where a text record's text starts, in the text offsets that |CONTEXT's links lead to.
-struct TextOffset {
-    /// See the module notes.
-    offset: u32,
-    /// The record: indexes into `Title::topic_records` and that topic's records.
-    topic: u32,
-    record: u32,
+/// A text record (0x20) or table row (0x23): where its parts are in the stream, which `load_topics`
+/// has checked. u32s, as the stream's length fits one: 16 bytes rather than 48, for the CD's 28,982.
+#[derive(Clone, Copy)]
+struct Record {
+    /// Where LinkData1 starts, after the 21-byte header: paragraph attributes and formatting
+    /// commands, which run to `text`.
+    start: u32,
+    /// Where LinkData2 starts: the text, phrase-compressed, which runs to `end`.
+    text: u32,
+    end: u32,
+    /// The text's length once expanded, with `TABLE_ROW` set for a table row. The length is read as
+    /// a non-negative i32, so it never uses that bit.
+    text_len: u32,
 }
 
-/// A text record (0x20) or table row (0x23). `load_topics` has checked that both ranges are
-/// inside the stream.
-struct Record {
-    /// LinkData1 after the 21-byte header: paragraph attributes and formatting commands.
-    commands: Range<usize>,
-    /// LinkData2: the text, phrase-compressed, and its length once expanded.
-    text: Range<usize>,
-    text_len: usize,
-    table: bool,
+const TABLE_ROW: u32 = 1 << 31;
+const _: () = assert!(std::mem::size_of::<Record>() == 16);
+
+impl Record {
+    fn commands(&self) -> Range<usize> {
+        self.start as usize..self.text as usize
+    }
+
+    fn text(&self) -> Range<usize> {
+        self.text as usize..self.end as usize
+    }
+
+    fn text_len(&self) -> usize {
+        (self.text_len & !TABLE_ROW) as usize
+    }
+
+    fn table(&self) -> bool {
+        self.text_len & TABLE_ROW != 0
+    }
 }
 
 pub struct Title {
@@ -113,10 +129,13 @@ pub struct Title {
     topics: Vec<Topic>,
     /// Topic number -> index into `topics`.
     topic_index: HashMap<i32, usize>,
-    /// Each topic's text records, parallel to `topics`.
-    topic_records: Vec<Vec<Record>>,
-    /// Where each text record starts, in stream order.
-    text_offsets: Vec<TextOffset>,
+    /// Every topic's text records, in stream order: topic k's (indexing `topics`) are
+    /// `records[topic_start[k]..topic_start[k + 1]]` (`topic_records`).
+    records: Vec<Record>,
+    topic_start: Vec<u32>,
+    /// Where each record's text starts, in the text offsets that |CONTEXT's links lead to (see the
+    /// module notes): parallel to `records`, so in stream order.
+    text_offsets: Vec<u32>,
     /// |CONTEXT: link target -> text offset.
     links: BTreeMap<u32, u32>,
     groups: Vec<Group>,
@@ -413,7 +432,8 @@ impl Title {
             topic_size: 0,
             topics: Vec::new(),
             topic_index: HashMap::new(),
-            topic_records: Vec::new(),
+            records: Vec::new(),
+            topic_start: Vec::new(),
             text_offsets: Vec::new(),
             links: BTreeMap::new(),
             groups: Vec::new(),
@@ -569,20 +589,17 @@ impl Title {
                 let len = title.iter().position(|&b| b == 0).unwrap_or(title.len());
                 self.topic_index.insert(number, self.topics.len());
                 self.topics.push(Topic { number, title: cp1252_to_string(&title[..len]) });
-                self.topic_records.push(Vec::new());
+                self.topic_start.push(self.records.len() as u32);
             } else if kind == 0x20 || kind == 0x23 {
-                let topics = self.topic_records.len();
-                if let Some(records) = self.topic_records.last_mut() {
+                // Only records after a topic header belong to a topic.
+                if !self.topic_start.is_empty() {
                     // The CD's largest count is 15,054.
                     debug_assert!(text_count <= 0x7FFF, "text offset {text_count} overflows its 15 bits");
-                    let offset = (block << 15 | text_count) as u32;
-                    self.text_offsets.push(TextOffset { offset, topic: (topics - 1) as u32, record: records.len() as u32 });
-                    records.push(Record {
-                        commands: at + 21..at + commands_end,
-                        text: at + commands_end..at + size,
-                        text_len,
-                        table: kind == 0x23,
-                    });
+                    self.text_offsets.push((block << 15 | text_count) as u32);
+                    let pos = |p: usize| u32::try_from(p).map_err(|_| Error("|TOPIC too large".into()));
+                    // A non-negative i32, so it fits beside TABLE_ROW.
+                    let len = text_len as u32 | if kind == 0x23 { TABLE_ROW } else { 0 };
+                    self.records.push(Record { start: pos(at + 21)?, text: pos(at + commands_end)?, end: pos(at + size)?, text_len: len });
                 }
                 text_count += text_len;
             }
@@ -591,6 +608,11 @@ impl Title {
             }
             pos = next;
         }
+        self.topic_start.push(self.records.len() as u32);
+        // Grown by doubling: drop the room left over.
+        self.records.shrink_to_fit();
+        self.topic_start.shrink_to_fit();
+        self.text_offsets.shrink_to_fit();
         // Blocks after the last record still count, for their place in the stream.
         stream.read_all()?;
         let (block_start, kept) = stream.finish()?;
@@ -690,7 +712,7 @@ impl Title {
     /// be read or has changed since it was opened.
     pub fn text(&self, topic_number: i32) -> Result<Vec<Paragraph>> {
         let Some(&i) = self.topic_index.get(&topic_number) else { return Ok(Vec::new()) };
-        let records = &self.topic_records[i];
+        let records = self.topic_records(i);
         let chunk = self.chunk(records)?;
         let (mut out, mut text) = (Vec::with_capacity(records.len()), Vec::new());
         for rec in records {
@@ -703,12 +725,15 @@ impl Title {
     /// `text` does.
     pub fn link_target(&self, link: u32) -> Result<Option<LinkTarget>> {
         let Some(&at) = self.links.get(&link) else { return Ok(None) };
-        let Some(i) = self.text_offsets.partition_point(|t| t.offset <= at).checked_sub(1) else { return Ok(None) };
-        let TextOffset { offset: start, topic, record } = self.text_offsets[i];
-        let (topic, record) = (topic as usize, record as usize);
-        let records = &self.topic_records[topic];
+        let Some(i) = self.text_offsets.partition_point(|&t| t <= at).checked_sub(1) else { return Ok(None) };
+        let start = self.text_offsets[i];
+        // The topic record i belongs to: the last to start at or before it, which passes over topics
+        // with no records (they start where the next one does).
+        let topic = self.topic_start.partition_point(|&s| s as usize <= i) - 1;
+        let first = self.topic_start[topic] as usize;
+        let (records, record) = (&self.records[first..self.topic_start[topic + 1] as usize], i - first);
         let offset = (at - start) as usize;
-        if start >> 15 != at >> 15 || offset > records[record].text_len {
+        if start >> 15 != at >> 15 || offset > records[record].text_len() {
             return Ok(None);
         }
         let chunk = self.chunk(&records[..=record])?;
@@ -731,8 +756,13 @@ impl Title {
         out: &mut Vec<Paragraph>,
         mark: Option<usize>,
     ) -> Option<(usize, usize)> {
-        self.unphrase(chunk.get(&rec.text), rec.text_len, text);
-        record::decode(chunk.get(&rec.commands), text, rec.table, out, mark)
+        self.unphrase(chunk.get(&rec.text()), rec.text_len(), text);
+        record::decode(chunk.get(&rec.commands()), text, rec.table(), out, mark)
+    }
+
+    /// Topic `i`'s (indexing `topics`) text records.
+    fn topic_records(&self, i: usize) -> &[Record] {
+        &self.records[self.topic_start[i] as usize..self.topic_start[i + 1] as usize]
     }
 
     /// Whether reduced memory mode is on (`set_reduced`).
@@ -780,7 +810,7 @@ impl Title {
                 let (Some(first), Some(last)) = (records.first(), records.last()) else {
                     return Ok(Chunk::Read { bytes: Vec::new(), base: 0 });
                 };
-                let (start, end) = (first.commands.start, last.text.end);
+                let (start, end) = (first.start as usize, last.end as usize);
                 // Records with no bytes at all: nothing to read.
                 if start >= end {
                     return Ok(Chunk::Read { bytes: Vec::new(), base: start });
@@ -1006,12 +1036,10 @@ mod tests {
         let lean = Title::open(&loc.title, true).expect("open in reduced memory mode");
         assert!(lean.reduced());
         assert_eq!((&lean.block_start, lean.topic_size), (&title.block_start, title.topic_size));
-        let records = |t: &Title| -> Vec<_> {
-            t.topic_records.iter().flatten().map(|r| (r.commands.clone(), r.text.clone(), r.text_len, r.table)).collect()
-        };
+        let records = |t: &Title| -> Vec<_> { t.records.iter().map(|r| (r.commands(), r.text(), r.text_len(), r.table())).collect() };
         assert!(records(&lean) == records(&title), "the same records");
-        let offsets = |t: &Title| -> Vec<_> { t.text_offsets.iter().map(|o| (o.offset, o.topic, o.record)).collect() };
-        assert!(offsets(&lean) == offsets(&title), "the same text offsets");
+        assert!(lean.topic_start == title.topic_start, "the same topics' records");
+        assert!(lean.text_offsets == title.text_offsets, "the same text offsets");
         assert!(lean.topics.iter().map(|t| (t.number, &t.title)).eq(title.topics.iter().map(|t| (t.number, &t.title))));
         let Content::Memory(stream) = &*title.content.read().expect("lock") else { panic!("the stream") };
         let Content::File { check, .. } = &*lean.content.read().expect("lock") else { panic!("reduced") };
@@ -1034,10 +1062,10 @@ mod tests {
         let title = Title::open(&copy, false).expect("open");
         title.set_reduced(true).expect("reduced memory mode");
         // The chapter with the most records, and where its first block is in the file.
-        let i = (0..title.topics.len()).max_by_key(|&i| title.topic_records[i].len()).expect("topics");
+        let i = (0..title.topics.len()).max_by_key(|&i| title.topic_records(i).len()).expect("topics");
         let number = title.topics[i].number;
         assert!(!title.text(number).expect("reads before the change").is_empty());
-        let block = title.block_of(title.topic_records[i][0].commands.start);
+        let block = title.block_of(title.topic_records(i)[0].start as usize);
         let (topic_at, _) = DataFile::open(&copy).and_then(|mut d| d.data_range("|TOPIC")).expect("|TOPIC");
         let at = topic_at + (block * BLOCK_SIZE) as u64 + 100;
         let mut file = std::fs::OpenOptions::new().write(true).open(&copy).expect("open to write");
