@@ -19,3 +19,11 @@ jobs:
         if: runner.os == 'Linux'
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
+      # The Linux release is built for musl, with mimalloc and the settings in src/allocator.rs.
+      - name: Test the musl build
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo test --locked --target x86_64-unknown-linux-musl
+          cargo clippy --locked --all-targets --target x86_64-unknown-linux-musl -- -D warnings

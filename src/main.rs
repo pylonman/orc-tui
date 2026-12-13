@@ -15,11 +15,8 @@
 //! both the original OBJ.aaa (with its 432 MB SPACEFILE.XYZ padding) and copies with the padding
 //! stripped off the end, which is how it copies the CD by default (see `copy.rs`).
 
-// See the mimalloc dependency in Cargo.toml.
 #[cfg(target_env = "musl")]
-#[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
+mod allocator;
 mod bookmarks;
 mod copy;
 mod layout;
@@ -37,6 +34,8 @@ fn help() {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_env = "musl")]
+    allocator::configure();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
