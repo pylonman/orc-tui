@@ -19,6 +19,8 @@
 //! counted. `link_target` turns one into a paragraph and character.
 
 use super::container::{err, i16_at, i32_at, u16_at, u32_at, DataFile, Error, Result};
+use super::cp1252::cp1252_to_string;
+use super::model::Paragraph;
 use super::record;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -32,43 +34,6 @@ pub struct FontInfo {
     pub r: u8,
     pub g: u8,
     pub b: u8,
-}
-
-/// A run of text in one font. '\n' marks a forced line break.
-#[derive(Clone)]
-pub struct Span {
-    pub text: String,
-    pub font: u16,
-    /// Inside a hotspot (cross-reference): its target, which `Title::link_target` looks up.
-    pub link: Option<u32>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub enum Align {
-    #[default]
-    Left,
-    Center,
-    Right,
-}
-
-#[derive(Clone, Default)]
-pub struct Paragraph {
-    pub spans: Vec<Span>,
-    pub align: Align,
-    /// In the title's units (360 = 1/4 inch).
-    pub left_indent: i32,
-    /// Extra indent of the first line, may be negative.
-    pub first_indent: i32,
-    pub space_above: i32,
-    /// Table cells joined into one row.
-    pub table_row: bool,
-}
-
-impl Paragraph {
-    /// True if the paragraph has no text but spaces and line breaks.
-    pub fn is_blank(&self) -> bool {
-        self.spans.iter().all(|s| s.text.bytes().all(|b| b == b' ' || b == b'\n'))
-    }
 }
 
 pub struct Topic {
@@ -140,47 +105,6 @@ pub struct Title {
 
 /// `unphrase` copies phrases this long or shorter (all but 29 of the CD's 1,791) as this many bytes.
 const PHRASE_COPY: usize = 16;
-
-/// Windows-1252 to UTF-8.
-pub fn cp1252_to_string(bytes: &[u8]) -> String {
-    let mut s = String::new();
-    push_cp1252(&mut s, bytes);
-    s
-}
-
-/// Appends Windows-1252 `bytes` to `out` as UTF-8.
-pub(super) fn push_cp1252(out: &mut String, bytes: &[u8]) {
-    // 0x80-0x9F differ from Latin-1; 0 marks the five undefined positions.
-    const HIGH: [u16; 32] = [
-        0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019,
-        0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
-    ];
-    // Text is mostly ASCII, which is the same in UTF-8: copy each run of it at once, and the whole
-    // text if it is all ASCII, as it usually is.
-    if bytes.is_ascii() {
-        out.push_str(std::str::from_utf8(bytes).unwrap_or_default());
-        return;
-    }
-    out.reserve(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let start = i;
-        i += bytes[i..].iter().position(|&b| b >= 0x80).unwrap_or(bytes.len() - i);
-        if i > start {
-            out.push_str(std::str::from_utf8(&bytes[start..i]).unwrap_or_default());
-        }
-        if let Some(&c) = bytes.get(i) {
-            i += 1;
-            out.push(match c {
-                0x80..=0x9F => match HIGH[usize::from(c - 0x80)] {
-                    0 => '\u{FFFD}',
-                    v => char::from_u32(u32::from(v)).unwrap_or('\u{FFFD}'),
-                },
-                _ => char::from(c),
-            });
-        }
-    }
-}
 
 /// Zeck LZ77, as used for topic blocks and the phrase table. Flag bytes are read LSB first; a
 /// set bit is a 2-byte back-reference (12-bit distance - 1, 4-bit length - 3).

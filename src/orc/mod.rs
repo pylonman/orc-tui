@@ -1,12 +1,16 @@
 //! Reading the Objectivism Research CD-ROM's data files.
 //! - OBJ.aaa is a MediaView "title": a container of internal files (`container`). `title` loads
-//!   its phrases, fonts, books and topics; `record` decodes one paragraph or table row.
+//!   its phrases, fonts, books and topics; `record` decodes one paragraph or table row into the
+//!   types in `model`.
 //! - CNT.IDX is the table of contents (`contents`).
 //! - `find_files` finds the two files: in folders, install folders and on CDs.
+//! - Their text is Windows-1252, converted to UTF-8 by `cp1252`.
 
 mod container;
 mod contents;
+mod cp1252;
 mod find_files;
+mod model;
 mod record;
 mod title;
 
@@ -14,7 +18,8 @@ pub use contents::{books, load_library, LibraryEntry};
 pub use find_files::{
     cds_need_restart, default_search_folders, disc_folders, locate_title, mount_disc, unmounted_discs, Setup, Source, TitleLocation,
 };
-pub use title::{Align, Paragraph, Span, Title, Topic};
+pub use model::{Align, Paragraph, Span};
+pub use title::{Title, Topic};
 
 /// The internal file at the end of the CD's OBJ.aaa: 432 MB of filler that only pads out the CD.
 const FILLER: &str = "SPACEFILE.XYZ";
