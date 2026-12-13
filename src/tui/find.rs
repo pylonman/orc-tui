@@ -306,7 +306,10 @@ impl Browser<'_> {
             self.find.message = Some("Nothing is ticked to search in".into());
             return;
         }
-        let (hits, truncated) = search::search(self.title, &targets, &p.query.text, p.opts);
+        let (hits, truncated) = match search::search(self.title, &targets, &p.query.text, p.opts) {
+            Ok(found) => found,
+            Err(e) => return self.read_failed(e),
+        };
         if hits.is_empty() {
             self.find.message = Some("No matches".into());
             return;

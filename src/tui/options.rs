@@ -38,6 +38,9 @@ pub(super) struct Prefs {
     /// Faint lines marking the edges of the reading column.
     pub(super) ruler: bool,
     pub(super) hide_page_markers: bool,
+    /// Read chapters from OBJ.aaa as they're needed rather than keeping all the text in memory
+    /// (`Title::set_reduced`).
+    pub(super) reduced_memory: bool,
 }
 
 impl Prefs {
@@ -63,6 +66,7 @@ impl Prefs {
             double_spacing: settings.get("ui.line_spacing") == Some("double"),
             ruler: settings.get("ui.ruler") == Some("true"),
             hide_page_markers: settings.get("ui.hide_page_markers") == Some("true"),
+            reduced_memory: settings.get("ui.reduced_memory") == Some("true"),
         }
     }
 
@@ -74,6 +78,7 @@ impl Prefs {
         settings.set("ui.line_spacing", if self.double_spacing { "double" } else { "single" });
         settings.set("ui.ruler", flag(self.ruler));
         settings.set("ui.hide_page_markers", flag(self.hide_page_markers));
+        settings.set("ui.reduced_memory", flag(self.reduced_memory));
     }
 
     pub(super) fn current_theme(&self) -> &Theme {
@@ -89,13 +94,14 @@ pub(super) enum Opt {
     LineSpacing,
     Ruler,
     HidePageMarkers,
+    ReducedMemory,
     DataFolder,
     About,
 }
 
 /// The options menu, in display order.
-pub(super) const OPTIONS: [Opt; 7] =
-    [Opt::Theme, Opt::TextWidth, Opt::LineSpacing, Opt::Ruler, Opt::HidePageMarkers, Opt::DataFolder, Opt::About];
+pub(super) const OPTIONS: [Opt; 8] =
+    [Opt::Theme, Opt::TextWidth, Opt::LineSpacing, Opt::Ruler, Opt::HidePageMarkers, Opt::ReducedMemory, Opt::DataFolder, Opt::About];
 
 pub(super) fn option_index(o: Opt) -> usize {
     OPTIONS.iter().position(|&x| x == o).unwrap_or(0)
@@ -128,6 +134,7 @@ impl Browser<'_> {
                 }
                 Opt::Ruler => format!(" [{}] Visual ruler", check(self.prefs.ruler)),
                 Opt::HidePageMarkers => format!(" [{}] Hide page markers", check(self.prefs.hide_page_markers)),
+                Opt::ReducedMemory => format!(" [{}] Reduced memory", check(self.prefs.reduced_memory)),
                 Opt::DataFolder => {
                     let shown = cut_end(&self.data_folder, width.saturating_sub(16).max(1));
                     spread(" Data folder", &format!("{shown} › "))
@@ -217,6 +224,7 @@ impl Browser<'_> {
             Opt::LineSpacing if activate || left || right => self.toggle_line_spacing(),
             Opt::Ruler if activate || left || right => self.toggle_ruler(),
             Opt::HidePageMarkers if activate || left || right => self.toggle_page_markers(),
+            Opt::ReducedMemory if activate || left || right => self.toggle_reduced_memory(),
             Opt::DataFolder if activate || right => {
                 let on_cd = super::locate::on_disc(&self.data_path, &crate::orc::disc_folders());
                 self.overlay = Some(Overlay::DataFolder { input: TextInput::new(&self.data_folder), message: None, on_cd });
@@ -269,6 +277,23 @@ impl Browser<'_> {
         self.prefs.ruler = !self.prefs.ruler;
         self.save_prefs();
     }
+
+    /// Turns reduced memory mode on or off, at once, and saves the choice. If OBJ.aaa can't be
+    /// read, the data-lost window says so.
+    fn toggle_reduced_memory(&mut self) {
+        self.prefs.reduced_memory = !self.prefs.reduced_memory;
+        self.save_prefs();
+        if let Err(e) = self.title.set_reduced(self.prefs.reduced_memory) {
+            return self.read_failed(e);
+        }
+        if self.status.is_none() {
+            self.status = Some(Status::info(if self.prefs.reduced_memory {
+                "Reduced memory: chapters are read from OBJ.aaa as they're opened"
+            } else {
+                "Reduced memory off: all the text is kept in memory"
+            }));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -296,11 +321,13 @@ mod tests {
         settings.set("ui.colors", "256");
         let mut prefs = Prefs::load(&settings);
         let (theme, text_width) = (prefs.themes.len() - 1, TEXT_WIDTHS.len() - 1);
-        (prefs.theme, prefs.text_width, prefs.double_spacing, prefs.ruler, prefs.hide_page_markers) = (theme, text_width, true, true, true);
+        (prefs.theme, prefs.text_width, prefs.double_spacing, prefs.ruler, prefs.hide_page_markers, prefs.reduced_memory) =
+            (theme, text_width, true, true, true, true);
         prefs.store(&mut settings);
         let loaded = Prefs::load(&settings);
         assert_eq!((loaded.theme, loaded.text_width), (theme, text_width));
-        assert!(loaded.double_spacing && loaded.ruler && loaded.hide_page_markers);
+        assert!(loaded.double_spacing && loaded.ruler && loaded.hide_page_markers && loaded.reduced_memory);
+        assert!(!Prefs::load(&Settings::default()).reduced_memory, "off unless chosen");
         assert_eq!(settings.get("ui.colors"), Some("256"), "the colour override isn't in the menu, so it's kept as it was");
     }
 

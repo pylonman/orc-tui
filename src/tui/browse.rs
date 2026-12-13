@@ -470,7 +470,7 @@ impl Browser<'_> {
     }
 
     /// Opens a book at a chapter, scrolled to a text position. Returns false if the book or
-    /// chapter isn't in this title.
+    /// chapter isn't in this title, or the chapter couldn't be read.
     pub(super) fn go_to(&mut self, book: &str, topic: i32, anchor: Anchor) -> bool {
         let label = self.label_for(book);
         let Some(g) = self.title.group(book) else { return false };
@@ -479,7 +479,9 @@ impl Browser<'_> {
         }
         self.open_book(book, &label);
         let Some(index) = self.book.chapters.iter().position(|&t| t == topic) else { return false };
-        self.open_chapter(index);
+        if !self.open_chapter(index) {
+            return false;
+        }
         self.book.sel = index;
         self.reader.pending_anchor = Some(anchor);
         // Highlight the book in the library so Esc lands on it.
@@ -542,10 +544,18 @@ impl Browser<'_> {
         }
     }
 
-    /// Opens chapter `index` of the open book; returns false if there is no such chapter.
+    /// Opens chapter `index` of the open book; returns false if there is no such chapter, or it
+    /// couldn't be read (see `read_failed`).
     pub(super) fn open_chapter(&mut self, index: usize) -> bool {
         let Some(&topic) = self.book.chapters.get(index) else { return false };
-        self.reader = Reader { chapter: index, paragraphs: self.title.text(topic), ..Reader::default() };
+        let paragraphs = match self.title.text(topic) {
+            Ok(paragraphs) => paragraphs,
+            Err(e) => {
+                self.read_failed(e);
+                return false;
+            }
+        };
+        self.reader = Reader { chapter: index, paragraphs, ..Reader::default() };
         self.view = View::Reader;
         true
     }

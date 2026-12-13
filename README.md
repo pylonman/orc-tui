@@ -21,6 +21,10 @@ own copy of the CD.
   `Enter` (or a click) goes there. `Tab`/`Shift+Tab` go back and forward through the places you've
   been this session.
 - Twelve colour themes, or your terminal's own colours.
+- Reduced memory, for computers with very little to spare: Options › Reduced memory reads each
+  chapter from `OBJ.aaa` as it's opened rather than keeping all the text in memory, saving about
+  13 MB (on Linux the app then uses under 4 MB). It's off by default. With it on, `OBJ.aaa` stays open, so the
+  drive or CD it's on must stay connected while you read.
 - Mouse support: scroll with the wheel, click rows, checkboxes and text boxes, and click the keys
   shown in the footer or at the bottom of a window to press them. Right click goes back.
 - Runs on Linux, macOS and Windows.

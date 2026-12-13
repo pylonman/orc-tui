@@ -113,7 +113,10 @@ impl Browser<'_> {
     /// it lands on until the next key.
     pub(super) fn follow_link(&mut self, i: usize) {
         let Some(spot) = self.reader.links.get(i) else { return };
-        let to = self.title.link_target(spot.target);
+        let to = match self.title.link_target(spot.target) {
+            Ok(to) => to,
+            Err(e) => return self.read_failed(e),
+        };
         let Some((to, book)) = to.and_then(|to| Some((to, self.book_of(to.topic)?))) else {
             self.status = Some(Status::error("That link doesn't lead anywhere in this title"));
             return;

@@ -45,7 +45,7 @@ pub(super) fn closes(k: &KeyEvent) -> bool {
 impl Browser<'_> {
     pub(super) fn move_by(&mut self, delta: i64) {
         match &mut self.overlay {
-            Some(Overlay::DataFolder { .. } | Overlay::DataFound { .. }) => return,
+            Some(Overlay::DataFolder { .. } | Overlay::DataFound { .. } | Overlay::DataLost { .. }) => return,
             // Previews the highlighted theme immediately.
             Some(Overlay::Themes { .. }) => {
                 self.prefs.theme = step(self.prefs.theme, delta, self.prefs.themes.len());
@@ -120,6 +120,7 @@ impl Browser<'_> {
             Some(Overlay::Bookmarks) => self.on_bookmarks_key(&k),
             Some(Overlay::Results) => self.on_results_key(&k),
             Some(Overlay::DataFound { .. }) => self.on_data_found_key(&k),
+            Some(Overlay::DataLost { .. }) => self.on_data_lost_key(&k),
             // The prompts with text boxes are handled above.
             Some(Overlay::Find | Overlay::DataFolder { .. }) | None => {}
         }

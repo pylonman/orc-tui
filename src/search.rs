@@ -4,8 +4,9 @@
 //! match's position (paragraph, word, character) lines up with the words on screen.
 
 use crate::layout::{is_word_break, page_marker_ranges, Anchor};
-use crate::orc::{Paragraph, Title};
+use crate::orc::{Error, Paragraph, Title};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -273,24 +274,39 @@ const MAX_THREADS: usize = 4;
 
 /// Searches the given chapters, keeping their order. Chapters are decoded and searched on up to
 /// MAX_THREADS cores, so a whole-library search stays quick. Returns the matches and whether there
-/// were more than MAX_HITS (only the first MAX_HITS are returned).
-pub fn search(title: &Title, targets: &[(String, i32)], query: &str, opts: Options) -> (Vec<Hit>, bool) {
+/// were more than MAX_HITS (only the first MAX_HITS are returned). Fails, at the first chapter that
+/// can't be read, only in reduced memory mode (see `Title::text`).
+pub fn search(title: &Title, targets: &[(String, i32)], query: &str, opts: Options) -> Result<(Vec<Hit>, bool), Error> {
     let needle = needle(query, opts);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(MAX_THREADS);
-    cap(in_order(targets.len(), threads, |i| {
+    let failed = Mutex::new(None);
+    let hits = in_order(targets.len(), threads, |i| {
         let (book, topic) = &targets[i];
-        let mut hits = Vec::new();
-        search_paragraphs(&title.text(*topic), book, *topic, &needle, opts, &mut hits);
-        hits
-    }))
+        match title.text(*topic) {
+            Ok(paragraphs) => {
+                let mut hits = Vec::new();
+                search_paragraphs(&paragraphs, book, *topic, &needle, opts, &mut hits);
+                Some(hits)
+            }
+            Err(e) => {
+                failed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(e);
+                None
+            }
+        }
+    });
+    match failed.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        Some(e) => Err(e),
+        None => Ok(cap(hits)),
+    }
 }
 
 /// Runs `search_one` on items 0..count across `threads` threads and returns the matches in item
 /// order. Threads take the next item as they finish one, so a run of long chapters doesn't hold
 /// up a single thread while the others sit idle. Items are handed out in order, so the ones taken
 /// are always a prefix; once that prefix has COLLECT matches, no later item can be among the
-/// first MAX_HITS, and no more are started.
-fn in_order(count: usize, threads: usize, search_one: impl Fn(usize) -> Vec<Hit> + Sync) -> Vec<Hit> {
+/// first MAX_HITS, and no more are started. `search_one` returns None to stop every thread, such
+/// as when a chapter can't be read: no more items are started.
+fn in_order(count: usize, threads: usize, search_one: impl Fn(usize) -> Option<Vec<Hit>> + Sync) -> Vec<Hit> {
     let next = AtomicUsize::new(0);
     let found = AtomicUsize::new(0);
     let worker = || {
@@ -300,7 +316,11 @@ fn in_order(count: usize, threads: usize, search_one: impl Fn(usize) -> Vec<Hit>
             if i >= count {
                 break;
             }
-            let hits = search_one(i);
+            let Some(hits) = search_one(i) else {
+                // The other threads check this before starting their next item.
+                found.store(COLLECT, Relaxed);
+                break;
+            };
             found.fetch_add(hits.len(), Relaxed);
             done.push((i, hits));
         }
@@ -411,7 +431,7 @@ mod tests {
                     started.fetch_add(1, Relaxed);
                     // Finish out of order.
                     std::thread::sleep(std::time::Duration::from_micros(((i * 37) % 11) as u64 * 100));
-                    one(i)
+                    Some(one(i))
                 }));
                 assert_eq!(key(&hits), key(&expected), "{threads} threads");
                 assert_eq!(more, expected_more);
@@ -419,6 +439,20 @@ mod tests {
                     assert!(started.load(Relaxed) < count, "stops once enough matches are found");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_failed_item_stops_every_thread() {
+        for threads in [1, 3, 8] {
+            let started = AtomicUsize::new(0);
+            in_order(1000, threads, |i| {
+                started.fetch_add(1, Relaxed);
+                std::thread::sleep(std::time::Duration::from_micros(200));
+                (i != 5).then(Vec::new)
+            });
+            // Each thread may start one more item before it sees the failure.
+            assert!(started.load(Relaxed) <= 6 + 2 * threads, "{threads} threads started {} items", started.load(Relaxed));
         }
     }
 

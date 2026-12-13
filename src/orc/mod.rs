@@ -14,6 +14,7 @@ mod model;
 mod record;
 mod title;
 
+pub use container::Error;
 pub use contents::{books, load_library, LibraryEntry};
 pub use find_files::{
     cds_need_restart, default_search_folders, disc_folders, locate_title, mount_disc, unmounted_discs, Setup, Source, TitleLocation,
