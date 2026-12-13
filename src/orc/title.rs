@@ -4,7 +4,7 @@
 //!
 //! How a topic's (chapter's) text is stored:
 //! 1. |TOPIC is a series of 4 KB blocks, each LZ77-compressed (`lz77`). Decompressed back to
-//!    back they form `Title::stream`.
+//!    back they form the stream (`Content`).
 //! 2. The stream holds a linked list of records: a topic header (0x02) starts each topic and is
 //!    followed by its paragraphs (0x20) and table rows (0x23).
 //! 3. After a 21-byte header, a record holds LinkData1, its paragraph settings and formatting
@@ -17,14 +17,26 @@
 //! |CONTEXT maps to a text offset: block number << 15, plus the count of text bytes from the start
 //! of the first paragraph or table row that starts in that block. Topic headers' text isn't
 //! counted. `link_target` turns one into a paragraph and character.
+//!
+//! In reduced memory mode (`set_reduced`) the stream isn't kept: each topic's blocks are read
+//! from OBJ.aaa and decompressed again when its text is needed.
 
-use super::container::{err, i16_at, i32_at, u16_at, u32_at, DataFile, Error, Result};
+use super::container::{err, i16_at, i32_at, read_exact_at, u16_at, u32_at, DataFile, Error, Result};
 use super::cp1252::cp1252_to_string;
 use super::model::Paragraph;
 use super::record;
 use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
+
+/// |TOPIC is a series of blocks this size: a 12-byte header, then LZ77-compressed data.
+const BLOCK_SIZE: usize = 4096;
+/// Records link to each other by position: block * BLOCK_SPAN + offset, where the offset counts the
+/// block's 12-byte header. A block decompresses to at most BLOCK_SPAN - 12 bytes.
+const BLOCK_SPAN: usize = 0x4000;
 
 #[derive(Clone, Copy, Default)]
 pub struct FontInfo {
@@ -69,7 +81,7 @@ struct TextOffset {
 }
 
 /// A text record (0x20) or table row (0x23). `load_topics` has checked that both ranges are
-/// inside `stream`.
+/// inside the stream.
 struct Record {
     /// LinkData1 after the 21-byte header: paragraph attributes and formatting commands.
     commands: Range<usize>,
@@ -89,8 +101,15 @@ pub struct Title {
     longest_phrase: usize,
     /// Indexed by the font number in formatting command 0x80.
     fonts: Vec<FontInfo>,
-    /// All topic blocks decompressed back to back.
-    stream: Vec<u8>,
+    /// Where the topics' text is: the stream in memory, or OBJ.aaa in reduced memory mode.
+    content: RwLock<Content>,
+    /// OBJ.aaa, which reduced memory mode reads from.
+    path: PathBuf,
+    /// Where each |TOPIC block's text starts in the stream, and where the last one ends: block k
+    /// is `block_start[k]..block_start[k + 1]`.
+    block_start: Vec<u32>,
+    /// The size of |TOPIC, to tell whether OBJ.aaa changed before reduced memory mode reads it.
+    topic_size: usize,
     topics: Vec<Topic>,
     /// Topic number -> index into `topics`.
     topic_index: HashMap<i32, usize>,
@@ -101,6 +120,52 @@ pub struct Title {
     /// |CONTEXT: link target -> text offset.
     links: BTreeMap<u32, u32>,
     groups: Vec<Group>,
+}
+
+/// Where the topics' text is read from.
+enum Content {
+    /// All topic blocks decompressed back to back: the stream. Shared, so a reader keeps it while
+    /// switching to reduced memory mode drops it.
+    Memory(Arc<Vec<u8>>),
+    /// Reduced memory mode: OBJ.aaa, open, with where |TOPIC's data starts in it and a checksum of
+    /// each block's text (`block_hash`), to tell whether the file changed since it was opened.
+    File { file: File, topic_at: u64, check: Vec<u32> },
+}
+
+/// A stretch of the stream, from `Title::chunk`: all of it, or the blocks holding some records,
+/// starting at stream position `base`.
+enum Chunk {
+    Memory(Arc<Vec<u8>>),
+    Read { bytes: Vec<u8>, base: usize },
+}
+
+impl Chunk {
+    fn get(&self, range: &Range<usize>) -> &[u8] {
+        match self {
+            Chunk::Memory(stream) => &stream[range.clone()],
+            Chunk::Read { bytes, base } => &bytes[range.start - base..range.end - base],
+        }
+    }
+}
+
+/// Why reduced memory mode couldn't use what it read.
+const CHANGED: &str = "it has changed since it was opened";
+
+/// A checksum of a block's text, for reduced memory mode to tell whether OBJ.aaa changed since it
+/// was opened. Not cryptographic; it reads 8 bytes a step, as it runs over the whole stream when
+/// switching modes.
+fn block_hash(bytes: &[u8]) -> u32 {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(K).rotate_left(31);
+    let (words, rest) = bytes.as_chunks::<8>();
+    let mut h = bytes.len() as u64;
+    for &w in words {
+        h = mix(h, u64::from_le_bytes(w));
+    }
+    for &b in rest {
+        h = mix(h, u64::from(b));
+    }
+    (h ^ h >> 32) as u32
 }
 
 /// `unphrase` copies phrases this long or shorter (all but 29 of the CD's 1,791) as this many bytes.
@@ -180,7 +245,10 @@ impl Title {
             phrase_offsets: Vec::new(),
             longest_phrase: 0,
             fonts: Vec::new(),
-            stream: Vec::new(),
+            content: RwLock::new(Content::Memory(Arc::default())),
+            path: PathBuf::new(),
+            block_start: Vec::new(),
+            topic_size: 0,
             topics: Vec::new(),
             topic_index: HashMap::new(),
             topic_records: Vec::new(),
@@ -192,7 +260,7 @@ impl Title {
 
     pub fn open(path: &Path) -> Result<Title> {
         let mut file = DataFile::open(path)?;
-        let mut t = Title::empty();
+        let mut t = Title { path: path.to_path_buf(), ..Title::empty() };
         Title::check_system(&mut file)?;
         t.load_phrases(&mut file)?;
         t.load_fonts(&mut file)?;
@@ -287,17 +355,13 @@ impl Title {
     }
 
     fn load_topics(&mut self, file: &mut DataFile) -> Result<()> {
-        const BLOCK_SIZE: usize = 4096;
-        // Records link to each other by position: block * BLOCK_SPAN + offset, where the offset
-        // counts the block's 12-byte header. A block decompresses to at most BLOCK_SPAN - 12 bytes.
-        const BLOCK_SPAN: usize = 0x4000;
         let topic = file.read("|TOPIC")?;
         // Each block: a 12-byte header, whose i32 at 4 is the block's first record, then
         // LZ77-compressed data. `block_start` is where each block's data begins in `stream`.
         let mut block_start = Vec::new();
         // The CD's blocks decompress to 1.34 times their size: room for that up front saves
         // growing the stream by doubling, which copied 28 MB.
-        self.stream.reserve(topic.len() + topic.len() / 2);
+        let mut stream = Vec::with_capacity(topic.len() + topic.len() / 2);
         let mut block_buf = vec![0u8; BLOCK_SPAN - 12]; // each block decompressed, in turn
         let mut at = 0;
         while at < topic.len() {
@@ -305,15 +369,18 @@ impl Title {
             if len <= 12 {
                 break;
             }
-            block_start.push(self.stream.len());
+            block_start.push(stream.len());
             let n = lz77_into(&topic[at + 12..at + len], &mut block_buf);
-            self.stream.extend_from_slice(&block_buf[..n]);
+            stream.extend_from_slice(&block_buf[..n]);
             at += BLOCK_SIZE;
         }
         if block_start.is_empty() {
             return err("empty |TOPIC");
         }
-        self.stream.shrink_to_fit();
+        stream.shrink_to_fit();
+        if u32::try_from(stream.len()).is_err() {
+            return err("|TOPIC too large");
+        }
 
         // Turns a record position into an index into `stream`.
         let stream_index = |pos: i32| -> Result<usize> {
@@ -334,13 +401,13 @@ impl Title {
         while pos != -1 && records_left > 0 {
             records_left -= 1;
             let at = stream_index(pos)?;
-            if at + 21 > self.stream.len() {
+            if at + 21 > stream.len() {
                 break;
             }
             // Record header (21 bytes): i32 record size, i32 text length once expanded, i32
             // previous record, i32 next record, i32 end of LinkData1 (from the record start),
             // u8 record type. LinkData2 runs from there to the end of the record.
-            let r = &self.stream[at..];
+            let r = &stream[at..];
             let size = i32_at(r, 0);
             let text_len = i32_at(r, 4);
             let next = i32_at(r, 12);
@@ -348,7 +415,7 @@ impl Title {
             let kind = r[20];
             // A topic header (type 2) holds its topic number at LinkData1 + 12.
             let min_commands_end = if kind == 0x02 { 37 } else { 21 };
-            if size < 21 || commands_end < min_commands_end || commands_end > size || at + size as usize > self.stream.len() {
+            if size < 21 || commands_end < min_commands_end || commands_end > size || at + size as usize > stream.len() {
                 return err("corrupt topic record");
             }
             let (size, commands_end, text_len) = (size as usize, commands_end as usize, text_len.max(0) as usize);
@@ -386,6 +453,10 @@ impl Title {
             }
             pos = next;
         }
+        // Checked above that the stream's length fits.
+        self.block_start = block_start.iter().chain([&stream.len()]).map(|&s| s as u32).collect();
+        self.topic_size = topic.len();
+        self.content = RwLock::new(Content::Memory(Arc::new(stream)));
         Ok(())
     }
 
@@ -470,49 +541,161 @@ impl Title {
         Some((usize::from(start), usize::from(end - start)))
     }
 
-    /// Decodes the paragraphs of one topic.
-    pub fn text(&self, topic_number: i32) -> Vec<Paragraph> {
-        let Some(&i) = self.topic_index.get(&topic_number) else { return Vec::new() };
+    /// Decodes the paragraphs of one topic. Only fails in reduced memory mode, if OBJ.aaa can't
+    /// be read or has changed since it was opened.
+    pub fn text(&self, topic_number: i32) -> Result<Vec<Paragraph>> {
+        let Some(&i) = self.topic_index.get(&topic_number) else { return Ok(Vec::new()) };
         let records = &self.topic_records[i];
+        let chunk = self.chunk(records)?;
         let (mut out, mut text) = (Vec::with_capacity(records.len()), Vec::new());
         for rec in records {
-            self.decode_record(rec, &mut text, &mut out, None);
+            self.decode_record(&chunk, rec, &mut text, &mut out, None);
         }
-        out
+        Ok(out)
     }
 
-    /// Where a link (`Span::link`) leads, or None if |CONTEXT doesn't have its target.
-    pub fn link_target(&self, link: u32) -> Option<LinkTarget> {
-        let &at = self.links.get(&link)?;
-        let i = self.text_offsets.partition_point(|t| t.offset <= at).checked_sub(1)?;
+    /// Where a link (`Span::link`) leads, or None if |CONTEXT doesn't have its target. Fails as
+    /// `text` does.
+    pub fn link_target(&self, link: u32) -> Result<Option<LinkTarget>> {
+        let Some(&at) = self.links.get(&link) else { return Ok(None) };
+        let Some(i) = self.text_offsets.partition_point(|t| t.offset <= at).checked_sub(1) else { return Ok(None) };
         let TextOffset { offset: start, topic, record } = self.text_offsets[i];
         let (topic, record) = (topic as usize, record as usize);
         let records = &self.topic_records[topic];
         let offset = (at - start) as usize;
         if start >> 15 != at >> 15 || offset > records[record].text_len {
-            return None;
+            return Ok(None);
         }
+        let chunk = self.chunk(&records[..=record])?;
         let (mut out, mut text) = (Vec::new(), Vec::new());
         for rec in &records[..record] {
-            self.decode_record(rec, &mut text, &mut out, None);
+            self.decode_record(&chunk, rec, &mut text, &mut out, None);
         }
-        let (paragraph, offset) = self.decode_record(&records[record], &mut text, &mut out, Some(offset))?;
-        Some(LinkTarget { topic: self.topics[topic].number, paragraph, offset })
+        let target = self.decode_record(&chunk, &records[record], &mut text, &mut out, Some(offset));
+        Ok(target.map(|(paragraph, offset)| LinkTarget { topic: self.topics[topic].number, paragraph, offset }))
     }
 
-    /// Decodes a text record (0x20) or table row (0x23) into `out`, expanding its text in `text`
-    /// (a buffer reused from record to record). With `mark`, a byte of the record's text, returns
-    /// where it lands: (index into `out` of its paragraph, character).
-    fn decode_record(&self, rec: &Record, text: &mut Vec<u8>, out: &mut Vec<Paragraph>, mark: Option<usize>) -> Option<(usize, usize)> {
-        self.unphrase(&self.stream[rec.text.clone()], rec.text_len, text);
-        record::decode(&self.stream[rec.commands.clone()], text, rec.table, out, mark)
+    /// Decodes a text record (0x20) or table row (0x23), from `chunk`, into `out`, expanding its
+    /// text in `text` (a buffer reused from record to record). With `mark`, a byte of the record's
+    /// text, returns where it lands: (index into `out` of its paragraph, character).
+    fn decode_record(
+        &self,
+        chunk: &Chunk,
+        rec: &Record,
+        text: &mut Vec<u8>,
+        out: &mut Vec<Paragraph>,
+        mark: Option<usize>,
+    ) -> Option<(usize, usize)> {
+        self.unphrase(chunk.get(&rec.text), rec.text_len, text);
+        record::decode(chunk.get(&rec.commands), text, rec.table, out, mark)
+    }
+
+    /// Whether reduced memory mode is on (`set_reduced`).
+    #[cfg(test)]
+    pub fn reduced(&self) -> bool {
+        matches!(*self.content.read().unwrap_or_else(PoisonError::into_inner), Content::File { .. })
+    }
+
+    /// Turns reduced memory mode on or off. On, the stream (13.4 MB on the CD) is dropped, and each
+    /// topic's blocks are read from OBJ.aaa and decompressed again when its text is needed: about
+    /// half a millisecond more for the CD's longest chapter. Off, the stream is read back. Fails if
+    /// OBJ.aaa can't be read or has changed since it was opened.
+    pub fn set_reduced(&self, on: bool) -> Result<()> {
+        if self.block_start.len() < 2 {
+            return Ok(()); // no text to read: `Title::empty`
+        }
+        // Held throughout, so nothing reads or switches in between.
+        let mut content = self.content.write().unwrap_or_else(PoisonError::into_inner);
+        let next = match (&*content, on) {
+            (Content::Memory(stream), true) => {
+                let check = self.block_start.windows(2).map(|w| block_hash(&stream[w[0] as usize..w[1] as usize])).collect();
+                let mut data = DataFile::open(&self.path)?;
+                let (topic_at, size) = data.data_range("|TOPIC")?;
+                if size != self.topic_size as u64 {
+                    return Err(Error(CHANGED.into()));
+                }
+                Content::File { file: data.into_file(), topic_at, check }
+            }
+            (Content::File { file, topic_at, check }, false) => {
+                Content::Memory(Arc::new(self.read_blocks(file, *topic_at, check, 0, self.block_start.len() - 2)?))
+            }
+            _ => return Ok(()),
+        };
+        *content = next;
+        Ok(())
+    }
+
+    /// The stream, or in reduced memory mode the blocks holding `records` (a topic's, in stream
+    /// order), read from OBJ.aaa.
+    fn chunk(&self, records: &[Record]) -> Result<Chunk> {
+        let content = self.content.read().unwrap_or_else(PoisonError::into_inner);
+        match &*content {
+            Content::Memory(stream) => Ok(Chunk::Memory(Arc::clone(stream))),
+            Content::File { file, topic_at, check } => {
+                let (Some(first), Some(last)) = (records.first(), records.last()) else {
+                    return Ok(Chunk::Read { bytes: Vec::new(), base: 0 });
+                };
+                let (start, end) = (first.commands.start, last.text.end);
+                // Records with no bytes at all: nothing to read.
+                if start >= end {
+                    return Ok(Chunk::Read { bytes: Vec::new(), base: start });
+                }
+                // The last block is the one holding the last byte: the range ends just past it.
+                let bytes = self.read_blocks(file, *topic_at, check, self.block_of(start), self.block_of(end - 1))?;
+                Ok(Chunk::Read { bytes, base: self.block_start[self.block_of(start)] as usize })
+            }
+        }
+    }
+
+    /// The block holding stream position `pos`.
+    fn block_of(&self, pos: usize) -> usize {
+        self.block_start.partition_point(|&s| s as usize <= pos) - 1
+    }
+
+    /// Reads blocks `first..=last` of |TOPIC (which starts at `topic_at` in `file`) and
+    /// decompresses them, checking each against its checksum: the stream from block `first`'s
+    /// start to block `last`'s end.
+    fn read_blocks(&self, file: &File, topic_at: u64, check: &[u32], first: usize, last: usize) -> Result<Vec<u8>> {
+        // The last block can be shorter than BLOCK_SIZE.
+        let (from, to) = (first * BLOCK_SIZE, ((last + 1) * BLOCK_SIZE).min(self.topic_size));
+        let mut raw = vec![0; to - from];
+        read_exact_at(file, &mut raw, topic_at + from as u64).map_err(|e| match e.kind() {
+            io::ErrorKind::UnexpectedEof => Error("it's shorter than when it was opened".into()),
+            _ => Error::from(e),
+        })?;
+        let start = |b: usize| self.block_start[b] as usize;
+        let base = start(first);
+        let mut bytes = vec![0; start(last + 1) - base];
+        for b in first..=last {
+            let src = &raw[(b - first) * BLOCK_SIZE + 12..((b - first + 1) * BLOCK_SIZE).min(raw.len())];
+            let dst = &mut bytes[start(b) - base..start(b + 1) - base];
+            if lz77_into(src, dst) != dst.len() || block_hash(dst) != check[b] {
+                return Err(Error(CHANGED.into()));
+            }
+        }
+        Ok(bytes)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::orc::{load_library, test_data, LibraryEntry};
+    use super::{Content, Title, BLOCK_SIZE};
+    use crate::orc::container::DataFile;
+    use crate::orc::{load_library, test_data, LibraryEntry, Paragraph};
     use std::fmt::Write as _;
+
+    /// A topic's paragraphs in the dump format used to compare releases since 1.0.0.
+    fn dump(paragraphs: &[Paragraph]) -> String {
+        let mut text = String::new();
+        for p in paragraphs {
+            let _ = write!(text, "{} {} {} {} {}|", p.align as u8, p.left_indent, p.first_indent, p.space_above, p.table_row);
+            for s in &p.spans {
+                let _ = write!(text, "[{} {} {:?}]", s.font, s.link.is_some(), s.text);
+            }
+            text.push('\n');
+        }
+        text
+    }
 
     /// FNV-1a: a 64-bit checksum that, unlike `DefaultHasher`, is fixed across Rust versions.
     fn fnv1a(text: &str) -> u64 {
@@ -529,13 +712,7 @@ mod tests {
         let [mut text, mut topics, mut fonts, mut groups, mut library] = [(); 5].map(|_| String::new());
         for t in &title.topics {
             let _ = writeln!(topics, "{} {:?}", t.number, t.title);
-            for p in title.text(t.number) {
-                let _ = write!(text, "{} {} {} {} {}|", p.align as u8, p.left_indent, p.first_indent, p.space_above, p.table_row);
-                for s in &p.spans {
-                    let _ = write!(text, "[{} {} {:?}]", s.font, s.link.is_some(), s.text);
-                }
-                text.push('\n');
-            }
+            text.push_str(&dump(&title.text(t.number).expect("text")));
         }
         for f in &title.fonts {
             let _ = writeln!(fonts, "{} {} {} {} {} {}", f.bold, f.italic, f.underline, f.r, f.g, f.b);
@@ -570,7 +747,7 @@ mod tests {
     #[ignore]
     fn optional_hyphen_is_hidden() {
         let (_, title) = test_data();
-        let text: String = title.text(19).iter().flat_map(|p| &p.spans).map(|s| s.text.as_str()).collect();
+        let text: String = title.text(19).expect("text").iter().flat_map(|p| &p.spans).map(|s| s.text.as_str()).collect();
         assert!(text.contains("like a fellow accomplice in a great celebration"), "{text}");
     }
 
@@ -583,7 +760,7 @@ mod tests {
         let mut texts = std::collections::HashMap::new();
         let (mut links, mut index_links) = (0, 0);
         for topic in &title.topics {
-            for para in title.text(topic.number) {
+            for para in title.text(topic.number).expect("text") {
                 // Neighbouring spans with the same target are one link.
                 let mut runs: Vec<(u32, String)> = Vec::new();
                 let mut prev = None;
@@ -597,8 +774,8 @@ mod tests {
                 }
                 for (link, text) in runs {
                     links += 1;
-                    let to = title.link_target(link).unwrap_or_else(|| panic!("{:?}: {text:?} leads nowhere", topic.title));
-                    let paragraphs = texts.entry(to.topic).or_insert_with(|| title.text(to.topic));
+                    let to = title.link_target(link).expect("read").unwrap_or_else(|| panic!("{:?}: {text:?} leads nowhere", topic.title));
+                    let paragraphs = texts.entry(to.topic).or_insert_with(|| title.text(to.topic).expect("text"));
                     let para = paragraphs.get(to.paragraph).expect("target paragraph");
                     let before: Vec<char> = para.spans.iter().flat_map(|s| s.text.chars()).take(to.offset).collect();
                     let page = text.trim();
@@ -611,5 +788,59 @@ mod tests {
             }
         }
         assert_eq!((links, index_links), (9_920, 9_341));
+    }
+
+    /// Reduced memory mode reads the same text and link targets as the stream in memory, and
+    /// switching back reads the stream again.
+    #[test]
+    #[ignore]
+    fn reduced_memory_reads_the_same_text() {
+        let (_, title) = test_data();
+        let texts = |title: &Title| -> Vec<String> { title.topics.iter().map(|t| dump(&title.text(t.number).expect("text"))).collect() };
+        let targets = |title: &Title| -> Vec<_> { title.links.keys().map(|&l| title.link_target(l).expect("read")).collect() };
+        let (text, links) = (texts(&title), targets(&title));
+        assert!(!title.reduced());
+        title.set_reduced(true).expect("reduced memory mode");
+        assert!(title.reduced());
+        assert!(texts(&title) == text, "the same text from OBJ.aaa");
+        assert_eq!(targets(&title), links);
+        title.set_reduced(false).expect("back to memory");
+        assert!(
+            matches!(*title.content.read().expect("lock"), Content::Memory(ref s) if s.len() == *title.block_start.last().expect("blocks") as usize)
+        );
+        assert!(texts(&title) == text, "the same text from the stream read back");
+    }
+
+    /// In reduced memory mode, a changed or shortened OBJ.aaa is an error, not garbled text or a
+    /// panic. Run on a copy, which is changed while open.
+    #[test]
+    #[ignore]
+    fn reduced_memory_finds_a_changed_file() {
+        use std::io::{Seek, SeekFrom, Write};
+        let (loc, _) = test_data();
+        let dir = std::env::temp_dir().join(format!("orc-tui-reduced-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp folder");
+        let copy = dir.join("OBJ.aaa");
+        std::fs::copy(&loc.title, &copy).expect("copy OBJ.aaa");
+        let title = Title::open(&copy).expect("open");
+        title.set_reduced(true).expect("reduced memory mode");
+        // The chapter with the most records, and where its first block is in the file.
+        let i = (0..title.topics.len()).max_by_key(|&i| title.topic_records[i].len()).expect("topics");
+        let number = title.topics[i].number;
+        assert!(!title.text(number).expect("reads before the change").is_empty());
+        let block = title.block_of(title.topic_records[i][0].commands.start);
+        let (topic_at, _) = DataFile::open(&copy).and_then(|mut d| d.data_range("|TOPIC")).expect("|TOPIC");
+        let at = topic_at + (block * BLOCK_SIZE) as u64 + 100;
+        let mut file = std::fs::OpenOptions::new().write(true).open(&copy).expect("open to write");
+        file.seek(SeekFrom::Start(at)).and_then(|_| file.write_all(&[0x55; 64])).expect("overwrite");
+        let changed = title.text(number).map(|_| ()).map_err(|e| e.to_string());
+        file.set_len(at).expect("shorten");
+        let shortened = title.text(number).map(|_| ()).map_err(|e| e.to_string());
+        let back = title.set_reduced(false).map_err(|e| e.to_string());
+        drop((file, title));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(changed, Err("it has changed since it was opened".into()));
+        assert_eq!(shortened, Err("it's shorter than when it was opened".into()));
+        assert!(back.is_err(), "can't read the stream back either");
     }
 }

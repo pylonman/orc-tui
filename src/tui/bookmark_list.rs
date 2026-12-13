@@ -145,7 +145,7 @@ impl Browser<'_> {
         let from = self.jump_origin();
         if self.go_to(&p.book, p.topic, p.anchor) {
             self.record_jump(from);
-        } else {
+        } else if self.read_error.is_none() {
             self.status = Some(Status::error("That bookmark's book or chapter isn't in this title"));
         }
     }
@@ -175,19 +175,29 @@ impl Browser<'_> {
     }
 
     /// The 1-based line a bookmark is on when its chapter is shown `width` columns wide, matching
-    /// the reader's footer. Chapter layouts are cached until a layout setting changes.
-    fn bookmark_line_number(&mut self, p: &Place, width: usize) -> usize {
+    /// the reader's footer, or None if the chapter couldn't be read (see `read_failed`; this runs
+    /// while the list is drawn). Chapter layouts are cached until a layout setting changes.
+    fn bookmark_line_number(&mut self, p: &Place, width: usize) -> Option<usize> {
+        // Once a read has failed this frame, the rest would too.
+        if self.read_error.is_some() {
+            return None;
+        }
         let key = self.prefs.layout_key(width);
         if self.anchor_cache.key != key {
             self.anchor_cache = AnchorCache { key, chapters: HashMap::new() };
         }
-        let title = self.title;
-        let anchors = self
-            .anchor_cache
-            .chapters
-            .entry(p.topic)
-            .or_insert_with(|| reader_lines(title, &title.text(p.topic), key).into_iter().map(|l| l.anchor).collect());
-        line_of(anchors, |&a| a, p.anchor) + 1
+        if !self.anchor_cache.chapters.contains_key(&p.topic) {
+            let paragraphs = match self.title.text(p.topic) {
+                Ok(paragraphs) => paragraphs,
+                Err(e) => {
+                    self.read_failed(e);
+                    return None;
+                }
+            };
+            let anchors = reader_lines(self.title, &paragraphs, key).into_iter().map(|l| l.anchor).collect();
+            self.anchor_cache.chapters.insert(p.topic, anchors);
+        }
+        Some(line_of(&self.anchor_cache.chapters[&p.topic], |&a| a, p.anchor) + 1)
     }
 
     pub(super) fn render_bookmarks(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
@@ -234,7 +244,7 @@ impl Browser<'_> {
             };
             let b = self.bookmarks[order[i]].clone();
             let line = match self.title.topic(b.place.topic) {
-                Some(_) => format!("line {}", self.bookmark_line_number(&b.place, reader_width)),
+                Some(_) => self.bookmark_line_number(&b.place, reader_width).map(|n| format!("line {n}")).unwrap_or_default(),
                 None => String::new(),
             };
             // A chapter's only bookmark: the chapter's name and the line, as the excerpt mostly

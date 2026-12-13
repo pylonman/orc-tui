@@ -118,9 +118,20 @@ impl DataFile {
 
     /// Reads an internal file's full payload.
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>> {
+        let (at, len) = self.data_range(name)?;
+        self.read_at(at, len)
+    }
+
+    /// Where an internal file's payload is in the file, and its length.
+    pub fn data_range(&mut self, name: &str) -> Result<(u64, u64)> {
         let off = self.offset_of(name)?;
         let header = self.read_at(u64::from(off), 9)?;
-        self.read_at(u64::from(off) + 9, u64::from(u32_at(&header, 4)))
+        Ok((u64::from(off) + 9, u64::from(u32_at(&header, 4))))
+    }
+
+    /// The open file, to read from with `read_exact_at`.
+    pub fn into_file(self) -> File {
+        self.file
     }
 
     /// Reads an internal file that is a B-tree. `read_entry` reads one key and value from a leaf
@@ -202,5 +213,49 @@ impl DataFile {
         self.file.seek(SeekFrom::Start(off))?;
         self.file.read_exact(&mut b)?;
         Ok(b)
+    }
+}
+
+/// Fills `buf` from `file` at `offset`, without using or moving the file's position, so threads
+/// can read the same file at once. A file too short to fill it is an `UnexpectedEof` error.
+pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        // Windows has no read_exact_at, and seek_read may read less than asked.
+        let mut done = 0;
+        while done < buf.len() {
+            match std::os::windows::fs::FileExt::seek_read(file, &mut buf[done..], offset + done as u64) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => done += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_exact_at;
+    use std::io::{ErrorKind, Write};
+
+    #[test]
+    fn positional_reads_fill_the_buffer_or_fail_at_the_end() {
+        let path = std::env::temp_dir().join(format!("orc-tui-read-at-{}", std::process::id()));
+        std::fs::File::create(&path).and_then(|mut f| f.write_all(b"0123456789")).expect("temp file");
+        let file = std::fs::File::open(&path).expect("open");
+        let mut buf = [0; 4];
+        read_exact_at(&file, &mut buf, 3).expect("read inside the file");
+        assert_eq!(&buf, b"3456");
+        let mut buf = [0; 8];
+        let past_end = read_exact_at(&file, &mut buf, 5).map_err(|e| e.kind());
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(past_end, Err(ErrorKind::UnexpectedEof));
     }
 }

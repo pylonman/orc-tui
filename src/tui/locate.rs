@@ -196,6 +196,44 @@ impl Browser<'_> {
         }
     }
 
+    /// Keys in the data-lost window: Enter, or any key that closes a popup, goes to the locate
+    /// screen, as there's no data to go back to.
+    pub(super) fn on_data_lost_key(&mut self, k: &KeyEvent) {
+        if k.code == KeyCode::Enter || closes(k) {
+            self.data_lost = true;
+        }
+    }
+
+    /// Shown when OBJ.aaa can't be read in reduced memory mode: which file, why, and that the
+    /// locate screen comes next.
+    pub(super) fn render_data_lost(&self, f: &mut Frame, area: Rect, theme: &Theme) {
+        let Some(Overlay::DataLost { why }) = &self.overlay else { return };
+        // As in the found-data dialog.
+        let width = usize::from(area.width).saturating_sub(4).clamp(24, 66);
+        let text_width = width - 6;
+        let paragraphs = [
+            ("ORC-TUI can no longer read the data file".to_string(), theme.popup, false),
+            (self.title_path.clone(), theme.popup.patch(theme.header), true),
+            (
+                format!("It may be on a drive that was removed, or it may be missing or damaged ({why})."),
+                theme.popup.patch(theme.error),
+                true,
+            ),
+            ("Press Enter to choose where the data is.".to_string(), theme.popup.patch(theme.footer), true),
+        ];
+        let mut lines: Vec<(String, Style)> = vec![(String::new(), theme.popup)];
+        for (text, style, gap) in paragraphs {
+            lines.extend(wrap_plain(&text, text_width).into_iter().map(|l| (l, style)));
+            if gap {
+                lines.push((String::new(), theme.popup));
+            }
+        }
+        let inner = self.popup(f, area, "Data file missing", "Enter find the data", width, lines.len() + 2);
+        for (k, (text, style)) in lines.iter().take(usize::from(inner.height)).enumerate() {
+            f.render_widget(Paragraph::new(format!("  {text}")).style(*style), row_rect(inner, k));
+        }
+    }
+
     pub(super) fn render_data_folder(&self, f: &mut Frame, area: Rect, theme: &Theme) {
         let Some(Overlay::DataFolder { input, message, on_cd }) = &self.overlay else { return };
         let width = usize::from(area.width).saturating_sub(4).clamp(56, 80);

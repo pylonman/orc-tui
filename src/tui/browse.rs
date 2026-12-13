@@ -453,6 +453,10 @@ impl Browser<'_> {
                 self.save_place();
                 return;
             }
+            // Couldn't be read, rather than gone from this title: the data-lost window follows.
+            if self.read_error.is_some() {
+                return;
+            }
         }
         self.status = Some(Status::info(if back { "No earlier place" } else { "No later place" }));
     }
@@ -470,16 +474,24 @@ impl Browser<'_> {
     }
 
     /// Opens a book at a chapter, scrolled to a text position. Returns false if the book or
-    /// chapter isn't in this title.
+    /// chapter isn't in this title, or the chapter couldn't be read.
     pub(super) fn go_to(&mut self, book: &str, topic: i32, anchor: Anchor) -> bool {
         let label = self.label_for(book);
         let Some(g) = self.title.group(book) else { return false };
         if topic < g.first || topic > g.last || self.title.topic(topic).is_none() {
             return false;
         }
+        // Read first: if it fails, the book, chapter and reading place stay as they were.
+        let paragraphs = match self.title.text(topic) {
+            Ok(paragraphs) => paragraphs,
+            Err(e) => {
+                self.read_failed(e);
+                return false;
+            }
+        };
         self.open_book(book, &label);
         let Some(index) = self.book.chapters.iter().position(|&t| t == topic) else { return false };
-        self.open_chapter(index);
+        self.show_chapter(index, paragraphs);
         self.book.sel = index;
         self.reader.pending_anchor = Some(anchor);
         // Highlight the book in the library so Esc lands on it.
@@ -542,12 +554,25 @@ impl Browser<'_> {
         }
     }
 
-    /// Opens chapter `index` of the open book; returns false if there is no such chapter.
+    /// Opens chapter `index` of the open book; returns false if there is no such chapter, or it
+    /// couldn't be read (see `read_failed`).
     pub(super) fn open_chapter(&mut self, index: usize) -> bool {
         let Some(&topic) = self.book.chapters.get(index) else { return false };
-        self.reader = Reader { chapter: index, paragraphs: self.title.text(topic), ..Reader::default() };
-        self.view = View::Reader;
+        let paragraphs = match self.title.text(topic) {
+            Ok(paragraphs) => paragraphs,
+            Err(e) => {
+                self.read_failed(e);
+                return false;
+            }
+        };
+        self.show_chapter(index, paragraphs);
         true
+    }
+
+    /// Shows chapter `index` of the open book, already read, in the reader.
+    fn show_chapter(&mut self, index: usize, paragraphs: Vec<TextParagraph>) {
+        self.reader = Reader { chapter: index, paragraphs, ..Reader::default() };
+        self.view = View::Reader;
     }
 }
 

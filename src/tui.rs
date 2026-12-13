@@ -81,6 +81,9 @@ enum Overlay {
     /// Where the data was found and why, shown once when it was found by searching (see
     /// `locate::found_reason`), and why the folder couldn't be remembered, if it couldn't.
     DataFound { source: orc::Source, not_remembered: Option<String> },
+    /// In reduced memory mode, OBJ.aaa couldn't be read, and why. Closing it goes to the locate
+    /// screen (`Next::DataLost`).
+    DataLost { why: String },
 }
 
 /// A message shown in the footer in place of the key hints until the next key press.
@@ -113,6 +116,11 @@ struct Browser<'a> {
     /// Asked for from the options menu: copy the CD the data is read from to this computer. The
     /// app switches to the copy screen.
     copy_cd: bool,
+    /// Why OBJ.aaa couldn't be read, in reduced memory mode, until the next frame shows it
+    /// (`read_failed`).
+    read_error: Option<String>,
+    /// Closing the data-lost window asks for this: the app goes to the locate screen.
+    data_lost: bool,
     /// Newest first.
     bookmarks: Vec<Bookmark>,
     /// The bookmarks list, grouped by book and chapter.
@@ -166,6 +174,8 @@ impl<'a> Browser<'a> {
             data_path: title_path.parent().unwrap_or(title_path).to_path_buf(),
             reload: None,
             copy_cd: false,
+            read_error: None,
+            data_lost: false,
             bookmarks: bookmarks::load(),
             bookmark_tree: Tree::default(),
             bookmark_book: None,
@@ -193,10 +203,25 @@ impl<'a> Browser<'a> {
             let chapter = title.topic(place.topic).map(chapter_label).unwrap_or_default();
             b.status = Some(Status::info(format!("Press l to return to {} — {}", b.label_for(&place.book), chapter)));
         }
+        if b.prefs.reduced_memory {
+            if let Err(e) = title.set_reduced(true) {
+                b.read_failed(e);
+            }
+        }
         b
     }
 
+    /// OBJ.aaa couldn't be read (only in reduced memory mode): the next frame shows why, in the
+    /// data-lost window. Things done while drawing can fail too, so it waits for the next frame
+    /// rather than opening the window at once.
+    fn read_failed(&mut self, why: impl std::fmt::Display) {
+        self.read_error = Some(why.to_string());
+    }
+
     fn render(&mut self, f: &mut Frame) {
+        if let Some(why) = self.read_error.take() {
+            self.overlay = Some(Overlay::DataLost { why });
+        }
         let area = f.area();
         let theme = self.prefs.current_theme().clone();
         if too_small(f, theme.base) {
@@ -299,6 +324,7 @@ impl<'a> Browser<'a> {
             Some(Overlay::Results) => self.render_results(f, area, &theme),
             Some(Overlay::DataFolder { .. }) => self.render_data_folder(f, area, &theme),
             Some(Overlay::DataFound { .. }) => self.render_data_found(f, area, &theme),
+            Some(Overlay::DataLost { .. }) => self.render_data_lost(f, area, &theme),
             None => {}
         }
     }
@@ -432,6 +458,9 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 data = Some(*next);
             }
             Next::Quit => return Ok(()),
+            // The data is dropped with this loop's `title`, closing OBJ.aaa, and the locate
+            // screen asks where it is, as on first launch.
+            Next::DataLost => data = None,
         }
     }
 }
@@ -441,6 +470,8 @@ enum Next {
     Quit,
     /// Switch to other data, opened from the options menu or copied from the CD.
     Open(Box<(Title, TitleLocation)>),
+    /// OBJ.aaa couldn't be read in reduced memory mode: ask where the data is.
+    DataLost,
 }
 
 /// The browser's event loop, until it quits or switches to other data. Copying the CD (Tab in
@@ -453,6 +484,11 @@ fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Res
     loop {
         if std::mem::take(&mut redraw) {
             terminal.draw(|f| browser.render(f))?;
+            // Drawing read a chapter that couldn't be read: draw again to say so.
+            if browser.read_error.is_some() {
+                redraw = true;
+                continue;
+            }
         }
         // Once the reading place has stayed put for a moment, save it.
         if browser.place_unsaved() && !event::poll(SAVE_PLACE_AFTER.saturating_sub(last_event.elapsed()))? {
@@ -479,6 +515,10 @@ fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Res
         }
         if let Some(next) = browser.reload.take() {
             return Ok(Next::Open(Box::new(next)));
+        }
+        if std::mem::take(&mut browser.data_lost) {
+            browser.save_place();
+            return Ok(Next::DataLost);
         }
         if std::mem::take(&mut browser.copy_cd) {
             if let Some(copy) = browser.copy_the_cd(terminal)? {
@@ -580,6 +620,25 @@ mod tests {
             assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
             assert!(!b.on_key(KeyEvent::new(close, KeyModifiers::NONE)));
             assert!(b.overlay.is_none(), "{close:?} closes the help");
+        }
+    }
+
+    #[test]
+    fn a_read_error_says_so_then_goes_to_the_locate_screen() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        b.read_failed("it has changed since it was opened");
+        // Shown by the next frame, which may be the one that failed.
+        let screen = (0..20).map(|y| screen_row(&mut b, y)).collect::<Vec<_>>().join("\n");
+        assert!(matches!(b.overlay, Some(Overlay::DataLost { .. })));
+        assert!(screen.contains("can no longer read the data file") && screen.contains("changed since it was opened"), "{screen}");
+        // Keys that would act behind it don't.
+        b.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert!(!b.data_lost && matches!(b.overlay, Some(Overlay::DataLost { .. })));
+        for close in [KeyCode::Enter, KeyCode::Esc] {
+            b.data_lost = false;
+            assert!(!b.on_key(KeyEvent::new(close, KeyModifiers::NONE)), "{close:?} doesn't quit");
+            assert!(b.data_lost, "{close:?} goes to the locate screen");
         }
     }
 
@@ -713,6 +772,82 @@ mod tests_with_data {
 
     #[test]
     #[ignore]
+    fn reduced_memory_is_switched_from_the_options_menu() {
+        let (loc, title) = orc::test_data();
+        let mut b = data_browser(&loc, &title);
+        assert!(!b.prefs.reduced_memory && !title.reduced(), "off by default");
+        b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory), top: 0 });
+        b.on_key(key(KeyCode::Enter));
+        assert!(b.prefs.reduced_memory && title.reduced());
+        assert_eq!(b.settings.get("ui.reduced_memory"), Some("true"));
+        // Chapters still open, read from OBJ.aaa.
+        b.overlay = None;
+        for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter] {
+            b.on_key(key(c));
+        }
+        assert!(b.view == View::Reader && !b.reader.paragraphs.is_empty());
+        assert!(b.read_error.is_none());
+        // A browser started with it on turns it on; and it turns off again.
+        let settings = std::mem::take(&mut b.settings);
+        let (_, title2) = orc::test_data();
+        let mut b = Browser::new(&title2, &loc.title, Vec::new(), settings);
+        assert!(title2.reduced());
+        b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory), top: 0 });
+        b.on_key(key(KeyCode::Enter));
+        assert!(!b.prefs.reduced_memory && !title2.reduced());
+    }
+
+    /// When OBJ.aaa can't be read: a failed jump leaves the reader where it was, and reduced
+    /// memory that can't be turned on stays off without ending the session. Run on a copy, which
+    /// is shortened, then deleted.
+    #[test]
+    #[ignore]
+    fn failed_reads_leave_the_session_as_it_was() {
+        let (loc, _) = orc::test_data();
+        let dir = std::env::temp_dir().join(format!("orc-tui-failed-reads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp folder");
+        let copy = dir.join("OBJ.aaa");
+        std::fs::copy(&loc.title, &copy).expect("copy OBJ.aaa");
+        let title = Title::open(&copy).expect("open the copy");
+        let mut b = Browser::new(&title, &copy, orc::load_library(&loc, &title), Settings::default());
+        for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter] {
+            b.on_key(key(c));
+        }
+        let reading = (b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.paragraphs.len());
+        b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory), top: 0 });
+        b.on_key(key(KeyCode::Enter));
+        assert!(title.reduced());
+        b.overlay = None;
+        // Shortened: going to another book's chapter fails and changes nothing.
+        std::fs::OpenOptions::new().write(true).open(&copy).and_then(|f| f.set_len(1000)).expect("shorten");
+        let other = b
+            .library
+            .entries
+            .iter()
+            .flat_map(|e| orc::books(std::slice::from_ref(e)))
+            .find(|e| e.group != reading.1)
+            .map(|e| e.group.clone());
+        let other = other.expect("another book");
+        let first = title.group(&other).expect("its group").first;
+        assert!(!b.go_to(&other, first, Anchor::default()));
+        assert_eq!((b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.paragraphs.len()), reading);
+        assert!(b.read_error.is_some() && b.reading_place().is_some(), "the place can still be saved");
+        // Deleted, with the text in memory: reduced memory can't be turned on, and reading goes on.
+        let copy2 = dir.join("copy2.aaa");
+        std::fs::copy(&loc.title, &copy2).expect("copy again");
+        let title2 = Title::open(&copy2).expect("open the second copy");
+        std::fs::remove_file(&copy2).expect("delete");
+        let mut b2 = Browser::new(&title2, &copy2, Vec::new(), Settings::default());
+        b2.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory), top: 0 });
+        b2.on_key(key(KeyCode::Enter));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!b2.prefs.reduced_memory && !title2.reduced() && b2.read_error.is_none());
+        assert!(b2.status.as_ref().is_some_and(|s| s.error && s.text.starts_with("Couldn't turn on reduced memory")), "{:?}", b2.status);
+        assert!(matches!(b2.overlay, Some(Overlay::Options { .. })), "the menu stays open");
+    }
+
+    #[test]
+    #[ignore]
     fn places_at_the_end_of_a_chapter_show_at_the_top() {
         let (loc, title) = orc::test_data();
         let mut b = data_browser(&loc, &title);
@@ -722,7 +857,7 @@ mod tests_with_data {
         for g in &groups {
             let Some(range) = title.group(g) else { continue };
             for topic in (range.first..=range.last).filter(|&t| title.topic(t).is_some()) {
-                let lines = reader_lines(&title, &title.text(topic), LayoutKey { width: 100, ..LayoutKey::default() });
+                let lines = reader_lines(&title, &title.text(topic).expect("text"), LayoutKey { width: 100, ..LayoutKey::default() });
                 let Some(last) = lines.iter().rev().find_map(|l| l.anchor) else { continue };
                 // A place on the last line opens with that line at the top, and stays the
                 // reading place rather than moving up to the top of the last screenful.
