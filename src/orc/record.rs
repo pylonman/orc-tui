@@ -7,7 +7,8 @@
 //! NUL-terminated strings, and the next one is added before each command.
 
 use super::container::{err, u16_at, u32_at, Result};
-use super::title::{push_cp1252, Align, Paragraph, Span};
+use super::cp1252::push_cp1252;
+use super::model::{Align, Paragraph, Span};
 
 /// Decodes a record's LinkData1 (`commands`) and expanded LinkData2 (`text`) into `out`.
 ///

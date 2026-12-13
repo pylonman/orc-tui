@@ -1,7 +1,8 @@
 //! Reading the contents index, CNT.IDX, into the tree of folders and books shown as the library.
 
 use super::find_files::TitleLocation;
-use super::title::{cp1252_to_string, Title};
+use super::cp1252::cp1252_to_string;
+use super::title::Title;
 use std::fs;
 
 /// One entry of the contents tree: a folder or a book backed by a group.
