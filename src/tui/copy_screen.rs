@@ -216,9 +216,9 @@ impl CopyScreen<'_> {
 }
 
 /// Shows what copying the CD in `from` involves, with a choice between just the data and an exact
-/// copy, and copies it to this computer on Enter (see `copy::copy_data`), then opens the copy. Esc
-/// goes back before the copy starts and cancels it after.
-pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &TitleLocation) -> io::Result<Copied> {
+/// copy, and copies it to this computer on Enter (see `copy::copy_data`), then opens the copy (in
+/// reduced memory mode if `reduced`). Esc goes back before the copy starts and cancels it after.
+pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &TitleLocation, reduced: bool) -> io::Result<Copied> {
     let Some(to) = crate::settings::data_dir() else {
         return Ok(Copied::Failed("ORC-TUI can't tell where to put the copy: there's no home folder.".into()));
     };
@@ -262,7 +262,7 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
         if job.as_ref().is_some_and(JoinHandle::is_finished) {
             let result = job.take().and_then(|j| j.join().ok());
             return Ok(match result {
-                Some(Ok(copied)) => match Title::open(&copied.title) {
+                Some(Ok(copied)) => match Title::open(&copied.title, reduced) {
                     Ok(title) => Copied::Done(Box::new((title, copied))),
                     Err(e) => Copied::Failed(format!("Copied, but couldn't read the copy: {e}")),
                 },

@@ -44,6 +44,6 @@ pub fn needed_length(path: &std::path::Path) -> Option<u64> {
 pub fn test_data() -> (TitleLocation, Title) {
     let folder = std::env::var_os("ORC_DATA").expect("set ORC_DATA to the folder holding OBJ.aaa");
     let loc = locate_title(std::path::Path::new(&folder)).expect("ORC data in ORC_DATA");
-    let title = Title::open(&loc.title).expect("readable title");
+    let title = Title::open(&loc.title, false).expect("readable title");
     (loc, title)
 }

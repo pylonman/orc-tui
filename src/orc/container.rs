@@ -130,6 +130,11 @@ impl DataFile {
     }
 
     /// The open file, to read from with `read_exact_at`.
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// The open file, to read from with `read_exact_at`.
     pub fn into_file(self) -> File {
         self.file
     }
