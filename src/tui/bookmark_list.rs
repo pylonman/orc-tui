@@ -145,7 +145,7 @@ impl Browser<'_> {
         let from = self.jump_origin();
         if self.go_to(&p.book, p.topic, p.anchor) {
             self.record_jump(from);
-        } else {
+        } else if self.read_error.is_none() {
             self.status = Some(Status::error("That bookmark's book or chapter isn't in this title"));
         }
     }
@@ -178,6 +178,10 @@ impl Browser<'_> {
     /// the reader's footer, or None if the chapter couldn't be read (see `read_failed`; this runs
     /// while the list is drawn). Chapter layouts are cached until a layout setting changes.
     fn bookmark_line_number(&mut self, p: &Place, width: usize) -> Option<usize> {
+        // Once a read has failed this frame, the rest would too.
+        if self.read_error.is_some() {
+            return None;
+        }
         let key = self.prefs.layout_key(width);
         if self.anchor_cache.key != key {
             self.anchor_cache = AnchorCache { key, chapters: HashMap::new() };

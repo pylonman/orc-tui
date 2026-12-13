@@ -797,6 +797,55 @@ mod tests_with_data {
         assert!(!b.prefs.reduced_memory && !title2.reduced());
     }
 
+    /// When OBJ.aaa can't be read: a failed jump leaves the reader where it was, and reduced
+    /// memory that can't be turned on stays off without ending the session. Run on a copy, which
+    /// is shortened, then deleted.
+    #[test]
+    #[ignore]
+    fn failed_reads_leave_the_session_as_it_was() {
+        let (loc, _) = orc::test_data();
+        let dir = std::env::temp_dir().join(format!("orc-tui-failed-reads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp folder");
+        let copy = dir.join("OBJ.aaa");
+        std::fs::copy(&loc.title, &copy).expect("copy OBJ.aaa");
+        let title = Title::open(&copy).expect("open the copy");
+        let mut b = Browser::new(&title, &copy, orc::load_library(&loc, &title), Settings::default());
+        for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter] {
+            b.on_key(key(c));
+        }
+        let reading = (b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.paragraphs.len());
+        b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory), top: 0 });
+        b.on_key(key(KeyCode::Enter));
+        assert!(title.reduced());
+        b.overlay = None;
+        // Shortened: going to another book's chapter fails and changes nothing.
+        std::fs::OpenOptions::new().write(true).open(&copy).and_then(|f| f.set_len(1000)).expect("shorten");
+        let other = b
+            .library
+            .entries
+            .iter()
+            .flat_map(|e| orc::books(std::slice::from_ref(e)))
+            .find(|e| e.group != reading.1)
+            .map(|e| e.group.clone());
+        let other = other.expect("another book");
+        let first = title.group(&other).expect("its group").first;
+        assert!(!b.go_to(&other, first, Anchor::default()));
+        assert_eq!((b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.paragraphs.len()), reading);
+        assert!(b.read_error.is_some() && b.reading_place().is_some(), "the place can still be saved");
+        // Deleted, with the text in memory: reduced memory can't be turned on, and reading goes on.
+        let copy2 = dir.join("copy2.aaa");
+        std::fs::copy(&loc.title, &copy2).expect("copy again");
+        let title2 = Title::open(&copy2).expect("open the second copy");
+        std::fs::remove_file(&copy2).expect("delete");
+        let mut b2 = Browser::new(&title2, &copy2, Vec::new(), Settings::default());
+        b2.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory), top: 0 });
+        b2.on_key(key(KeyCode::Enter));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!b2.prefs.reduced_memory && !title2.reduced() && b2.read_error.is_none());
+        assert!(b2.status.as_ref().is_some_and(|s| s.error && s.text.starts_with("Couldn't turn on reduced memory")), "{:?}", b2.status);
+        assert!(matches!(b2.overlay, Some(Overlay::Options { .. })), "the menu stays open");
+    }
+
     #[test]
     #[ignore]
     fn places_at_the_end_of_a_chapter_show_at_the_top() {

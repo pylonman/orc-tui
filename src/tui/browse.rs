@@ -453,6 +453,10 @@ impl Browser<'_> {
                 self.save_place();
                 return;
             }
+            // Couldn't be read, rather than gone from this title: the data-lost window follows.
+            if self.read_error.is_some() {
+                return;
+            }
         }
         self.status = Some(Status::info(if back { "No earlier place" } else { "No later place" }));
     }
@@ -477,11 +481,17 @@ impl Browser<'_> {
         if topic < g.first || topic > g.last || self.title.topic(topic).is_none() {
             return false;
         }
+        // Read first: if it fails, the book, chapter and reading place stay as they were.
+        let paragraphs = match self.title.text(topic) {
+            Ok(paragraphs) => paragraphs,
+            Err(e) => {
+                self.read_failed(e);
+                return false;
+            }
+        };
         self.open_book(book, &label);
         let Some(index) = self.book.chapters.iter().position(|&t| t == topic) else { return false };
-        if !self.open_chapter(index) {
-            return false;
-        }
+        self.show_chapter(index, paragraphs);
         self.book.sel = index;
         self.reader.pending_anchor = Some(anchor);
         // Highlight the book in the library so Esc lands on it.
@@ -555,9 +565,14 @@ impl Browser<'_> {
                 return false;
             }
         };
+        self.show_chapter(index, paragraphs);
+        true
+    }
+
+    /// Shows chapter `index` of the open book, already read, in the reader.
+    fn show_chapter(&mut self, index: usize, paragraphs: Vec<TextParagraph>) {
         self.reader = Reader { chapter: index, paragraphs, ..Reader::default() };
         self.view = View::Reader;
-        true
     }
 }
 

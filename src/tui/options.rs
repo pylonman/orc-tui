@@ -278,14 +278,21 @@ impl Browser<'_> {
         self.save_prefs();
     }
 
-    /// Turns reduced memory mode on or off, at once, and saves the choice. If OBJ.aaa can't be
-    /// read, the data-lost window says so.
+    /// Turns reduced memory mode on or off, at once, and saves the choice. If it can't be turned
+    /// on, the text is still all in memory, so reading carries on and the footer says why; if it
+    /// can't be turned off, the text is lost, and the data-lost window says so.
     fn toggle_reduced_memory(&mut self) {
-        self.prefs.reduced_memory = !self.prefs.reduced_memory;
-        self.save_prefs();
-        if let Err(e) = self.title.set_reduced(self.prefs.reduced_memory) {
-            return self.read_failed(e);
+        let on = !self.prefs.reduced_memory;
+        if let Err(e) = self.title.set_reduced(on) {
+            if on {
+                self.status = Some(Status::error(format!("Couldn't turn on reduced memory: {e}")));
+            } else {
+                self.read_failed(e);
+            }
+            return;
         }
+        self.prefs.reduced_memory = on;
+        self.save_prefs();
         if self.status.is_none() {
             self.status = Some(Status::info(if self.prefs.reduced_memory {
                 "Reduced memory: chapters are read from OBJ.aaa as they're opened"

@@ -604,7 +604,8 @@ impl Title {
         if self.block_start.len() < 2 {
             return Ok(()); // no text to read: `Title::empty`
         }
-        let content = self.content.read().unwrap_or_else(PoisonError::into_inner);
+        // Held throughout, so nothing reads or switches in between.
+        let mut content = self.content.write().unwrap_or_else(PoisonError::into_inner);
         let next = match (&*content, on) {
             (Content::Memory(stream), true) => {
                 let check = self.block_start.windows(2).map(|w| block_hash(&stream[w[0] as usize..w[1] as usize])).collect();
@@ -616,15 +617,11 @@ impl Title {
                 Content::File { file: data.into_file(), topic_at, check }
             }
             (Content::File { file, topic_at, check }, false) => {
-                match self.read_blocks(file, *topic_at, check, 0, self.block_start.len() - 2)? {
-                    Chunk::Read { bytes, .. } => Content::Memory(Arc::new(bytes)),
-                    Chunk::Memory(stream) => Content::Memory(stream),
-                }
+                Content::Memory(Arc::new(self.read_blocks(file, *topic_at, check, 0, self.block_start.len() - 2)?))
             }
             _ => return Ok(()),
         };
-        drop(content);
-        *self.content.write().unwrap_or_else(PoisonError::into_inner) = next;
+        *content = next;
         Ok(())
     }
 
@@ -638,8 +635,14 @@ impl Title {
                 let (Some(first), Some(last)) = (records.first(), records.last()) else {
                     return Ok(Chunk::Read { bytes: Vec::new(), base: 0 });
                 };
+                let (start, end) = (first.commands.start, last.text.end);
+                // Records with no bytes at all: nothing to read.
+                if start >= end {
+                    return Ok(Chunk::Read { bytes: Vec::new(), base: start });
+                }
                 // The last block is the one holding the last byte: the range ends just past it.
-                self.read_blocks(file, *topic_at, check, self.block_of(first.commands.start), self.block_of(last.text.end - 1))
+                let bytes = self.read_blocks(file, *topic_at, check, self.block_of(start), self.block_of(end - 1))?;
+                Ok(Chunk::Read { bytes, base: self.block_start[self.block_of(start)] as usize })
             }
         }
     }
@@ -650,8 +653,9 @@ impl Title {
     }
 
     /// Reads blocks `first..=last` of |TOPIC (which starts at `topic_at` in `file`) and
-    /// decompresses them, checking each against its checksum.
-    fn read_blocks(&self, file: &File, topic_at: u64, check: &[u32], first: usize, last: usize) -> Result<Chunk> {
+    /// decompresses them, checking each against its checksum: the stream from block `first`'s
+    /// start to block `last`'s end.
+    fn read_blocks(&self, file: &File, topic_at: u64, check: &[u32], first: usize, last: usize) -> Result<Vec<u8>> {
         // The last block can be shorter than BLOCK_SIZE.
         let (from, to) = (first * BLOCK_SIZE, ((last + 1) * BLOCK_SIZE).min(self.topic_size));
         let mut raw = vec![0; to - from];
@@ -669,7 +673,7 @@ impl Title {
                 return Err(Error(CHANGED.into()));
             }
         }
-        Ok(Chunk::Read { bytes, base })
+        Ok(bytes)
     }
 }
 
