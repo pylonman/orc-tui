@@ -26,15 +26,27 @@ pub(super) fn directions(k: &KeyEvent) -> Directions {
 }
 
 /// The paging keys, the same on every screen and list: how far they move with `page` rows to a
-/// page. z/x page too, so the left hand can stay on WASD.
+/// page. z/x page and e/c go to the top and bottom too, so the left hand can stay on WASD: e and c
+/// sit in the top and bottom rows, beside w and s.
 pub(super) fn paging(k: &KeyEvent, page: i64) -> Option<i64> {
+    // Letters page only on their own, so Ctrl+C, Alt+C (match case) and the like never move.
+    let letter = |c: char| plain_letter(k, c);
     match k.code {
-        KeyCode::PageUp | KeyCode::Char('z' | 'Z') => Some(-page),
-        KeyCode::PageDown | KeyCode::Char('x' | 'X') => Some(page),
-        KeyCode::Home | KeyCode::Char('g') => Some(-1_000_000),
-        KeyCode::End | KeyCode::Char('G') => Some(1_000_000),
+        KeyCode::PageUp => Some(-page),
+        KeyCode::PageDown => Some(page),
+        KeyCode::Home => Some(-1_000_000),
+        KeyCode::End => Some(1_000_000),
+        _ if letter('z') => Some(-page),
+        _ if letter('x') => Some(page),
+        _ if letter('e') => Some(-1_000_000),
+        _ if letter('c') => Some(1_000_000),
         _ => None,
     }
+}
+
+/// Whether `k` is the letter `c`, in either case (so Caps Lock doesn't matter), without Ctrl or Alt.
+pub(super) fn plain_letter(k: &KeyEvent, c: char) -> bool {
+    matches!(k.code, KeyCode::Char(x) if x.eq_ignore_ascii_case(&c)) && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
 }
 
 /// Keys that close a popup: ← (and A), Esc, Backspace and q.
@@ -131,7 +143,8 @@ impl Browser<'_> {
         self.status = None;
         self.reader.landed = None;
         let ch = |c: char| k.code == KeyCode::Char(c);
-        if ch('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+        // Either case: a terminal can report Ctrl+C with Caps Lock on as Ctrl+Shift+C.
+        if (ch('c') || ch('C')) && k.modifiers.contains(KeyModifiers::CONTROL) {
             self.save_place();
             return true;
         }
@@ -140,9 +153,7 @@ impl Browser<'_> {
             return false;
         }
         let Directions { up, down, left, right } = directions(&k);
-        let esc = k.code == KeyCode::Esc;
-        let backspace = k.code == KeyCode::Backspace;
-        let escape = esc || backspace;
+        let escape = matches!(k.code, KeyCode::Esc | KeyCode::Backspace);
 
         let page = self.body_height as i64 - 1;
         let step = if up {
@@ -199,17 +210,17 @@ impl Browser<'_> {
             self.next_match(if ch('n') { 1 } else { -1 });
             return false;
         }
-        // While reading after a search, the first Esc ends it (and its highlights); 'f' then
-        // searches the chapter in view.
-        if esc && self.view == View::Reader && self.search.is_some() {
+        // While reading after a search, the first Esc or Backspace ends it (and its highlights);
+        // 'f' then searches the chapter in view.
+        if escape && self.view == View::Reader && self.search.is_some() {
             self.search = None;
             return false;
         }
-        // While reading, 'b' adds or removes a bookmark and 'B' lists this book's bookmarks;
-        // elsewhere, both list the bookmarks (all in the library, this book's in its chapter list).
+        // 'b' lists the bookmarks (all in the library, this book's elsewhere), and 'B' while
+        // reading adds one. Only adds: Caps Lock+b sends 'B', so it mustn't remove anything.
         if ch('b') || ch('B') {
-            if self.view == View::Reader && ch('b') {
-                self.toggle_bookmark();
+            if self.view == View::Reader && ch('B') {
+                self.add_bookmark();
             } else {
                 self.open_bookmarks();
             }
@@ -258,8 +269,8 @@ impl Browser<'_> {
                 }
             }
             View::Reader => {
-                // Left/right page through the book's chapters; left on the first chapter (or
-                // Backspace) goes up to the chapter list, and Esc goes straight to the library.
+                // Left/right page through the book's chapters; left on the first chapter, Esc and
+                // Backspace go up to the chapter list.
                 if right {
                     let from = self.jump_origin();
                     if self.open_chapter(self.reader.chapter + 1) {
@@ -272,10 +283,7 @@ impl Browser<'_> {
                         self.record_jump(from);
                         self.save_place();
                     }
-                } else if esc {
-                    self.save_place();
-                    self.view = View::Library;
-                } else if left || backspace {
+                } else if left || escape {
                     self.save_place();
                     self.book.sel = self.reader.chapter;
                     self.view = View::Chapters;
@@ -369,20 +377,26 @@ mod tests {
         assert_eq!(b.bookmarks.iter().map(|m| m.place.topic).collect::<Vec<_>>(), [0, 5, 1]);
         assert_eq!(listed(&b), [5]);
 
-        // From the reader: lowercase b toggles a bookmark, uppercase B lists this book's bookmarks.
+        // Uppercase B lists them too outside the reader, so Caps Lock+b is harmless there.
         press(&mut b, KeyCode::Esc);
-        b.view = View::Reader;
-        b.book.group = "B".into();
-        b.book.chapters = vec![5, 6];
-        b.reader.chapter = 0;
         press(&mut b, KeyCode::Char('B'));
         assert!(matches!(b.overlay, Some(Overlay::Bookmarks)));
         assert_eq!(listed(&b), [5]);
         press(&mut b, KeyCode::Char('B'));
         assert!(b.overlay.is_none());
-        // Lowercase b adds a bookmark without opening the list.
-        let before = b.bookmarks.len();
+
+        // From the reader: lowercase b lists this book's bookmarks, uppercase B adds one.
+        b.view = View::Reader;
+        b.book.group = "B".into();
+        b.book.chapters = vec![5, 6];
+        b.reader.chapter = 0;
         press(&mut b, KeyCode::Char('b'));
+        assert!(matches!(b.overlay, Some(Overlay::Bookmarks)));
+        assert_eq!(listed(&b), [5]);
+        press(&mut b, KeyCode::Char('b'));
+        assert!(b.overlay.is_none());
+        let before = b.bookmarks.len();
+        press(&mut b, KeyCode::Char('B'));
         assert!(b.overlay.is_none());
         assert_eq!(b.bookmarks.len(), before + 1);
         b.bookmarks.remove(0);
@@ -398,17 +412,37 @@ mod tests {
         let title = Title::empty();
         let mut b = browser(&title, Vec::new());
         let press = |b: &mut Browser, code| b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
-        // Lists page 5 rows; g and G go to the ends; Space does not page.
+        // Lists page 5 rows; e and c (either case) go to the ends, but not with Ctrl or Alt; Space
+        // does not page.
         b.prefs.theme = 0;
         b.open_picker(false);
         press(&mut b, KeyCode::Char(' '));
         assert_eq!(b.prefs.theme, 0, "Space is unbound from paging");
         press(&mut b, KeyCode::Char('x'));
         assert_eq!(b.prefs.theme, 5.min(b.prefs.themes.len() - 1));
-        press(&mut b, KeyCode::Char('G'));
+        press(&mut b, KeyCode::Char('c'));
+        assert_eq!(b.prefs.theme, b.prefs.themes.len() - 1);
+        press(&mut b, KeyCode::Char('e'));
+        assert_eq!(b.prefs.theme, 0);
+        press(&mut b, KeyCode::Char('C'));
         assert_eq!(b.prefs.theme, b.prefs.themes.len() - 1);
         press(&mut b, KeyCode::Home);
         assert_eq!(b.prefs.theme, 0);
+        for modifier in [KeyModifiers::ALT, KeyModifiers::CONTROL] {
+            for c in ['c', 'x'] {
+                b.on_key(KeyEvent::new(KeyCode::Char(c), modifier));
+                assert_eq!(b.prefs.theme, 0, "{modifier:?}+{c}");
+            }
+        }
+        // Ctrl+C there is quitting, in either case (Caps Lock), not moving.
+        assert!(b.on_key(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::CONTROL)));
+        press(&mut b, KeyCode::Esc);
+        // In help, e and c scroll to the top and bottom of the page.
+        press(&mut b, KeyCode::Char('h'));
+        press(&mut b, KeyCode::Char('c'));
+        assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: usize::MAX })));
+        press(&mut b, KeyCode::Char('e'));
+        assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
         press(&mut b, KeyCode::Esc);
         // Help turns pages with ←/→ and PgUp/PgDn (z/x), resetting vertical scroll.
         press(&mut b, KeyCode::Char('h'));
@@ -426,10 +460,22 @@ mod tests {
         let before = b.prefs.ruler;
         press(&mut b, KeyCode::Char(' '));
         assert_eq!(b.prefs.ruler, !before);
-        for code in [KeyCode::Char('x'), KeyCode::PageDown, KeyCode::End, KeyCode::Char('g')] {
+        for code in [KeyCode::Char('x'), KeyCode::PageDown, KeyCode::End, KeyCode::Char('e')] {
             press(&mut b, code);
             assert!(matches!(b.overlay, Some(Overlay::Options { sel, .. }) if sel == ruler), "{code:?}");
         }
+    }
+
+    #[test]
+    fn e_and_c_type_in_the_find_box() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        b.open_find();
+        for c in "ecEC".chars() {
+            b.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert!(matches!(b.overlay, Some(Overlay::Find)));
+        assert_eq!(b.find.query.text, "ecEC");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use crate::copy::{self, Progress};
 use crate::orc::{self, Title, TitleLocation};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::widgets::Paragraph;
@@ -109,7 +109,40 @@ struct CopyScreen<'a> {
     choice_rows: Cell<[Option<Rect>; 2]>,
 }
 
+/// What a key on the copy screen asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum CopyKey {
+    Stay,
+    /// Back to where the copy was offered.
+    Leave,
+    /// Start copying.
+    Start,
+}
+
 impl CopyScreen<'_> {
+    /// Before copying: ↑↓ and Tab choose, Enter starts, and Esc, Backspace or Ctrl+C go back.
+    /// While copying, only Esc and Ctrl+C cancel it, so a stray Backspace can't stop a long copy.
+    fn on_key(&mut self, k: &KeyEvent) -> CopyKey {
+        let ctrl_c = matches!(k.code, KeyCode::Char('c' | 'C')) && k.modifiers.contains(KeyModifiers::CONTROL);
+        let cancel = k.code == KeyCode::Esc || ctrl_c;
+        if let Some(progress) = &self.copying {
+            if cancel {
+                progress.cancel();
+                self.cancelling = true;
+            }
+            return CopyKey::Stay;
+        }
+        match k.code {
+            _ if cancel || k.code == KeyCode::Backspace => return CopyKey::Leave,
+            KeyCode::Up if self.just_data.is_some() => self.small = true,
+            KeyCode::Down => self.small = false,
+            KeyCode::Tab | KeyCode::BackTab if self.just_data.is_some() => self.small = !self.small,
+            KeyCode::Enter if self.fits() => return CopyKey::Start,
+            _ => {}
+        }
+        CopyKey::Stay
+    }
+
     /// OBJ.aaa's length in the copy chosen: None to copy it whole.
     fn title_length(&self) -> Option<u64> {
         self.just_data.filter(|_| self.small).map(|(length, _)| length)
@@ -292,19 +325,10 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
             _ => continue,
         };
         redraw = true;
-        let quit = k.code == KeyCode::Esc || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL));
-        match (&screen.copying, quit) {
-            (Some(progress), true) => {
-                progress.cancel();
-                screen.cancelling = true;
-            }
-            (None, true) => return Ok(Copied::Cancelled),
-            (None, false) if k.code == KeyCode::Up && screen.just_data.is_some() => screen.small = true,
-            (None, false) if k.code == KeyCode::Down => screen.small = false,
-            (None, false) if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) && screen.just_data.is_some() => {
-                screen.small = !screen.small
-            }
-            (None, false) if k.code == KeyCode::Enter && screen.fits() => {
+        match screen.on_key(&k) {
+            CopyKey::Stay => {}
+            CopyKey::Leave => return Ok(Copied::Cancelled),
+            CopyKey::Start => {
                 let progress = Arc::new(Progress::default());
                 let (from, to, length, shared) = (
                     TitleLocation { title: from.title.clone(), index: from.index.clone() },
@@ -315,7 +339,6 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
                 job = Some(std::thread::spawn(move || copy::copy_data(&from, &to, length, &shared)));
                 screen.copying = Some(progress);
             }
-            _ => {}
         }
     }
 }
@@ -430,5 +453,38 @@ mod tests {
         let shown = text(&screen, 100, 30);
         assert!(!shown.contains("Just the data") && shown.contains(" Enter copy  Esc back"));
         assert_eq!(screen.title_length(), None);
+    }
+
+    #[test]
+    fn backspace_goes_back_but_never_cancels_a_copy() {
+        let from = TitleLocation { title: Path::new("/cd/obj.aaa").into(), index: Path::new("/cd/cnt.idx").into() };
+        let mut screen = CopyScreen {
+            from: &from,
+            to: "/data".into(),
+            whole: 459_000_000,
+            just_data: Some((26_552_320, 26_553_833)),
+            small: true,
+            free: None,
+            copying: None,
+            recent: VecDeque::new(),
+            cancelling: false,
+            choice_rows: Cell::default(),
+        };
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let ctrl_c = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        // Before copying: Esc, Backspace and Ctrl+C (either case) go back; ↓ and Enter choose and start.
+        for k in [key(KeyCode::Esc), key(KeyCode::Backspace), ctrl_c('c'), ctrl_c('C')] {
+            assert_eq!(screen.on_key(&k), CopyKey::Leave, "{k:?}");
+        }
+        assert_eq!(screen.on_key(&key(KeyCode::Down)), CopyKey::Stay);
+        assert!(!screen.small);
+        assert_eq!(screen.on_key(&key(KeyCode::Enter)), CopyKey::Start);
+
+        // While copying, Backspace does nothing; Esc cancels.
+        screen.copying = Some(Arc::new(Progress::default()));
+        assert_eq!(screen.on_key(&key(KeyCode::Backspace)), CopyKey::Stay);
+        assert!(!screen.cancelling, "Backspace doesn't cancel the copy");
+        assert_eq!(screen.on_key(&key(KeyCode::Esc)), CopyKey::Stay);
+        assert!(screen.cancelling);
     }
 }

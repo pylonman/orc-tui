@@ -390,12 +390,12 @@ mod tests {
 
     #[test]
     fn footer_hints_drop_whole_hints_but_keep_help() {
-        let hints = ["↑↓ scroll", "←→ chapter", "b bookmark", "f find", "Esc library", "o options", "h help", "q quit"];
-        let all = " ↑↓ scroll  ←→ chapter  b bookmark  f find  Esc library  o options  h help  q quit";
-        assert_eq!(fit_hints(&hints, 82), all);
+        let hints = ["↑↓ scroll", "←→ chapter", "B bookmark", "f find", "Esc chapters", "o options", "h help", "q quit"];
+        let all = " ↑↓ scroll  ←→ chapter  B bookmark  f find  Esc chapters  o options  h help  q quit";
+        assert_eq!(fit_hints(&hints, 83), all);
         // q quit goes first, then from the right of h help.
-        assert_eq!(fit_hints(&hints, 81), " ↑↓ scroll  ←→ chapter  b bookmark  f find  Esc library  o options  h help");
-        assert_eq!(fit_hints(&hints, 58), " ↑↓ scroll  ←→ chapter  b bookmark  f find  h help");
+        assert_eq!(fit_hints(&hints, 82), " ↑↓ scroll  ←→ chapter  B bookmark  f find  Esc chapters  o options  h help");
+        assert_eq!(fit_hints(&hints, 58), " ↑↓ scroll  ←→ chapter  B bookmark  f find  h help");
         assert_eq!(fit_hints(&hints, 3), " h help");
         for room in 0..90 {
             let shown = fit_hints(&hints, room);

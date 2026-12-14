@@ -86,25 +86,21 @@ impl Browser<'_> {
         cut_end(&text.unwrap_or_default(), MAX)
     }
 
-    /// The `b` key while reading: removes the bookmark whose star is showing (the one nearest
-    /// the top if there are several), or bookmarks the top of the screen.
-    pub(super) fn toggle_bookmark(&mut self) {
+    /// The `B` key while reading: bookmarks the top of the screen, unless a bookmark's star is
+    /// already showing. It never removes one (that's done in the list), since Caps Lock+b sends B.
+    pub(super) fn add_bookmark(&mut self) {
         if self.book.chapters.is_empty() {
             return;
         }
-        if let Some(&(index, _)) = self.visible_bookmarks().first() {
-            self.bookmarks.remove(index);
-            self.status = Some(match bookmarks::save(&self.bookmarks) {
-                Ok(()) => Status::info("Bookmark removed"),
-                Err(e) => Status::error(format!("Couldn't save bookmarks: {e}")),
-            });
+        if !self.visible_bookmarks().is_empty() {
+            self.status = Some(Status::info("Already bookmarked · b to manage"));
             return;
         }
         let place = Place { book: self.book.group.clone(), topic: self.book.chapters[self.reader.chapter], anchor: self.current_anchor() };
         let mark = Bookmark { place, excerpt: self.excerpt() };
         self.bookmarks.insert(0, mark);
         self.status = Some(match bookmarks::save(&self.bookmarks) {
-            Ok(()) => Status::info("Bookmark added; B lists this book's bookmarks"),
+            Ok(()) => Status::info("Bookmark added; b lists this book's bookmarks"),
             Err(e) => Status::error(format!("Couldn't save bookmarks: {e}")),
         });
     }
@@ -130,12 +126,20 @@ impl Browser<'_> {
     }
 
     /// Opens the bookmarks list: from a book's chapter list or reader, that book's bookmarks; from
-    /// the library, every book's, with the books closed (unless there is only one).
+    /// the library, every book's, with the books closed (unless there is only one). From the
+    /// reader, the bookmark on screen (if any) is highlighted.
     pub(super) fn open_bookmarks(&mut self) {
         self.bookmark_book = (self.view != View::Library).then(|| self.book.group.clone());
         let order = self.listed_bookmarks();
         self.bookmark_tree = Tree::default();
-        self.bookmark_tree.open_single(&bookmark_keys(&self.bookmarks, &order));
+        let keys = bookmark_keys(&self.bookmarks, &order);
+        self.bookmark_tree.open_single(&keys);
+        // Opened while reading, the bookmark on screen starts highlighted, so removing it is b, Del.
+        if let Some(&(index, _)) = self.visible_bookmarks().first() {
+            if let Some(i) = order.iter().position(|&o| o == index) {
+                self.bookmark_tree.reveal(&keys, i);
+            }
+        }
         self.overlay = Some(Overlay::Bookmarks);
     }
 
