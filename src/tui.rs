@@ -1052,8 +1052,6 @@ mod tests_with_data {
         assert_eq!(b.status, Some(Status::info("No earlier place")));
     }
 
-    /// Follows every link as Enter does: each lands with its word on screen, and each page
-    /// number in a book's index lands on the word just after that page's marker.
     /// While reading, B adds a bookmark (never removes one, since Caps Lock+b sends B), and b lists
     /// the book's bookmarks with the one on screen highlighted, so Del then removes it.
     #[test]
@@ -1096,6 +1094,8 @@ mod tests_with_data {
         assert_eq!(b.bookmarks[0].place.topic, second, "Del removed the one on screen");
     }
 
+    /// Follows every link as Enter does: each lands with its word on screen, and each page
+    /// number in a book's index lands on the word just after that page's marker.
     #[test]
     #[ignore]
     fn every_link_lands_on_its_page() {
