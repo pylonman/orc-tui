@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use super::theme::Theme;
-use super::widgets::{display_path, draw_frame, row_rect, too_small, wrap_plain};
+use super::widgets::{display_path, draw_frame, draw_title_bar, row_rect, too_small, wrap_plain, TitleBar};
 use super::APP_NAME;
 
 /// Width of the text on the screen.
@@ -75,7 +75,7 @@ fn render_reading(f: &mut Frame, theme: &Theme, from: &TitleLocation) {
     if too_small(f, theme.base) {
         return;
     }
-    let (body, _) = draw_frame(f, &format!("{APP_NAME} · Copy the CD to this computer"), theme);
+    let (body, _) = draw_copy_frame(f, theme);
     let width = usize::from(body.width).saturating_sub(4).min(MAX_PROSE_WIDTH);
     let text = format!("Reading the CD in {} …", display_path(from.title.parent().unwrap_or(&from.title)));
     for (i, line) in wrap_plain(&text, width).iter().enumerate().take(usize::from(body.height.saturating_sub(1))) {
@@ -84,6 +84,13 @@ fn render_reading(f: &mut Frame, theme: &Theme, from: &TitleLocation) {
             row_rect(Rect::new(body.x + 2, body.y + 1, width as u16, body.height.saturating_sub(1)), i),
         );
     }
+}
+
+/// The frame and title bar of the copy screen; returns the body and footer areas.
+fn draw_copy_frame(f: &mut Frame, theme: &Theme) -> (Rect, Rect) {
+    let (header, body, footer) = draw_frame(f, theme);
+    draw_title_bar(f.buffer_mut(), header, &TitleBar::centred(&[&format!("{APP_NAME} · Copy the CD to this computer")]), theme);
+    (body, footer)
 }
 
 struct CopyScreen<'a> {
@@ -162,7 +169,7 @@ impl CopyScreen<'_> {
         if too_small(f, theme.base) {
             return;
         }
-        let (body, footer) = draw_frame(f, &format!("{APP_NAME} · Copy the CD to this computer"), theme);
+        let (body, footer) = draw_copy_frame(f, theme);
         let keys = match (&self.copying, self.fits()) {
             (Some(_), _) if self.cancelling => " Cancelling…",
             (Some(_), _) => " Esc cancel",

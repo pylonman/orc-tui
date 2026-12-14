@@ -29,7 +29,6 @@ use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, E
 use ratatui::layout::{Alignment, Rect};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use std::io;
-use unicode_width::UnicodeWidthStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
@@ -39,7 +38,7 @@ use locate::{data_search_folders, locate_screen, on_disc, remember_data_folder};
 use mouse::{hint_keys, Clicks, MouseButtons};
 use options::Prefs;
 use tree::Tree;
-use widgets::{dim_background, display_path, draw_frame, fit_hints, put_line, too_small, TextInput};
+use widgets::{dim_background, display_path, draw_frame, draw_title_bar, fit_hints, put_line, too_small, TextInput, TitleBar, LIBRARY_TITLES};
 
 const APP_NAME: &str = "ORC-TUI";
 
@@ -230,13 +229,12 @@ impl<'a> Browser<'a> {
             return;
         }
         self.clicks.clear();
-        // The same title bar on every screen; the book and chapter show in the text itself.
-        let (body, footer) = draw_frame(f, APP_NAME, &theme);
+        let (header, body, footer) = draw_frame(f, &theme);
         self.body_height = usize::from(body.height).max(1);
         self.body_top = body.y;
 
-        // Width taken by the reader's position indicator at the right of the footer.
-        let mut indicator_width = 0;
+        // While reading: whether a bookmarked line is on screen, and the position, for the title bar.
+        let mut position = None;
         let keys: Vec<&'static str> = match self.view {
             View::Library => {
                 self.render_library(f, body, &theme);
@@ -253,21 +251,16 @@ impl<'a> Browser<'a> {
                     self.relayout(key);
                 }
                 let bookmark_shown = self.render_reader(f, body, width, &theme);
-                let position = format!(
-                    "{}/{}  line {}/{} ",
-                    self.reader.chapter + 1,
-                    self.book.chapters.len(),
-                    (self.reader.scroll + 1).min(self.reader.lines.len()),
-                    self.reader.lines.len()
-                );
-                // A star when a bookmarked line is on screen.
-                let mark = format!("{} ", if bookmark_shown { BOOKMARK_MARK } else { "" });
-                let used = u16::try_from(mark.width() + position.width()).unwrap_or(u16::MAX);
-                indicator_width = used.saturating_add(2);
-                let x = footer.x + footer.width.saturating_sub(used);
-                let buf = f.buffer_mut();
-                let x = buf.set_stringn(x, footer.y, &mark, usize::from(footer.right() - x), theme.header).0;
-                buf.set_stringn(x, footer.y, &position, usize::from(footer.right() - x), theme.footer);
+                position = Some((
+                    bookmark_shown,
+                    format!(
+                        "{}/{}  line {}/{}",
+                        self.reader.chapter + 1,
+                        self.book.chapters.len(),
+                        (self.reader.scroll + 1).min(self.reader.lines.len()),
+                        self.reader.lines.len()
+                    ),
+                ));
                 match &self.search {
                     Some(s) if s.scope != FindScope::Chapter => {
                         vec!["↑↓ scroll", "n/N next/prev match", "f results", "Esc end search", "o options", "h help", "q quit"]
@@ -290,7 +283,32 @@ impl<'a> Browser<'a> {
                 }
             }
         };
-        let hints = Rect { width: footer.width.saturating_sub(indicator_width), ..footer };
+        // The title bar says where you are. It's drawn after the screen, which first lays out the
+        // chapter and works out the position and whether a bookmark is on screen.
+        {
+            let chapter = match self.view {
+                View::Reader => {
+                    self.book.chapters.get(self.reader.chapter).and_then(|&t| self.title.topic(t)).map(chapter_label).unwrap_or_default()
+                }
+                _ => String::new(),
+            };
+            let star = format!("{BOOKMARK_MARK} ");
+            let mut right = Vec::new();
+            if let Some((shown, at)) = &position {
+                if *shown {
+                    right.push((star.as_str(), theme.bookmark));
+                }
+                right.push((at.as_str(), theme.footer));
+            }
+            let (book, chapter) = ([self.book.label.as_str()], [chapter.as_str()]);
+            let bar = match self.view {
+                View::Library => TitleBar::centred(&LIBRARY_TITLES),
+                View::Chapters => TitleBar::centred(&book),
+                View::Reader => TitleBar { title: &chapter, left: book[0], right: &right },
+            };
+            draw_title_bar(f.buffer_mut(), header, &bar, &theme);
+        }
+        let hints = footer;
         match &self.status {
             Some(status) => {
                 let style = if status.error { theme.error } else { theme.footer };
@@ -559,7 +577,6 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use super::widgets::{UNOFFICIAL, UNOFFICIAL_SHORT};
 
     fn screen_row(b: &mut Browser, y: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(100, 20)).expect("test terminal");
@@ -569,31 +586,19 @@ mod tests {
     }
 
     #[test]
-    fn title_bar_is_the_same_on_every_screen() {
+    fn the_title_bar_says_where_you_are() {
         let title = Title::empty();
         let mut b = browser(&title, Vec::new());
         b.status = None;
-        let startup = screen_row(&mut b, 0);
-        assert!(startup.contains(APP_NAME) && startup.contains(UNOFFICIAL.trim()), "{startup}");
+        let library = screen_row(&mut b, 0);
+        assert_eq!(library.trim(), widgets::LIBRARY_TITLES[0], "the library shows the app and that it's unofficial");
+        assert!(library.trim().starts_with(APP_NAME));
         b.book.label = "Anthem".into();
         b.view = View::Chapters;
-        assert_eq!(screen_row(&mut b, 0), startup);
-    }
-
-    #[test]
-    fn narrow_windows_show_the_short_tag() {
-        let title = Title::empty();
-        let mut b = browser(&title, Vec::new());
-        for (width, tag) in [(100, Some(UNOFFICIAL)), (62, Some(UNOFFICIAL_SHORT)), (29, Some(UNOFFICIAL_SHORT)), (28, None)] {
-            let mut term = Terminal::new(TestBackend::new(width, 20)).expect("test terminal");
-            term.draw(|f| b.render(f)).expect("draw");
-            let buf = term.backend().buffer();
-            let row: String = (0..width).map(|x| buf[(x, 0)].symbol()).collect();
-            match tag {
-                Some(tag) => assert!(row.ends_with(tag), "{width}: {row:?}"),
-                None => assert!(!row.contains("Unofficial"), "{width}: {row:?}"),
-            }
-        }
+        let chapters = screen_row(&mut b, 0);
+        assert_eq!(chapters.trim(), "Anthem", "a chapter list shows its book");
+        let (before, after) = (chapters.len() - chapters.trim_start().len(), chapters.len() - chapters.trim_end().len());
+        assert!(before.abs_diff(after) <= 1, "centred: {chapters:?}");
     }
 
     #[test]
@@ -1050,6 +1055,37 @@ mod tests_with_data {
         assert_eq!(b.reading_place(), Some(read), "and then the bookmark");
         press(&mut b, KeyCode::Tab);
         assert_eq!(b.status, Some(Status::info("No earlier place")));
+    }
+
+    /// While reading, the title bar shows the book, the chapter's title and the position, right from
+    /// the first frame after a chapter opens (the chapter is laid out before the title bar is drawn).
+    #[test]
+    #[ignore]
+    fn the_title_bar_shows_the_book_chapter_and_position_while_reading() {
+        let (loc, title) = orc::test_data();
+        let mut b = data_browser(&loc, &title);
+        let mut term = Terminal::new(TestBackend::new(120, 30)).expect("test terminal");
+        let group = books(&b.library.entries).next().expect("a book").group.clone();
+        let g = title.group(&group).expect("book");
+        let topic = (g.first..=g.last).find(|&t| title.topic(t).is_some()).expect("a chapter");
+        assert!(b.go_to(&group, topic, Anchor::default()));
+        let mut row = |b: &mut Browser| {
+            term.draw(|f| b.render(f)).expect("draw");
+            let buf = term.backend().buffer();
+            (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect::<String>()
+        };
+        let first = row(&mut b);
+        let lines = b.reader.lines.len();
+        assert!(lines > 0);
+        let chapter = title.topic(topic).map(chapter_label).expect("a title");
+        assert!(first.starts_with(&format!(" {}", b.book.label)), "the book on the left: {first:?}");
+        assert!(first.contains(&chapter), "the chapter's title: {first:?}");
+        assert!(first.ends_with(&format!(" 1/{}  line 1/{lines} ", b.book.chapters.len())), "the position, at once: {first:?}");
+        assert!(!first.contains(BOOKMARK_MARK));
+        // A bookmark on screen puts the star before the position.
+        b.on_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::NONE));
+        let marked = row(&mut b);
+        assert!(marked.contains(&format!("{BOOKMARK_MARK} 1/")), "{marked:?}");
     }
 
     /// While reading, B adds a bookmark (never removes one, since Caps Lock+b sends B), and b lists

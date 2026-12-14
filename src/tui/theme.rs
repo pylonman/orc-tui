@@ -129,6 +129,8 @@ struct Spec {
     /// Text the title shows in red / blue fonts.
     red: Rgb,
     blue: Rgb,
+    /// The bookmark star: its own colour, apart from headings, links and errors.
+    bookmark: Rgb,
 }
 
 /// Dark themes first, then light ones from dimmest to brightest, so scrolling through the picker
@@ -139,74 +141,74 @@ const SPECS: &[Spec] = &[
         name: "Midnight",
         bg: hex(0x0f1724), fg: hex(0xd0d7e2), header: hex(0x7fb4ff), folder: hex(0xffd27f), item: hex(0x9cc8ff),
         muted: hex(0x5c6b80), link: hex(0x6fe3d6), sel_bg: hex(0x2b4a78), sel_fg: hex(0xffffff),
-        red: hex(0xff7a7a), blue: hex(0x8fb8ff),
+        red: hex(0xff7a7a), blue: hex(0x8fb8ff), bookmark: hex(0xffa657),
     },
     Spec {
         name: "Solarized Dark",
         bg: hex(0x002b36), fg: hex(0x93a1a1), header: hex(0xeee8d5), folder: hex(0xb58900), item: hex(0x268bd2),
         muted: hex(0x586e75), link: hex(0x2aa198), sel_bg: hex(0x073642), sel_fg: hex(0xfdf6e3),
-        red: hex(0xdc322f), blue: hex(0x268bd2),
+        red: hex(0xdc322f), blue: hex(0x268bd2), bookmark: hex(0xd33682),
     },
     Spec {
         name: "Gruvbox Dark",
         bg: hex(0x282828), fg: hex(0xebdbb2), header: hex(0xfabd2f), folder: hex(0xfe8019), item: hex(0x83a598),
         muted: hex(0x928374), link: hex(0x8ec07c), sel_bg: hex(0x504945), sel_fg: hex(0xfbf1c7),
-        red: hex(0xfb4934), blue: hex(0x83a598),
+        red: hex(0xfb4934), blue: hex(0x83a598), bookmark: hex(0xd3869b),
     },
     Spec {
         name: "Nord",
         bg: hex(0x2e3440), fg: hex(0xd8dee9), header: hex(0x88c0d0), folder: hex(0xebcb8b), item: hex(0x81a1c1),
         muted: hex(0x616e88), link: hex(0x8fbcbb), sel_bg: hex(0x434c5e), sel_fg: hex(0xeceff4),
-        red: hex(0xbf616a), blue: hex(0x81a1c1),
+        red: hex(0xbf616a), blue: hex(0x81a1c1), bookmark: hex(0xd08770),
     },
     Spec {
         name: "Dracula",
         bg: hex(0x282a36), fg: hex(0xf8f8f2), header: hex(0xbd93f9), folder: hex(0xffb86c), item: hex(0x8be9fd),
         muted: hex(0x6272a4), link: hex(0x50fa7b), sel_bg: hex(0x44475a), sel_fg: hex(0xf8f8f2),
-        red: hex(0xff5555), blue: hex(0xbd93f9),
+        red: hex(0xff5555), blue: hex(0xbd93f9), bookmark: hex(0xff79c6),
     },
     Spec {
         name: "Amber Terminal",
         bg: hex(0x1a1200), fg: hex(0xffb000), header: hex(0xffcc33), folder: hex(0xffcc33), item: hex(0xffb000),
         muted: hex(0x8a5f00), link: hex(0xffd966), sel_bg: hex(0xffb000), sel_fg: hex(0x1a1200),
-        red: hex(0xff7b3a), blue: hex(0xffd27f),
+        red: hex(0xff7b3a), blue: hex(0xffd27f), bookmark: hex(0xfff1c2),
     },
     Spec {
         name: "Green Phosphor",
         bg: hex(0x001400), fg: hex(0x33ff66), header: hex(0x7dff9e), folder: hex(0x7dff9e), item: hex(0x33ff66),
         muted: hex(0x1f7a3a), link: hex(0xb3ffc6), sel_bg: hex(0x33ff66), sel_fg: hex(0x001400),
-        red: hex(0xa8ff60), blue: hex(0x66ffcc),
+        red: hex(0xa8ff60), blue: hex(0x66ffcc), bookmark: hex(0xe6ffec),
     },
     Spec {
         name: "High Contrast",
         bg: hex(0x000000), fg: hex(0xffffff), header: hex(0xffff00), folder: hex(0x00ffff), item: hex(0xffffff),
         muted: hex(0xbfbfbf), link: hex(0x00ffff), sel_bg: hex(0xffff00), sel_fg: hex(0x000000),
-        red: hex(0xff6060), blue: hex(0x80b0ff),
+        red: hex(0xff6060), blue: hex(0x80b0ff), bookmark: hex(0xff66ff),
     },
     Spec {
         name: "Sepia",
         bg: hex(0xf4ecd8), fg: hex(0x433422), header: hex(0x704214), folder: hex(0x8b4513), item: hex(0x5b4636),
         muted: hex(0xa08f75), link: hex(0x2e6b8a), sel_bg: hex(0xe0d2b0), sel_fg: hex(0x2b2116),
-        red: hex(0xa33a2a), blue: hex(0x2e5a8a),
+        red: hex(0xa33a2a), blue: hex(0x2e5a8a), bookmark: hex(0x8c3b6b),
     },
     Spec {
         name: "Solarized Light",
         bg: hex(0xfdf6e3), fg: hex(0x586e75), header: hex(0x073642), folder: hex(0xb58900), item: hex(0x268bd2),
         muted: hex(0x93a1a1), link: hex(0x2aa198), sel_bg: hex(0xeee8d5), sel_fg: hex(0x073642),
-        red: hex(0xdc322f), blue: hex(0x268bd2),
+        red: hex(0xdc322f), blue: hex(0x268bd2), bookmark: hex(0xd33682),
     },
     Spec {
         name: "Paper",
         bg: hex(0xfafafa), fg: hex(0x222222), header: hex(0x1a4c8b), folder: hex(0x9a5b00), item: hex(0x2457a6),
         muted: hex(0x9a9a9a), link: hex(0x0b7a75), sel_bg: hex(0xdde7f5), sel_fg: hex(0x111111),
-        red: hex(0xb3261e), blue: hex(0x1f5fbf),
+        red: hex(0xb3261e), blue: hex(0x1f5fbf), bookmark: hex(0xc2410c),
     },
     Spec {
         // White pages, navy headings and green jumps.
         name: "Classic",
         bg: hex(0xffffff), fg: hex(0x000000), header: hex(0x000080), folder: hex(0x000080), item: hex(0x008000),
         muted: hex(0x808080), link: hex(0x008000), sel_bg: hex(0x000080), sel_fg: hex(0xffffff),
-        red: hex(0xc00000), blue: hex(0x0000c0),
+        red: hex(0xc00000), blue: hex(0x0000c0), bookmark: hex(0xc06000),
     },
 ];
 
@@ -234,6 +236,8 @@ pub struct Theme {
     pub popup: Style,
     pub popup_border: Style,
     pub error: Style,
+    /// The bookmark star, in the reader's margin and the title bar.
+    pub bookmark: Style,
     /// Colours shown next to the name in the theme picker.
     pub swatch: Vec<Color>,
 }
@@ -260,6 +264,8 @@ impl Theme {
             popup: Style::new(),
             popup_border: Style::new(),
             error: Style::new().fg(Color::LightRed),
+            // The background is unknown; magenta reads on dark and light ones.
+            bookmark: Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
             swatch: Vec::new(),
         }
     }
@@ -291,6 +297,7 @@ impl Theme {
             popup: Style::new().fg(c(s.fg)).bg(c(s.bg.shade(0.07))),
             popup_border: Style::new().fg(c(s.header)),
             error: Style::new().fg(c(s.red)),
+            bookmark: Style::new().fg(c(s.bookmark)).add_modifier(Modifier::BOLD),
             swatch: vec![c(s.bg), c(stripe), c(s.fg), c(s.header), c(s.item), c(s.link)],
         }
     }
@@ -327,6 +334,16 @@ mod tests {
         assert_eq!(fade(Color::LightCyan, black, 0.5), None);
         for i in 16..=255u8 {
             assert_eq!(to_256(from_256(i)), i, "palette round trip for {i}");
+        }
+    }
+
+    #[test]
+    fn the_bookmark_star_has_its_own_colour() {
+        for s in SPECS {
+            for (other, what) in [(s.header, "heading"), (s.link, "link"), (s.red, "red")] {
+                assert!(s.bookmark != other, "{}: bookmark is its {what} colour", s.name);
+                assert_ne!(to_256(s.bookmark), to_256(other), "{}: bookmark and {what} meet in 256 colours", s.name);
+            }
         }
     }
 

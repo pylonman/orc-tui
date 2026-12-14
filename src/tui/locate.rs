@@ -19,7 +19,7 @@ use super::copy_screen::{copy_screen, Copied};
 use super::mouse::Target;
 use super::options::{options_menu, Opt, Prefs};
 use super::theme::Theme;
-use super::widgets::{display_path, draw_frame, row_rect, too_small, types_char, wrap_plain, TextInput};
+use super::widgets::{display_path, draw_frame, draw_title_bar, row_rect, too_small, types_char, wrap_plain, TextInput, TitleBar};
 
 /// Width of the explanatory text on the locate-your-data screen.
 const MAX_PROSE_WIDTH: usize = 76;
@@ -436,7 +436,8 @@ impl LocateScreen {
         if too_small(f, theme.base) {
             return;
         }
-        let (body, footer) = draw_frame(f, &format!("{APP_NAME} · Locate your ORC data"), theme);
+        let (header, body, footer) = draw_frame(f, theme);
+        draw_title_bar(f.buffer_mut(), header, &TitleBar::centred(&[&format!("{APP_NAME} · Locate your ORC data")]), theme);
         f.render_widget(Paragraph::new(" ↑↓ choose  Enter open  Esc quit").style(theme.footer), footer);
 
         let width = usize::from(body.width).saturating_sub(4).min(MAX_PROSE_WIDTH);
