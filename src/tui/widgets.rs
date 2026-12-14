@@ -13,10 +13,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::APP_NAME;
 use super::theme::{self, Theme};
 
-pub(super) const UNOFFICIAL: &str = "Unofficial reader of The Objectivism Research CD-ROM ";
-
-/// The tag shown instead in windows too narrow for the whole one.
-pub(super) const UNOFFICIAL_SHORT: &str = "Unofficial reader ";
+/// The library's title, then shorter forms for narrower windows. It makes clear this isn't part of
+/// the original product, on the first screen you see.
+pub(super) const LIBRARY_TITLES: [&str; 3] =
+    ["ORC-TUI · Unofficial reader of The Objectivism Research CD-ROM", "ORC-TUI · Unofficial reader", "ORC-TUI"];
 
 /// The smallest terminal (columns, rows) the screens are drawn in; a smaller one shows a note.
 const MIN_SIZE: (u16, u16) = (24, 8);
@@ -33,9 +33,10 @@ pub(super) fn too_small(f: &mut Frame, style: Style) -> bool {
     true
 }
 
-/// Draws what every screen has around its body: the background, the title bar and the rules
-/// above and below the body. Returns the body and footer areas.
-pub(super) fn draw_frame(f: &mut Frame, title: &str, theme: &Theme) -> (Rect, Rect) {
+/// Draws what every screen has around its body: the background and the rules above and below the
+/// body. Returns the title bar, body and footer areas; the title bar is drawn by `draw_title_bar`,
+/// once the screen knows what it shows.
+pub(super) fn draw_frame(f: &mut Frame, theme: &Theme) -> (Rect, Rect, Rect) {
     let area = f.area();
     debug_assert!(area.height >= MIN_SIZE.1, "too_small comes first");
     let row = |y| Rect::new(area.x, y, area.width, 1);
@@ -53,14 +54,64 @@ pub(super) fn draw_frame(f: &mut Frame, title: &str, theme: &Theme) -> (Rect, Re
             buf.set_style(area, theme.base);
         }
     }
-    put_line(buf, header, &format!(" {title}"), theme.header, Alignment::Left);
-    unofficial_tag(buf, header, title.chars().count() + 1, theme);
     for row in [rule1, rule2] {
         for x in row.left()..row.right() {
             buf[(x, row.y)].set_symbol("─").set_style(theme.rule);
         }
     }
-    (body, footer)
+    (header, body, footer)
+}
+
+/// What the title bar shows.
+pub(super) struct TitleBar<'a> {
+    /// The centred title: the first of these that fits, so narrower windows can get shorter forms;
+    /// if none fits, the last is cut to fit.
+    pub(super) title: &'a [&'a str],
+    /// On the left, muted, with what room the title leaves (the book, while reading); "" for none.
+    pub(super) left: &'a str,
+    /// On the right, each part in its own style (the bookmark star and the position, while reading).
+    pub(super) right: &'a [(&'a str, Style)],
+}
+
+impl<'a> TitleBar<'a> {
+    pub(super) fn centred(title: &'a [&'a str]) -> TitleBar<'a> {
+        TitleBar { title, left: "", right: &[] }
+    }
+}
+
+/// Draws the title bar in `header`, keeping a column clear at each end. Room goes first to the
+/// right part, then to the title, which is centred in the space left between the left and right
+/// parts, then to the left part, which is dropped if only a stub would fit. Each part is written
+/// over the background, so the title's bold doesn't spread to the muted parts.
+pub(super) fn draw_title_bar(buf: &mut Buffer, header: Rect, bar: &TitleBar, theme: &Theme) {
+    const MIN_LEFT: usize = 4;
+    let (start, end) = (header.x.saturating_add(1), header.right().saturating_sub(1));
+    let inner = end.saturating_sub(start);
+    let right_width: usize = bar.right.iter().map(|(text, _)| text.width()).sum();
+    // Right-aligned; wider than the window (the smallest windows), it's clipped at the right.
+    let right_x = end.saturating_sub(u16::try_from(right_width).unwrap_or(u16::MAX).min(inner));
+    let mut x = right_x;
+    for &(text, style) in bar.right {
+        x = buf.set_stringn(x, header.y, text, usize::from(end.saturating_sub(x)), style).0;
+    }
+    let room = usize::from(right_x.saturating_sub(start)).saturating_sub(usize::from(right_width > 0));
+    let title = match bar.title.iter().find(|t| t.chars().count() <= room) {
+        Some(t) => t.to_string(),
+        None => bar.title.last().map(|t| cut_end(t, room)).unwrap_or_default(),
+    };
+    let title_width = title.chars().count();
+    let left_room = room.saturating_sub(title_width + 1);
+    let left = if left_room >= MIN_LEFT.min(bar.left.chars().count()) { cut_end(bar.left, left_room) } else { String::new() };
+    let left_width = left.chars().count();
+    if left_width > 0 {
+        buf.set_stringn(start, header.y, &left, left_width, theme.footer);
+    }
+    let lo = usize::from(start) + left_width + usize::from(left_width > 0);
+    let hi = usize::from(start) + room;
+    let x = lo + hi.saturating_sub(lo).saturating_sub(title_width) / 2;
+    if let Ok(x) = u16::try_from(x) {
+        buf.set_stringn(x, header.y, &title, hi.saturating_sub(usize::from(x)), theme.header);
+    }
 }
 
 /// Draws `text` on the first row of `area` as a one-line `Paragraph` would, `style` filling the
@@ -75,18 +126,6 @@ pub(super) fn put_line(buf: &mut Buffer, area: Rect, text: &str, style: Style, a
             Alignment::Right => room,
         };
     buf.set_stringn(x, area.y, text, usize::from(area.right() - x), style);
-}
-
-/// Draws the "unofficial reader" tag at the right of the title bar, whose first `used` columns hold
-/// the title: the whole tag if it fits, else the short one, else nothing. It makes clear this
-/// isn't part of the original product.
-fn unofficial_tag(buf: &mut Buffer, header: Rect, used: usize, theme: &Theme) {
-    let room = usize::from(header.width).saturating_sub(used + 3);
-    if let Some(tag) = [UNOFFICIAL, UNOFFICIAL_SHORT].into_iter().find(|t| t.chars().count() <= room) {
-        // Only the tag's own cells: the title earlier in the row keeps the header style.
-        let width = tag.width() as u16;
-        buf.set_stringn(header.right() - width, header.y, tag, usize::from(width), theme.footer);
-    }
 }
 
 /// Recedes everything already drawn so a popup drawn on top stands out: colours are faded
@@ -387,6 +426,54 @@ pub(super) fn wrap_plain(text: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The title bar drawn `width` columns wide, as text.
+    fn title_bar(width: u16, bar: &TitleBar) -> String {
+        let theme = &theme::all(theme::ColorMode::TrueColor)[0];
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
+        let area = buf.area;
+        draw_title_bar(&mut buf, area, bar, theme);
+        (0..width).map(|x| buf[(x, 0)].symbol()).collect()
+    }
+
+    #[test]
+    fn the_library_title_is_centred_and_shortens_in_narrow_windows() {
+        let bar = TitleBar::centred(&LIBRARY_TITLES);
+        let [full, short, name] = LIBRARY_TITLES.map(|t| t.chars().count() as u16);
+        for (width, shown) in [(100, 0), (full + 2, 0), (full + 1, 1), (short + 2, 1), (short + 1, 2), (24, 2), (name + 2, 2)] {
+            let row = title_bar(width, &bar);
+            assert_eq!(row.trim(), LIBRARY_TITLES[shown], "{width}");
+            let (before, after) = (row.len() - row.trim_start().len(), row.len() - row.trim_end().len());
+            assert!(before.abs_diff(after) <= 1 && before >= 1, "{width}: centred with a margin: {row:?}");
+        }
+        // Too narrow for even the name: cut, still inside the margins.
+        assert_eq!(title_bar(6, &bar), " ORC… ");
+    }
+
+    #[test]
+    fn the_reading_title_bar_shares_out_its_room() {
+        let right = [("★ ", Style::new()), ("3/12  line 45/300", Style::new())];
+        let bar = |title| TitleBar { title, left: "Letters of Ayn Rand", right: &right };
+        // Room for everything: the book on the left, the chapter centred between, the position on
+        // the right, each a column clear of the next and of the edges.
+        let row = title_bar(80, &bar(&["Chap. 1"]));
+        assert!(row.starts_with(" Letters of Ayn Rand ") && row.ends_with(" ★ 3/12  line 45/300 "), "{row:?}");
+        let between = &row[" Letters of Ayn Rand".len()..row.len() - " ★ 3/12  line 45/300 ".len()];
+        assert_eq!(between.trim(), "Chap. 1");
+        // The chapter's title gets its full length before the book gets any room.
+        let row = title_bar(50, &bar(&["The Objectivist Ethics"]));
+        assert_eq!(row, " Lett… The Objectivist Ethics ★ 3/12  line 45/300 ");
+        // With less room the book is dropped rather than left as a stub, then the title is cut.
+        let row = title_bar(48, &bar(&["The Objectivist Ethics"]));
+        assert!(!row.contains("Let") && row.contains("The Objectivist Ethics"), "{row:?}");
+        let row = title_bar(30, &bar(&["The Objectivist Ethics"]));
+        assert!(row.contains("The Obj…") && row.ends_with(" ★ 3/12  line 45/300 "), "{row:?}");
+        // The narrowest windows: the position alone is wider; it's clipped, nothing panics.
+        for width in 0..30 {
+            let row = title_bar(width, &bar(&["The Objectivist Ethics"]));
+            assert_eq!(row.chars().count(), usize::from(width));
+        }
+    }
 
     #[test]
     fn footer_hints_drop_whole_hints_but_keep_help() {

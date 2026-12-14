@@ -344,7 +344,7 @@ impl Browser<'_> {
         if column.x >= body.x + 2 {
             for &(_, k) in &bookmarks {
                 let gutter = Rect::new(column.x - 2, column.y + k as u16, 1, 1);
-                f.render_widget(Paragraph::new(BOOKMARK_MARK).style(theme.header), gutter);
+                f.render_widget(Paragraph::new(BOOKMARK_MARK).style(theme.bookmark), gutter);
             }
         }
         if self.reader.lines.is_empty() {
