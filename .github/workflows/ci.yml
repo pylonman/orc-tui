@@ -19,7 +19,7 @@ jobs:
         if: runner.os == 'Linux'
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
-      # The Linux release is built for musl, with mimalloc and the settings in src/allocator.rs.
+      # The Linux release is built for musl, with mimalloc and the settings in src/allocator/mimalloc.rs.
       - name: Test the musl build
         if: runner.os == 'Linux'
         run: |

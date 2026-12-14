@@ -52,8 +52,9 @@ mod tests {
             let module = module_path!().split_once("::").map_or("", |(_, m)| m);
             let name = format!("{module}::large_blocks_go_back_when_freed");
             let exe = std::env::current_exe().expect("the test program");
-            let status = std::process::Command::new(exe).args(["--exact", &name]).env(ALONE, "1").status().expect("run the test alone");
-            assert!(status.success(), "{name} failed in a process of its own");
+            // Its output is shown only if it fails, so it doesn't mix with this run's.
+            let out = std::process::Command::new(exe).args(["--exact", &name]).env(ALONE, "1").output().expect("run the test alone");
+            assert!(out.status.success(), "{name} failed in a process of its own:\n{}", String::from_utf8_lossy(&out.stdout));
             return;
         }
         configure();
