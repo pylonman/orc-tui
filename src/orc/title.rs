@@ -37,6 +37,8 @@ const BLOCK_SIZE: usize = 4096;
 /// Records link to each other by position: block * BLOCK_SPAN + offset, where the offset counts the
 /// block's 12-byte header. A block decompresses to at most BLOCK_SPAN - 12 bytes.
 const BLOCK_SPAN: usize = 0x4000;
+/// How many blocks `read_blocks` reads from OBJ.aaa at a time (64 KB).
+const READ_GROUP: usize = 16;
 
 #[derive(Clone, Copy, Default)]
 pub struct FontInfo {
@@ -831,21 +833,27 @@ impl Title {
     /// decompresses them, checking each against its checksum: the stream from block `first`'s
     /// start to block `last`'s end.
     fn read_blocks(&self, file: &File, topic_at: u64, check: &[u32], first: usize, last: usize) -> Result<Vec<u8>> {
-        // The last block can be shorter than BLOCK_SIZE.
-        let (from, to) = (first * BLOCK_SIZE, ((last + 1) * BLOCK_SIZE).min(self.topic_size));
-        let mut raw = vec![0; to - from];
-        read_exact_at(file, &mut raw, topic_at + from as u64).map_err(|e| match e.kind() {
-            io::ErrorKind::UnexpectedEof => Error("it's shorter than when it was opened".into()),
-            _ => Error::from(e),
-        })?;
         let start = |b: usize| self.block_start[b] as usize;
         let base = start(first);
         let mut bytes = vec![0; start(last + 1) - base];
-        for b in first..=last {
-            let src = &raw[(b - first) * BLOCK_SIZE + 12..((b - first + 1) * BLOCK_SIZE).min(raw.len())];
-            let dst = &mut bytes[start(b) - base..start(b + 1) - base];
-            if lz77_into(src, dst) != dst.len() || block_hash(dst) != check[b] {
-                return Err(Error(CHANGED.into()));
+        // READ_GROUP blocks at a time: switching reduced memory off reads all of |TOPIC, which
+        // would otherwise sit in memory whole beside the stream.
+        let mut raw = Vec::with_capacity((last + 1 - first).min(READ_GROUP) * BLOCK_SIZE);
+        for group in (first..=last).step_by(READ_GROUP) {
+            let group_last = (group + READ_GROUP - 1).min(last);
+            // The last block can be shorter than BLOCK_SIZE.
+            let (from, to) = (group * BLOCK_SIZE, ((group_last + 1) * BLOCK_SIZE).min(self.topic_size));
+            raw.resize(to - from, 0);
+            read_exact_at(file, &mut raw, topic_at + from as u64).map_err(|e| match e.kind() {
+                io::ErrorKind::UnexpectedEof => Error("it's shorter than when it was opened".into()),
+                _ => Error::from(e),
+            })?;
+            for b in group..=group_last {
+                let src = &raw[(b - group) * BLOCK_SIZE + 12..((b - group + 1) * BLOCK_SIZE).min(raw.len())];
+                let dst = &mut bytes[start(b) - base..start(b + 1) - base];
+                if lz77_into(src, dst) != dst.len() || block_hash(dst) != check[b] {
+                    return Err(Error(CHANGED.into()));
+                }
             }
         }
         Ok(bytes)
