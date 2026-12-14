@@ -15,7 +15,7 @@
 //! both the original OBJ.aaa (with its 432 MB SPACEFILE.XYZ padding) and copies with the padding
 //! stripped off the end, which is how it copies the CD by default (see `copy.rs`).
 
-#[cfg(target_env = "musl")]
+#[cfg(target_os = "linux")]
 mod allocator;
 mod bookmarks;
 mod copy;
@@ -34,7 +34,7 @@ fn help() {
 }
 
 fn main() -> ExitCode {
-    #[cfg(target_env = "musl")]
+    #[cfg(target_os = "linux")]
     allocator::configure();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();

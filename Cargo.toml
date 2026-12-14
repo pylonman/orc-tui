@@ -13,7 +13,7 @@ unicode-width = "0.2"
 
 # The Linux release is built for musl, whose own memory allocator made decoding and layout about
 # half as fast as in the other builds; mimalloc brings them close. Other targets keep the system's.
-# src/allocator.rs sets mimalloc's options by number: check them when updating it.
+# src/allocator/mimalloc.rs sets mimalloc's options by number: check them when updating it.
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { version = "0.1.52", default-features = false }
 
