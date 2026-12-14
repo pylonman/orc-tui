@@ -57,9 +57,9 @@ on macOS and `%LOCALAPPDATA%\orc-tui` on Windows, and is for your own use only: 
 allows its use "for your own personal research and enjoyment".
 
 Press `h` for a list of all the keyboard and mouse shortcuts, `o` for Options (themes, text width,
-line spacing and more) and `i` for About. Arrow keys or WASD move, `z`/`x` page, `f` finds, `b`
-bookmarks (`B` lists the current book's bookmarks while reading), `Tab`/`Shift+Tab` go back and
-forward through the places you've been this session, `l` returns to where you left off (even after
+line spacing and more) and `i` for About. Arrow keys or WASD move, `z`/`x` page, `e`/`c` go to the
+top or bottom, `f` finds, `b` lists bookmarks (`B` adds one while reading), `Tab`/`Shift+Tab` go
+back and forward through the places you've been this session, `l` returns to where you left off (even after
 quitting), `Esc` goes back. With the mouse, holding one button and clicking the other pages down
 (hold left) or up (hold right).
 

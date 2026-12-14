@@ -244,7 +244,7 @@ impl<'a> Browser<'a> {
             }
             View::Chapters => {
                 self.render_chapters(f, body, &theme);
-                vec!["↑↓ move", "Enter read", "Esc back", "b bookmarks", "f find", "o options", "h help", "q quit"]
+                vec!["↑↓ move", "Enter read", "Esc library", "b bookmarks", "f find", "o options", "h help", "q quit"]
             }
             View::Reader => {
                 let width = self.reader_width(area.width);
@@ -284,7 +284,7 @@ impl<'a> Browser<'a> {
                         if self.history.can_go_back() {
                             keys.push("Tab back");
                         }
-                        keys.extend(["b bookmark", "f find", "Esc library", "o options", "h help", "q quit"]);
+                        keys.extend(["B bookmark", "f find", "Esc chapters", "o options", "h help", "q quit"]);
                         keys
                     }
                 }
@@ -649,20 +649,26 @@ mod tests {
     fn ending_a_search_shows_the_usual_key_hints() {
         let title = Title::empty();
         let mut b = browser(&title, Vec::new());
-        b.view = View::Reader;
-        b.search = Some(SearchResults {
+        let search = || SearchResults {
             scope: FindScope::Chapter,
             query: "x".into(),
             hits: Vec::new(),
             truncated: false,
             current: 0,
             tree: Tree::default(),
-        });
-        b.status = Some(Status::info("Match 1 of 1"));
-        b.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(b.search.is_none());
-        assert!(b.status.is_none(), "no \"Search ended\" message");
-        assert!(b.view == View::Reader, "the first Esc only ends the search");
+        };
+        // Esc and Backspace alike: the first press ends the search, the next goes up to the chapters.
+        for key in [KeyCode::Esc, KeyCode::Backspace] {
+            b.view = View::Reader;
+            b.search = Some(search());
+            b.status = Some(Status::info("Match 1 of 1"));
+            b.on_key(KeyEvent::new(key, KeyModifiers::NONE));
+            assert!(b.search.is_none(), "{key:?}");
+            assert!(b.status.is_none(), "no \"Search ended\" message");
+            assert!(b.view == View::Reader, "the first {key:?} only ends the search");
+            b.on_key(KeyEvent::new(key, KeyModifiers::NONE));
+            assert!(b.view == View::Chapters, "then {key:?} goes up to the chapter list");
+        }
     }
 
     #[test]
@@ -1010,6 +1016,8 @@ mod tests_with_data {
         }
         let read = b.reading_place().expect("reading");
         press(&mut b, KeyCode::Esc);
+        assert!(b.view == View::Chapters, "Esc goes up a level, like Backspace");
+        press(&mut b, KeyCode::Esc);
         assert!(b.view == View::Library);
 
         // A bookmark in another book, opened from the library's list.
@@ -1046,6 +1054,48 @@ mod tests_with_data {
 
     /// Follows every link as Enter does: each lands with its word on screen, and each page
     /// number in a book's index lands on the word just after that page's marker.
+    /// While reading, B adds a bookmark (never removes one, since Caps Lock+b sends B), and b lists
+    /// the book's bookmarks with the one on screen highlighted, so Del then removes it.
+    #[test]
+    #[ignore]
+    fn b_lists_bookmarks_and_shift_b_adds_one() {
+        let (loc, title) = orc::test_data();
+        let mut b = data_browser(&loc, &title);
+        let mut term = Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
+        let mut press = |b: &mut Browser, code| {
+            b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+            term.draw(|f| b.render(f)).expect("draw");
+        };
+        let group = books(&b.library.entries).next().expect("a book").group.clone();
+        let g = title.group(&group).expect("book");
+        let mut chapters = (g.first..=g.last).filter(|&t| title.topic(t).is_some());
+        let (first, second) = (chapters.next().expect("a chapter"), chapters.next().expect("two chapters"));
+        // Another bookmark in the same book, so the list has more than the one on screen.
+        b.bookmarks =
+            vec![Bookmark { place: Place { book: group.clone(), topic: second, anchor: Anchor::default() }, excerpt: String::new() }];
+        assert!(b.go_to(&group, first, Anchor::default()));
+        press(&mut b, KeyCode::Down);
+
+        press(&mut b, KeyCode::Char('B'));
+        assert_eq!(b.bookmarks.len(), 2);
+        assert_eq!(b.status, Some(Status::info("Bookmark added; b lists this book's bookmarks")));
+        let added = b.bookmarks[0].place.clone();
+        assert_eq!(added.topic, first);
+        press(&mut b, KeyCode::Char('B'));
+        assert_eq!(b.bookmarks.len(), 2, "B with a bookmark on screen leaves it in place");
+        assert_eq!(b.status, Some(Status::info("Already bookmarked · b to manage")));
+
+        press(&mut b, KeyCode::Char('b'));
+        assert!(matches!(b.overlay, Some(Overlay::Bookmarks)));
+        let order = b.listed_bookmarks();
+        let keys = bookmark_list::bookmark_keys(&b.bookmarks, &order);
+        let highlighted = b.bookmark_tree.selected_item(&keys).map(|i| b.bookmarks[order[i]].place.clone());
+        assert_eq!(highlighted, Some(added.clone()), "the bookmark on screen starts highlighted");
+        press(&mut b, KeyCode::Delete);
+        assert_eq!(b.bookmarks.len(), 1);
+        assert_eq!(b.bookmarks[0].place.topic, second, "Del removed the one on screen");
+    }
+
     #[test]
     #[ignore]
     fn every_link_lands_on_its_page() {

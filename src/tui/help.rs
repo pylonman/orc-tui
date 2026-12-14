@@ -8,7 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use super::{Browser, Overlay};
-use super::input::{closes, directions, Directions};
+use super::input::{closes, directions, plain_letter, Directions};
 use super::options::{options_menu, Opt};
 use super::theme::Theme;
 use super::widgets::{display_path, row_rect, wrap_plain};
@@ -27,7 +27,7 @@ pub(super) const HELP_PAGES: &[(&str, &[HelpSection])] = &[
                 &[
                     ("↑ ↓  w s", "Move; scroll a line while reading"),
                     ("PgUp PgDn  z x", "Page up or down"),
-                    ("Home End  g G", "Go to the top or bottom"),
+                    ("Home End  e c", "Go to the top or bottom"),
                     ("l", "Return to where you left off, even after quitting"),
                     ("Esc  Backspace", "Close a window, or go back"),
                 ],
@@ -36,7 +36,7 @@ pub(super) const HELP_PAGES: &[(&str, &[HelpSection])] = &[
                 "Library and chapters",
                 &[
                     ("→  d", "Open"),
-                    ("←  a", "Close, or go up a level"),
+                    ("←  a  Esc", "Close, or go up a level; from chapters, back to the library"),
                     ("Enter", "Open or close; on a chapter, bookmark or match, go to it"),
                 ],
             ),
@@ -47,8 +47,7 @@ pub(super) const HELP_PAGES: &[(&str, &[HelpSection])] = &[
                     ("r  R", "Select the next or previous link (index or contents)"),
                     ("Enter", "Go to the selected link's page"),
                     ("Tab  Shift+Tab", "Back or forward through the places you've been this session"),
-                    ("Backspace", "Back to the chapter list"),
-                    ("Esc", "Back to the library"),
+                    ("Esc  Backspace", "Back to the chapter list"),
                 ],
             ),
         ],
@@ -59,10 +58,9 @@ pub(super) const HELP_PAGES: &[(&str, &[HelpSection])] = &[
             (
                 "Bookmarks",
                 &[
-                    ("b", "While reading: add a bookmark, or remove the one on screen"),
-                    ("B", "While reading: list this book's bookmarks"),
-                    ("b", "In the library: all bookmarks; in chapters: this book's"),
-                    ("Del  r", "Remove the highlighted bookmark"),
+                    ("b", "The bookmarks: all in the library, this book's in a book"),
+                    ("B", "While reading: add a bookmark here"),
+                    ("Del  r", "Remove the highlighted bookmark (b while reading highlights it)"),
                 ],
             ),
             (
@@ -75,7 +73,7 @@ pub(super) const HELP_PAGES: &[(&str, &[HelpSection])] = &[
                     ("Alt+A", "Tick all or none"),
                     ("n  N", "Next or previous match (works from any screen)"),
                     ("f", "While reading a match: back to the matches"),
-                    ("Esc", "End search while reading; in matches: back to Find"),
+                    ("Esc  Backspace", "End search while reading; in matches: back to Find"),
                 ],
             ),
             (
@@ -272,7 +270,7 @@ impl Browser<'_> {
     }
 
     /// Keys in the help window, after ↑/↓ scrolling: ←/→ (a/d), PgUp/PgDn (z/x) and 1–3 turn
-    /// pages; Home/End (g/G) scroll within the page; Esc, Backspace, q, h and Enter close it.
+    /// pages; Home/End (e/c) scroll within the page; Esc, Backspace, q, h and Enter close it.
     pub(super) fn on_help_key(&mut self, k: &KeyEvent) {
         let Directions { left, right, .. } = directions(k);
         let Some(Overlay::Help { page, scroll }) = self.overlay.as_mut() else { return };
@@ -294,9 +292,9 @@ impl Browser<'_> {
                     *page = target;
                     *scroll = 0;
                 }
-            } else if matches!(c, 'g') {
+            } else if plain_letter(k, 'e') {
                 *scroll = 0;
-            } else if matches!(c, 'G') {
+            } else if plain_letter(k, 'c') {
                 *scroll = usize::MAX;
             } else if matches!(c, 'q' | 'h' | 'H') {
                 self.overlay = None;
