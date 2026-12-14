@@ -31,23 +31,37 @@ pub fn configure() {
 #[cfg(test)]
 mod tests {
     use super::configure;
+    use std::hint::black_box;
 
-    /// Whether glibc gave the block at `p` its own mapping: bit 1 (`IS_MMAPPED`) of the size
-    /// glibc keeps just before each block.
-    fn own_mapping(p: *const u8) -> bool {
-        // SAFETY: every block glibc hands out has that size field just before it.
-        unsafe { (p as *const usize).sub(1).read() & 2 != 0 }
+    /// This process's anonymous memory in use, in bytes (`RssAnon` in /proc/self/status).
+    fn anon_memory() -> usize {
+        let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
+        let line = status.lines().find(|l| l.starts_with("RssAnon:")).expect("RssAnon in /proc/self/status");
+        line.split_whitespace().nth(1).and_then(|kb| kb.parse::<usize>().ok()).expect("RssAnon in kB") * 1024
     }
 
-    /// The text of the CD after a larger block was freed: without `configure`, glibc would take it
-    /// from its shared pool and keep it there once freed.
+    /// Set in the process `large_blocks_go_back_when_freed` runs itself in.
+    const ALONE: &str = "ORC_TUI_TEST_ALONE";
+
+    /// The text of the CD freed after a larger block was: without `configure`, glibc would have
+    /// taken it from its shared pool and kept it there. Measured in a process of its own, since
+    /// tests running alongside change this one's memory.
     #[test]
-    fn large_blocks_keep_their_own_mapping() {
+    fn large_blocks_go_back_when_freed() {
+        if std::env::var_os(ALONE).is_none() {
+            let module = module_path!().split_once("::").map_or("", |(_, m)| m);
+            let name = format!("{module}::large_blocks_go_back_when_freed");
+            let exe = std::env::current_exe().expect("the test program");
+            let status = std::process::Command::new(exe).args(["--exact", &name]).env(ALONE, "1").status().expect("run the test alone");
+            assert!(status.success(), "{name} failed in a process of its own");
+            return;
+        }
         configure();
-        let larger = vec![1u8; 20 << 20];
-        assert!(own_mapping(larger.as_ptr()));
-        drop(larger);
-        let text = vec![1u8; 13_400_000];
-        assert!(own_mapping(text.as_ptr()), "a 13.4 MB block came from glibc's shared pool");
+        drop(black_box(vec![1u8; 20 << 20]));
+        let text = black_box(vec![1u8; 13_400_000]);
+        let during = anon_memory();
+        drop(text);
+        let after = anon_memory();
+        assert!(during.saturating_sub(after) >= 10_000_000, "kept a freed 13.4 MB block: {during} bytes before, {after} after");
     }
 }

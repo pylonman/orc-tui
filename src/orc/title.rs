@@ -37,7 +37,7 @@ const BLOCK_SIZE: usize = 4096;
 /// Records link to each other by position: block * BLOCK_SPAN + offset, where the offset counts the
 /// block's 12-byte header. A block decompresses to at most BLOCK_SPAN - 12 bytes.
 const BLOCK_SPAN: usize = 0x4000;
-/// How many blocks `read_blocks` reads from OBJ.aaa at a time (64 KB).
+/// How many blocks to read from OBJ.aaa at a time (64 KB), while opening and in `read_blocks`.
 const READ_GROUP: usize = 16;
 
 #[derive(Clone, Copy, Default)]
@@ -284,8 +284,6 @@ struct Blocks<'a> {
 }
 
 impl<'a> Blocks<'a> {
-    /// How many blocks to read from the file at a time.
-    const READ_BLOCKS: usize = 16;
     /// How much of the stream before the current record to let build up before dropping it.
     const FORGET_AFTER: usize = 64 * 1024;
 
@@ -323,7 +321,7 @@ impl<'a> Blocks<'a> {
             return Ok(false);
         }
         if b >= self.raw_first + self.raw.len().div_ceil(BLOCK_SIZE) {
-            let to = ((b + Self::READ_BLOCKS) * BLOCK_SIZE).min(self.topic_size);
+            let to = ((b + READ_GROUP) * BLOCK_SIZE).min(self.topic_size);
             self.raw.resize(to - b * BLOCK_SIZE, 0);
             read_topic(self.file, &mut self.raw, self.topic_at + (b * BLOCK_SIZE) as u64)?;
             self.raw_first = b;

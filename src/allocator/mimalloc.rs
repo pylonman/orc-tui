@@ -85,7 +85,7 @@ mod tests {
         // SAFETY: both functions take and return plain integers.
         let (version, eager_commit, purge_delay, allow_thp) =
             unsafe { (mi_version(), mi_option_get(ARENA_EAGER_COMMIT), mi_option_get(PURGE_DELAY), mi_option_get(ALLOW_THP)) };
-        assert_eq!(version / 100, MIMALLOC_VERSION, "mimalloc {version}: check the option numbers in allocator.rs");
+        assert_eq!(version / 100, MIMALLOC_VERSION, "mimalloc {version}: check the option numbers in allocator/mimalloc.rs");
         assert_eq!((eager_commit, purge_delay, allow_thp), (2, 1000, 1));
     }
 }
