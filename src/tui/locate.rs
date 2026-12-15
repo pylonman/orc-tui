@@ -437,7 +437,7 @@ impl LocateScreen {
             return;
         }
         let (header, body, footer) = draw_frame(f, theme);
-        draw_title_bar(f.buffer_mut(), header, &TitleBar::centred(&[&format!("{APP_NAME} · Locate your ORC data")]), theme);
+        draw_title_bar(f.buffer_mut(), header, header, &TitleBar::centred(&[&format!("{APP_NAME} · Locate your ORC data")]), theme);
         f.render_widget(Paragraph::new(" ↑↓ choose  Enter open  Esc quit").style(theme.footer), footer);
 
         let width = usize::from(body.width).saturating_sub(4).min(MAX_PROSE_WIDTH);

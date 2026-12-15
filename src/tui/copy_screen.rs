@@ -89,7 +89,7 @@ fn render_reading(f: &mut Frame, theme: &Theme, from: &TitleLocation) {
 /// The frame and title bar of the copy screen; returns the body and footer areas.
 fn draw_copy_frame(f: &mut Frame, theme: &Theme) -> (Rect, Rect) {
     let (header, body, footer) = draw_frame(f, theme);
-    draw_title_bar(f.buffer_mut(), header, &TitleBar::centred(&[&format!("{APP_NAME} · Copy the CD to this computer")]), theme);
+    draw_title_bar(f.buffer_mut(), header, header, &TitleBar::centred(&[&format!("{APP_NAME} · Copy the CD to this computer")]), theme);
     (body, footer)
 }
 

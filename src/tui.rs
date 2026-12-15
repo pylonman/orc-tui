@@ -233,6 +233,8 @@ impl<'a> Browser<'a> {
         let width = self.reader_width(area.width);
         // While reading: whether a bookmarked line is on screen, and the position, for the title bar.
         let mut position = None;
+        // What the title is centred on: while reading, the text.
+        let mut title_column = header;
         let keys: Vec<&'static str> = match self.view {
             View::Library => {
                 self.render_library(f, body, width, &theme);
@@ -247,17 +249,10 @@ impl<'a> Browser<'a> {
                 if self.reader.layout != Some(key) {
                     self.relayout(key);
                 }
-                let bookmark_shown = self.render_reader(f, body, width, &theme);
-                position = Some((
-                    bookmark_shown,
-                    format!(
-                        "{}/{}  line {}/{}",
-                        self.reader.chapter + 1,
-                        self.book.chapters.len(),
-                        (self.reader.scroll + 1).min(self.reader.lines.len()),
-                        self.reader.lines.len()
-                    ),
-                ));
+                let (text, bookmark_shown) = self.render_reader(f, body, width, &theme);
+                title_column = text;
+                let (line, lines) = ((self.reader.scroll + 1).min(self.reader.lines.len()), self.reader.lines.len());
+                position = Some((bookmark_shown, position_text(self.reader.chapter + 1, self.book.chapters.len(), line, lines)));
                 match &self.search {
                     Some(s) if s.scope != FindScope::Chapter => {
                         vec!["↑↓ scroll", "n/N next/prev match", "f results", "Esc end search", "o options", "h help", "q quit"]
@@ -292,9 +287,8 @@ impl<'a> Browser<'a> {
             let star = format!("{BOOKMARK_MARK} ");
             let mut right = Vec::new();
             if let Some((shown, at)) = &position {
-                if *shown {
-                    right.push((star.as_str(), theme.bookmark));
-                }
+                // Without a star its room stays empty, so nothing moves when one scrolls into view.
+                right.push(if *shown { (star.as_str(), theme.bookmark) } else { ("  ", theme.footer) });
                 right.push((at.as_str(), theme.footer));
             }
             let (book, chapter) = ([self.book.label.as_str()], [chapter.as_str()]);
@@ -303,7 +297,7 @@ impl<'a> Browser<'a> {
                 View::Chapters => TitleBar::centred(&book),
                 View::Reader => TitleBar { title: &chapter, left: book[0], right: &right },
             };
-            draw_title_bar(f.buffer_mut(), header, &bar, &theme);
+            draw_title_bar(f.buffer_mut(), header, title_column, &bar, &theme);
         }
         let hints = footer;
         match &self.status {
@@ -396,6 +390,13 @@ impl<'a> Browser<'a> {
         let num = |k: &str| self.settings.get(k).and_then(|v| v.parse().ok()).unwrap_or(0);
         Some(Place { book: group.name.clone(), topic, anchor: Anchor::new(num("last_place.paragraph"), num("last_place.word")) })
     }
+}
+
+/// The title bar's position: the chapter in the book and the line in the chapter. The numbers that
+/// change are padded to the width of their totals, so the text keeps its width while scrolling.
+fn position_text(chapter: usize, chapters: usize, line: usize, lines: usize) -> String {
+    let (chapters, lines) = (chapters.to_string(), lines.to_string());
+    format!("{chapter:>0$}/{chapters}  line {line:>1$}/{lines}", chapters.len(), lines.len())
 }
 
 /// Sets the `last_place` settings to `place`.
@@ -660,6 +661,14 @@ mod tests {
         assert_eq!(chapters.trim(), "Anthem", "a chapter list shows its book");
         let (before, after) = (chapters.len() - chapters.trim_start().len(), chapters.len() - chapters.trim_end().len());
         assert!(before.abs_diff(after) <= 1, "centred: {chapters:?}");
+    }
+
+    #[test]
+    fn the_position_keeps_its_width_while_scrolling() {
+        assert_eq!(position_text(2, 35, 1, 385), " 2/35  line   1/385");
+        assert_eq!(position_text(2, 35, 10, 385), " 2/35  line  10/385");
+        assert_eq!(position_text(35, 35, 385, 385), "35/35  line 385/385");
+        assert_eq!(position_text(1, 1, 0, 0), "1/1  line 0/0", "a chapter with no text");
     }
 
     #[test]
@@ -1163,12 +1172,24 @@ mod tests_with_data {
         let chapter = title.topic(topic).map(chapter_label).expect("a title");
         assert!(first.starts_with(&format!(" {}", b.book.label)), "the book on the left: {first:?}");
         assert!(first.contains(&chapter), "the chapter's title: {first:?}");
-        assert!(first.ends_with(&format!(" 1/{}  line 1/{lines} ", b.book.chapters.len())), "the position, at once: {first:?}");
+        let position = |line| position_text(1, b.book.chapters.len(), line, lines);
+        let (at_first, at_last) = (position(1), position(b.max_scroll() + 1));
+        assert!(first.ends_with(&format!(" {at_first} ")), "the position, at once: {first:?}");
         assert!(!first.contains(BOOKMARK_MARK));
+        // Centred in the window, as the text is.
+        let title_at = |row: &str| row.find(&chapter).map(|byte| row[..byte].chars().count());
+        let centred = Some((120 - chapter.chars().count()) / 2);
+        assert_eq!(title_at(&first), centred, "{first:?}");
         // A bookmark on screen puts the star before the position.
         b.on_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::NONE));
         let marked = row(&mut b);
-        assert!(marked.contains(&format!("{BOOKMARK_MARK} 1/")), "{marked:?}");
+        assert!(marked.ends_with(&format!(" {BOOKMARK_MARK} {at_first} ")), "{marked:?}");
+        assert_eq!(title_at(&marked), centred, "the star doesn't move the title: {marked:?}");
+        // Nor does scrolling to the end.
+        b.on_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        let last = row(&mut b);
+        assert!(last.ends_with(&format!(" {at_last} ")), "{last:?}");
+        assert_eq!(title_at(&last), centred, "{last:?}");
     }
 
     /// With the ruler on, a bookmarked line's star is drawn over the left ruler line.
