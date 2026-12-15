@@ -13,7 +13,8 @@ own copy of the CD.
 ## Features
 
 - Browse the library by folder, book and chapter, and read with the text width, line spacing,
-  visual ruler and page markers set the way you like.
+  visual ruler and page markers set the way you like. The library and chapter lists share the
+  reader's text width and ruler, so every screen keeps the same layout.
 - Find words or phrases in the whole library, in the books you tick, or in the chapter you're
   reading, with match case and whole word only. Step through the matches with `n` and `N`.
 - Bookmark any place, and pick up where you left off, even after quitting (`l`).

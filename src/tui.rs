@@ -233,19 +233,20 @@ impl<'a> Browser<'a> {
         self.body_height = usize::from(body.height).max(1);
         self.body_top = body.y;
 
+        // The text column's width: the reader's, and the library's and chapter list's too.
+        let width = self.reader_width(area.width);
         // While reading: whether a bookmarked line is on screen, and the position, for the title bar.
         let mut position = None;
         let keys: Vec<&'static str> = match self.view {
             View::Library => {
-                self.render_library(f, body, &theme);
+                self.render_library(f, body, width, &theme);
                 vec!["↑↓ move", "Enter open", "b bookmarks", "f find", "o options", "h help", "q quit"]
             }
             View::Chapters => {
-                self.render_chapters(f, body, &theme);
+                self.render_chapters(f, body, width, &theme);
                 vec!["↑↓ move", "Enter read", "Esc library", "b bookmarks", "f find", "o options", "h help", "q quit"]
             }
             View::Reader => {
-                let width = self.reader_width(area.width);
                 let key = self.prefs.layout_key(width);
                 if self.reader.layout != Some(key) {
                     self.relayout(key);
@@ -583,6 +584,64 @@ mod tests {
         term.draw(|f| b.render(f)).expect("draw");
         let buf = term.backend().buffer();
         (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    fn draw_at(b: &mut Browser, width: u16, height: u16) -> ratatui::buffer::Buffer {
+        let mut term = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        term.draw(|f| b.render(f)).expect("draw");
+        term.backend().buffer().clone()
+    }
+
+    /// The library and chapter list use the reader's centred column: the rows, their shading and
+    /// the highlight stay inside it, and a long label is cut with "…" one column before its right
+    /// edge.
+    #[test]
+    fn the_lists_use_the_readers_column() {
+        let title = Title::empty();
+        let book =
+            |id: &str, label: &str| LibraryEntry { id: id.into(), kind: 'G', group: "G".into(), label: label.into(), children: vec![] };
+        let long = "A very long book name ".repeat(6);
+        let mut b = browser(&title, vec![super::test_support::folder("F", vec![book("F.1", "Anthem"), book("F.2", long.trim())])]);
+        b.status = None;
+        // Wide (the default): 100 columns, centred in 120, from x 10 to 109.
+        let buf = draw_at(&mut b, 120, 20);
+        let y = b.body_top;
+        let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+        assert_eq!(row.trim_end(), format!("{}▾ F", " ".repeat(11)), "the rows start in the column");
+        let style = |x: u16| buf[(x, y)].style();
+        assert_eq!(style(10), style(109), "the highlight fills the column");
+        assert_ne!(style(9), style(10), "and stops at its left edge");
+        assert_ne!(style(110), style(109), "and its right edge");
+        // Narrow: 60 columns, from x 30 to 89. The long name is cut with "…", leaving x 89 free.
+        b.prefs.text_width = 0;
+        let buf = draw_at(&mut b, 120, 20);
+        let y = b.body_top + 2;
+        assert_eq!((buf[(88, y)].symbol(), buf[(89, y)].symbol()), ("…", " "));
+        assert_eq!(buf[(31, y)].symbol(), " ", "a book is indented under its folder");
+    }
+
+    /// The ruler shows beside the library and the chapter list when it's on, as in the reader.
+    #[test]
+    fn the_ruler_shows_beside_the_lists() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        b.status = None;
+        for (name, view, ruler) in [
+            ("library", View::Library, false),
+            ("library", View::Library, true),
+            ("chapters", View::Chapters, false),
+            ("chapters", View::Chapters, true),
+        ] {
+            (b.view, b.prefs.ruler) = (view, ruler);
+            let buf = draw_at(&mut b, 120, 20);
+            let y = b.body_top;
+            let line = if ruler { "│" } else { " " };
+            // The column runs from x 10 to 109; the ruler is one column outside each edge.
+            assert_eq!((buf[(8, y)].symbol(), buf[(111, y)].symbol()), (line, line), "{name}, ruler {ruler}");
+        }
+        // The empty chapter list's message is in the column too.
+        let buf = draw_at(&mut b, 120, 20);
+        assert_eq!(buf[(12, b.body_top)].symbol(), "(");
     }
 
     #[test]
@@ -1086,6 +1145,28 @@ mod tests_with_data {
         b.on_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::NONE));
         let marked = row(&mut b);
         assert!(marked.contains(&format!("{BOOKMARK_MARK} 1/")), "{marked:?}");
+    }
+
+    /// With the ruler on, a bookmarked line's star is drawn over the left ruler line.
+    #[test]
+    #[ignore]
+    fn the_bookmark_star_shows_over_the_ruler() {
+        let (loc, title) = orc::test_data();
+        let mut b = data_browser(&loc, &title);
+        b.prefs.ruler = true;
+        let group = books(&b.library.entries).next().expect("a book").group.clone();
+        let g = title.group(&group).expect("book");
+        let topic = (g.first..=g.last).find(|&t| title.topic(t).is_some()).expect("a chapter");
+        assert!(b.go_to(&group, topic, Anchor::default()));
+        let mut term = Terminal::new(TestBackend::new(120, 30)).expect("test terminal");
+        term.draw(|f| b.render(f)).expect("draw");
+        b.on_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::NONE));
+        term.draw(|f| b.render(f)).expect("draw");
+        let buf = term.backend().buffer();
+        // Wide: the text runs from x 10, so the ruler and the star are at x 8.
+        let (top, bottom) = (b.body_top, b.body_top + b.body_height as u16 - 1);
+        assert_eq!(buf[(8, top)].symbol(), BOOKMARK_MARK, "the star on the bookmarked line");
+        assert_eq!(buf[(8, bottom)].symbol(), "│", "the ruler elsewhere");
     }
 
     /// While reading, B adds a bookmark (never removes one, since Caps Lock+b sends B), and b lists

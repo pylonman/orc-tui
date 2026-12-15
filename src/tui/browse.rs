@@ -13,7 +13,7 @@ use super::{Browser, Status, View};
 use super::bookmark_list::BOOKMARK_MARK;
 use super::links::{find_links, LinkSpot};
 use super::theme::Theme;
-use super::widgets::{follow, row_rect};
+use super::widgets::{cut_end, follow, row_rect};
 
 /// The library screen: the folders and books listed in CNT.IDX, with folders that open and close.
 #[derive(Default)]
@@ -290,7 +290,32 @@ impl Browser<'_> {
         style
     }
 
-    pub(super) fn render_library(&mut self, f: &mut Frame, body: Rect, theme: &Theme) {
+    /// The centred column the reader's text goes in, as wide as the Text width option allows. The
+    /// library and chapter list use it too, so all three screens share one frame. Draws the ruler
+    /// (faint lines one column outside each edge) when it's on.
+    fn draw_column(&self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) -> Rect {
+        let width = u16::try_from(width).unwrap_or(u16::MAX).min(body.width);
+        let column = Rect::new(body.x + (body.width - width) / 2, body.y, width, body.height);
+        if self.prefs.ruler && column.x >= body.x + 2 {
+            let right = column.x + width + 1;
+            for y in body.y..body.y + body.height {
+                f.buffer_mut().set_string(column.x - 2, y, "│", theme.rule);
+                if right < body.x + body.width {
+                    f.buffer_mut().set_string(right, y, "│", theme.rule);
+                }
+            }
+        }
+        column
+    }
+
+    /// A list row's text, cut with "…" to leave one free column at the right of `column`, to match
+    /// the space the rows start with on the left.
+    fn list_text(text: &str, column: Rect) -> String {
+        cut_end(text, usize::from(column.width).saturating_sub(1))
+    }
+
+    pub(super) fn render_library(&mut self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) {
+        let column = self.draw_column(f, body, width, theme);
         follow(self.library.sel, self.body_height, &mut self.library.top);
         for (k, i) in (self.library.top..self.library.rows.len()).take(self.body_height).enumerate() {
             let r = &self.library.rows[i];
@@ -302,42 +327,34 @@ impl Browser<'_> {
             };
             let text = format!("{}{}{}", " ".repeat(r.depth * 2 + 1), mark, r.label);
             let style = Self::row_style(theme, i, i == self.library.sel, folder);
-            f.render_widget(Paragraph::new(text).style(style), row_rect(body, k));
+            f.render_widget(Paragraph::new(Self::list_text(&text, column)).style(style), row_rect(column, k));
         }
     }
 
-    pub(super) fn render_chapters(&mut self, f: &mut Frame, body: Rect, theme: &Theme) {
+    pub(super) fn render_chapters(&mut self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) {
+        let column = self.draw_column(f, body, width, theme);
         follow(self.book.sel, self.body_height, &mut self.book.top);
         for (k, i) in (self.book.top..self.book.chapters.len()).take(self.body_height).enumerate() {
             let label = self.title.topic(self.book.chapters[i]).map(chapter_label).unwrap_or_default();
             let style = Self::row_style(theme, i, i == self.book.sel, false);
-            f.render_widget(Paragraph::new(format!("  {label}")).style(style), row_rect(body, k));
+            f.render_widget(Paragraph::new(Self::list_text(&format!("  {label}"), column)).style(style), row_rect(column, k));
         }
         if self.book.chapters.is_empty() {
-            f.render_widget(Paragraph::new("  (this book has no topics)").style(theme.footer), row_rect(body, 0));
+            let text = Self::list_text("  (this book has no topics)", column);
+            f.render_widget(Paragraph::new(text).style(theme.footer), row_rect(column, 0));
         }
     }
 
     /// Draws the reader's text. Returns true if a bookmarked line is on screen.
     pub(super) fn render_reader(&mut self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) -> bool {
         self.reader.scroll_to(self.reader.scroll.min(self.max_scroll()));
-        let width = (width as u16).min(body.width);
-        let column = Rect::new(body.x + (body.width - width) / 2, body.y, width, body.height);
+        // The column and ruler first, so a bookmark's star is drawn over the left ruler line.
+        let column = self.draw_column(f, body, width, theme);
         for (k, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
             draw_line(f.buffer_mut(), row_rect(column, k), line, theme);
         }
         self.highlight_matches(f, column, theme);
         self.draw_links(f, column, theme);
-        // The ruler: faint lines one column outside each edge of the text.
-        if self.prefs.ruler && column.x >= body.x + 2 {
-            let right = column.x + width + 1;
-            for y in body.y..body.y + body.height {
-                f.buffer_mut().set_string(column.x - 2, y, "│", theme.rule);
-                if right < body.x + body.width {
-                    f.buffer_mut().set_string(right, y, "│", theme.rule);
-                }
-            }
-        }
         // Bookmarked lines get a star in the margin, two columns left of the text (on the ruler
         // when it's shown).
         let bookmarks = self.visible_bookmarks();
