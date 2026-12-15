@@ -345,8 +345,8 @@ impl Browser<'_> {
         }
     }
 
-    /// Draws the reader's text. Returns true if a bookmarked line is on screen.
-    pub(super) fn render_reader(&mut self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) -> bool {
+    /// Draws the reader's text. Returns the column it's in, and true if a bookmarked line is on screen.
+    pub(super) fn render_reader(&mut self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) -> (Rect, bool) {
         self.reader.scroll_to(self.reader.scroll.min(self.max_scroll()));
         // The column and ruler first, so a bookmark's star is drawn over the left ruler line.
         let column = self.draw_column(f, body, width, theme);
@@ -367,7 +367,7 @@ impl Browser<'_> {
         if self.reader.lines.is_empty() {
             f.render_widget(Paragraph::new("(This topic has no text.)").style(theme.footer), row_rect(column, 0));
         }
-        !bookmarks.is_empty()
+        (column, !bookmarks.is_empty())
     }
 
     pub(super) fn relayout(&mut self, key: LayoutKey) {

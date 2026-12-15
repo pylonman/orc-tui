@@ -80,10 +80,11 @@ impl<'a> TitleBar<'a> {
 }
 
 /// Draws the title bar in `header`, keeping a column clear at each end. Room goes first to the
-/// right part, then to the title, which is centred in the space left between the left and right
-/// parts, then to the left part, which is dropped if only a stub would fit. Each part is written
-/// over the background, so the title's bold doesn't spread to the muted parts.
-pub(super) fn draw_title_bar(buf: &mut Buffer, header: Rect, bar: &TitleBar, theme: &Theme) {
+/// right part, then to the title, then to the left part, which is dropped if only a stub would
+/// fit. The title is centred on `column` (the text it's the title of, or `header`), and moved
+/// sideways only as far as it must be to stay a column clear of the other parts. Each part is
+/// written over the background, so the title's bold doesn't spread to the muted parts.
+pub(super) fn draw_title_bar(buf: &mut Buffer, header: Rect, column: Rect, bar: &TitleBar, theme: &Theme) {
     const MIN_LEFT: usize = 4;
     let (start, end) = (header.x.saturating_add(1), header.right().saturating_sub(1));
     let inner = end.saturating_sub(start);
@@ -108,7 +109,10 @@ pub(super) fn draw_title_bar(buf: &mut Buffer, header: Rect, bar: &TitleBar, the
     }
     let lo = usize::from(start) + left_width + usize::from(left_width > 0);
     let hi = usize::from(start) + room;
-    let x = lo + hi.saturating_sub(lo).saturating_sub(title_width) / 2;
+    // Rounded as the layout rounds centred text, so the title lines up with the headings under it.
+    // The left part never takes the title's room or the column between them, so `lo` is in range.
+    let centred = usize::from(column.x) + usize::from(column.width).saturating_sub(title_width) / 2;
+    let x = centred.clamp(lo, hi.saturating_sub(title_width));
     if let Ok(x) = u16::try_from(x) {
         buf.set_stringn(x, header.y, &title, hi.saturating_sub(usize::from(x)), theme.header);
     }
@@ -429,10 +433,15 @@ mod tests {
 
     /// The title bar drawn `width` columns wide, as text.
     fn title_bar(width: u16, bar: &TitleBar) -> String {
+        title_bar_over(width, Rect::new(0, 0, width, 1), bar)
+    }
+
+    /// The same, with the title centred on `column`.
+    fn title_bar_over(width: u16, column: Rect, bar: &TitleBar) -> String {
         let theme = &theme::all(theme::ColorMode::TrueColor)[0];
         let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
         let area = buf.area;
-        draw_title_bar(&mut buf, area, bar, theme);
+        draw_title_bar(&mut buf, area, column, bar, theme);
         (0..width).map(|x| buf[(x, 0)].symbol()).collect()
     }
 
@@ -473,6 +482,28 @@ mod tests {
             let row = title_bar(width, &bar(&["The Objectivist Ethics"]));
             assert_eq!(row.chars().count(), usize::from(width));
         }
+    }
+
+    /// The title is centred on the text, whatever is beside it, and moves only when it must.
+    #[test]
+    fn the_title_is_centred_on_the_text_column() {
+        let right = [("3/12  line 45/300", Style::new())];
+        let at = |width, column: Rect, left, title: &str| {
+            let row = title_bar_over(width, column, &TitleBar { title: &[title], left, right: &right });
+            row.find(title).map(|byte| row[..byte].chars().count()).unwrap_or_else(|| panic!("{title} in {row:?}"))
+        };
+        // 100 columns of text centred in 138, as in the reader: 19 + (100 - 12) / 2.
+        let text = Rect::new(19, 2, 100, 20);
+        for left in ["", "Anthem", "The New Left: The Anti-Industrial Revolution"] {
+            assert_eq!(at(138, text, left, "Part One / 1"), 63, "{left}");
+        }
+        // It follows text that isn't in the middle of the window.
+        assert_eq!(at(138, Rect::new(5, 2, 100, 20), "Anthem", "Part One / 1"), 49);
+        // With no room there, it moves just clear of the book (columns 1 to 44)…
+        let long = "The New Left: The Anti-Industrial Revolution";
+        assert_eq!(at(100, Rect::new(2, 2, 96, 20), long, "Part One / 1"), 46);
+        // …or of the position (columns 62 to 78).
+        assert_eq!(at(80, Rect::new(2, 2, 76, 20), "", "An Open Letter to Boris Spassky, and others"), 18);
     }
 
     #[test]
