@@ -32,10 +32,10 @@ fn save() {
 pub(super) fn install() {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     use std::io;
-    let _ = std::thread::Builder::new().name("shutdown".into()).spawn(|| {
-        // From here these signals no longer end the app by themselves: this thread does, once the
-        // place is saved.
-        let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGHUP, SIGINT, SIGTERM]) else { return };
+    // From here these signals no longer end the app by themselves: the thread below does, once
+    // the place is saved. If the thread can't start, dropping `signals` puts them back as they were.
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGHUP, SIGINT, SIGTERM]) else { return };
+    let _ = std::thread::Builder::new().name("shutdown".into()).spawn(move || {
         let Some(signal) = signals.forever().next() else { return };
         save();
         // The terminal may already be gone; if not, leave it as it was.
