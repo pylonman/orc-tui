@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const APP: &str = "orc-tui";
 
@@ -84,6 +85,31 @@ pub fn data_dir() -> Option<PathBuf> {
 /// Location of the settings file, or None if no config folder can be determined.
 pub fn path() -> Option<PathBuf> {
     Some(config_dir()?.join("settings.toml"))
+}
+
+/// Held while the settings file is written. The reading place can be saved from another thread
+/// when the app is told to stop, and every write goes through the same temporary file name.
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+
+fn save_lock() -> MutexGuard<'static, ()> {
+    SAVE_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn settings_path() -> io::Result<PathBuf> {
+    path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config folder found"))
+}
+
+/// `Settings::update` on the file at `path`. A file that can't be read is left alone rather than
+/// replaced by one holding only the change.
+fn update_at(path: &Path, change: impl FnOnce(&mut Settings)) -> io::Result<()> {
+    let _lock = save_lock();
+    let mut settings = match fs::read_to_string(path) {
+        Ok(text) => Settings::parse(&text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
+        Err(e) => return Err(e),
+    };
+    change(&mut settings);
+    write_atomic(path, &settings.format())
 }
 
 /// Writes a file in the config folder via a temporary file, flushed to disk before it replaces
@@ -210,9 +236,16 @@ impl Settings {
     /// Writes the settings file (with `write_atomic`, so it's never left half-written) and returns
     /// its path.
     pub fn save(&self) -> io::Result<PathBuf> {
-        let path = path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config folder found"))?;
+        let path = settings_path()?;
+        let _lock = save_lock();
         write_atomic(&path, &self.format())?;
         Ok(path)
+    }
+
+    /// Reads the settings file, applies `change` and writes it back, with no other write in
+    /// between. Used to save the reading place when the app is told to stop (see `tui::shutdown`).
+    pub fn update(change: impl FnOnce(&mut Settings)) -> io::Result<()> {
+        update_at(&settings_path()?, change)
     }
 
     /// The settings file's text, laid out as in `LAYOUT`. Numbers and true/false are written
@@ -289,5 +322,41 @@ mod tests {
     fn unquote_reads_unquoted_and_unknown_escapes() {
         assert_eq!(unquote("  Wide "), "Wide");
         assert_eq!(unquote("\"a\\qb\""), "a\\qb");
+    }
+
+    #[test]
+    fn update_changes_only_what_it_sets() {
+        let mut s = Settings::default();
+        s.set("ui.theme", "Nord");
+        s.set("last_place.topic", "1");
+        s.save().expect("save");
+        Settings::update(|s| s.set("last_place.topic", "5")).expect("update");
+        let s = Settings::load();
+        assert_eq!(s.get("ui.theme"), Some("Nord"));
+        assert_eq!(s.get("last_place.topic"), Some("5"));
+    }
+
+    #[test]
+    fn updates_from_two_threads_both_land() {
+        let path = path().expect("test config folder");
+        let threads: Vec<_> = ["a.x", "b.y"]
+            .into_iter()
+            .map(|key| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        update_at(&path, |s| s.set(key, &i.to_string())).expect("update");
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().expect("thread");
+        }
+        let s = Settings::parse(&fs::read_to_string(&path).expect("settings file"));
+        assert_eq!((s.get("a.x"), s.get("b.y")), (Some("49"), Some("49")));
+        let dir = path.parent().expect("config folder");
+        let names: Vec<_> = fs::read_dir(dir).expect("config folder").map(|e| e.expect("entry").file_name()).collect();
+        assert_eq!(names, ["settings.toml"], "no temporary file left");
     }
 }

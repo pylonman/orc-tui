@@ -467,7 +467,6 @@ impl Browser<'_> {
                 if let Some(cur) = current {
                     self.history.left(back, cur);
                 }
-                self.save_place();
                 return;
             }
             // Couldn't be read, rather than gone from this title: the data-lost window follows.

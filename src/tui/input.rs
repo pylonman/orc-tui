@@ -262,7 +262,6 @@ impl Browser<'_> {
                     let from = self.jump_origin();
                     if self.open_chapter(self.book.sel) {
                         self.record_jump(from);
-                        self.save_place();
                     }
                 } else if back {
                     self.view = View::Library;
@@ -275,13 +274,11 @@ impl Browser<'_> {
                     let from = self.jump_origin();
                     if self.open_chapter(self.reader.chapter + 1) {
                         self.record_jump(from);
-                        self.save_place();
                     }
                 } else if left && self.reader.chapter > 0 {
                     let from = self.jump_origin();
                     if self.open_chapter(self.reader.chapter - 1) {
                         self.record_jump(from);
-                        self.save_place();
                     }
                 } else if left || escape {
                     self.save_place();
