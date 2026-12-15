@@ -437,7 +437,7 @@ impl LocateScreen {
             return;
         }
         let (header, body, footer) = draw_frame(f, theme);
-        draw_title_bar(f.buffer_mut(), header, header, &TitleBar::centred(&[&format!("{APP_NAME} · Locate your ORC data")]), theme);
+        draw_title_bar(f.buffer_mut(), header, header, &TitleBar::centred(&format!("{APP_NAME} · Locate your ORC data")), theme);
         f.render_widget(Paragraph::new(" ↑↓ choose  Enter open  Esc quit").style(theme.footer), footer);
 
         let width = usize::from(body.width).saturating_sub(4).min(MAX_PROSE_WIDTH);
@@ -830,7 +830,7 @@ mod tests {
             screen.found_discs(if with_cd { vec![cd.0.clone()] } else { Vec::new() }, Vec::new());
             screen.message = Some("No OBJ.aaa / CNT.IDX found in a very long folder name indeed".into());
             screen.restart_for_cds = true;
-            for (w, h) in [(1, 1), (24, 8), (30, 10), (40, 12), (80, 24), (200, 60)] {
+            for (w, h) in [(1, 1), (74, 24), (75, 23), (75, 24), (80, 24), (200, 60)] {
                 let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
                 terminal.draw(|f| screen.render(f, Prefs::load(&Settings::default()).current_theme())).unwrap();
             }
@@ -868,8 +868,8 @@ mod tests {
         assert!(text.contains("Data found") && text.contains("found the data files"));
         assert!(text.contains("installed the original viewer there, according to Wine's registry in /opt/wine-orc."));
         assert!(text.contains("Options › Data folder"));
-        // Small windows don't break it.
-        for (w, h) in [(24, 8), (30, 10), (40, 12)] {
+        // The smallest window, and smaller, don't break it.
+        for (w, h) in [(75, 24), (74, 24), (75, 23), (1, 1)] {
             Terminal::new(TestBackend::new(w, h)).unwrap().draw(|f| b.render(f)).unwrap();
         }
         // Arrows don't close it; Enter does.

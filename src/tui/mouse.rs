@@ -71,7 +71,7 @@ impl Clicks {
         }
     }
 
-    fn at(&self, x: u16, y: u16) -> Option<Target> {
+    pub(super) fn at(&self, x: u16, y: u16) -> Option<Target> {
         self.0.borrow().iter().rev().find(|(r, _)| r.contains(Position::new(x, y))).map(|&(_, t)| t)
     }
 }
@@ -314,7 +314,7 @@ mod tests {
             b.click(5, y);
             assert_eq!(b.library.sel, 0);
         }
-        b.overlay = Some(Overlay::Options { sel: 0, top: 0 });
+        b.overlay = Some(Overlay::Options { sel: 0 });
         b.click(5, top + 1);
         assert_eq!(b.library.sel, 0);
     }

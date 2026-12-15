@@ -35,7 +35,7 @@ own copy of the CD.
 ## Running
 
 Download the build for your system from [Releases](../../releases), or build it yourself (below),
-and run `orc-tui` in a terminal. There are no command-line options apart from `--help` and `--version`; everything
+and run `orc-tui` in a terminal at least 75 columns wide and 24 rows high. There are no command-line options apart from `--help` and `--version`; everything
 happens in the app.
 
 ORC-TUI looks for the data files in the folder chosen last time, the current folder and the

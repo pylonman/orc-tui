@@ -109,23 +109,20 @@ pub(super) fn option_index(o: Opt) -> usize {
 
 /// The options menu with `at` highlighted.
 pub(super) fn options_menu(at: Opt) -> Overlay {
-    Overlay::Options { sel: option_index(at), top: 0 }
+    Overlay::Options { sel: option_index(at) }
 }
 
 impl Browser<'_> {
     pub(super) fn render_options(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
         let inner = self.popup(f, area, "Options", "↑↓ select · ←→ change · Esc/o close", 46, OPTIONS.len() + 2);
-        // In a short window the menu scrolls to keep the highlighted entry in view.
-        let Some(Overlay::Options { sel, top }) = self.overlay.as_mut() else { return };
-        follow(*sel, usize::from(inner.height).max(1), top);
-        let (sel, top) = (*sel, *top);
+        let Some(Overlay::Options { sel }) = self.overlay else { return };
         let width = usize::from(inner.width);
         let spread = |left: &str, right: &str| {
             let pad = width.saturating_sub(left.chars().count() + right.chars().count());
             format!("{left}{}{right}", " ".repeat(pad))
         };
         let check = |on: bool| if on { "x" } else { " " };
-        for (i, opt) in OPTIONS.iter().enumerate().skip(top).take(usize::from(inner.height)) {
+        for (i, opt) in OPTIONS.iter().enumerate() {
             let text = match opt {
                 Opt::Theme => spread(" Theme", &format!("‹ {} › ", self.prefs.current_theme().name)),
                 Opt::TextWidth => spread(" Text width", &format!("‹ {} › ", TEXT_WIDTHS[self.prefs.text_width].2)),
@@ -142,8 +139,8 @@ impl Browser<'_> {
                 Opt::About => spread(" About ORC-TUI", "› "),
             };
             let style = if i == sel { theme.popup.patch(theme.selected) } else { theme.popup };
-            f.render_widget(Paragraph::new(text).style(style), row_rect(inner, i - top));
-            self.clicks.add(row_rect(inner, i - top), Target::Row(i));
+            f.render_widget(Paragraph::new(text).style(style), row_rect(inner, i));
+            self.clicks.add(row_rect(inner, i), Target::Row(i));
         }
     }
 
@@ -338,33 +335,19 @@ mod tests {
         assert_eq!(settings.get("ui.colors"), Some("256"), "the colour override isn't in the menu, so it's kept as it was");
     }
 
+    /// The menu doesn't scroll, so every entry must fit in the smallest window.
     #[test]
-    fn a_short_window_scrolls_the_menu_only_at_its_edges() {
+    fn the_whole_menu_fits_the_smallest_window() {
         let title = Title::empty();
         let mut b = browser(&title, Vec::new());
-        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 9)).expect("test terminal");
-        let mut draw = |b: &mut Browser| {
-            term.draw(|f| b.render(f)).expect("draw");
-            match b.overlay {
-                Some(Overlay::Options { top, .. }) => top,
-                _ => panic!("the menu closed"),
-            }
-        };
         press(&mut b, KeyCode::Char('o'));
-        for _ in 1..OPTIONS.len() {
-            press(&mut b, KeyCode::Down);
-            draw(&mut b);
+        let (width, height) = crate::tui::widgets::MIN_SIZE;
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).expect("test terminal");
+        term.draw(|f| b.render(f)).expect("draw");
+        for i in 0..OPTIONS.len() {
+            let shown = (0..height).any(|y| b.clicks.at(width / 2, y) == Some(Target::Row(i)));
+            assert!(shown, "entry {i} isn't on screen");
         }
-        let top = draw(&mut b);
-        assert!(top > 0, "the window is too tall to test scrolling");
-        // Moving up keeps the view until the highlight reaches its top row.
-        let visible = OPTIONS.len() - top;
-        for _ in 1..visible {
-            press(&mut b, KeyCode::Up);
-            assert_eq!(draw(&mut b), top);
-        }
-        press(&mut b, KeyCode::Up);
-        assert_eq!(draw(&mut b), top - 1);
     }
 
     #[test]

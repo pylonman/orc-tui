@@ -13,13 +13,13 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::APP_NAME;
 use super::theme::{self, Theme};
 
-/// The library's title, then shorter forms for narrower windows. It makes clear this isn't part of
-/// the original product, on the first screen you see.
-pub(super) const LIBRARY_TITLES: [&str; 3] =
-    ["ORC-TUI · Unofficial reader of The Objectivism Research CD-ROM", "ORC-TUI · Unofficial reader", "ORC-TUI"];
+/// The library's title. It makes clear this isn't part of the original product, on the first
+/// screen you see.
+pub(super) const LIBRARY_TITLE: &str = "ORC-TUI · Unofficial reader of The Objectivism Research CD-ROM";
 
-/// The smallest terminal (columns, rows) the screens are drawn in; a smaller one shows a note.
-const MIN_SIZE: (u16, u16) = (24, 8);
+/// The smallest terminal (columns, rows) the screens are drawn in; a smaller one shows a note. Many
+/// terminals open at 80×24.
+pub(super) const MIN_SIZE: (u16, u16) = (75, 24);
 
 /// Shows a note in place of the screen when the terminal is smaller than MIN_SIZE, and returns
 /// true then.
@@ -64,9 +64,8 @@ pub(super) fn draw_frame(f: &mut Frame, theme: &Theme) -> (Rect, Rect, Rect) {
 
 /// What the title bar shows.
 pub(super) struct TitleBar<'a> {
-    /// The centred title: the first of these that fits, so narrower windows can get shorter forms;
-    /// if none fits, the last is cut to fit.
-    pub(super) title: &'a [&'a str],
+    /// The centred title, cut if it doesn't fit.
+    pub(super) title: &'a str,
     /// On the left, muted, with what room the title leaves (the book, while reading); "" for none.
     pub(super) left: &'a str,
     /// On the right, each part in its own style (the bookmark star and the position, while reading).
@@ -74,7 +73,7 @@ pub(super) struct TitleBar<'a> {
 }
 
 impl<'a> TitleBar<'a> {
-    pub(super) fn centred(title: &'a [&'a str]) -> TitleBar<'a> {
+    pub(super) fn centred(title: &'a str) -> TitleBar<'a> {
         TitleBar { title, left: "", right: &[] }
     }
 }
@@ -96,10 +95,7 @@ pub(super) fn draw_title_bar(buf: &mut Buffer, header: Rect, column: Rect, bar: 
         x = buf.set_stringn(x, header.y, text, usize::from(end.saturating_sub(x)), style).0;
     }
     let room = usize::from(right_x.saturating_sub(start)).saturating_sub(usize::from(right_width > 0));
-    let title = match bar.title.iter().find(|t| t.chars().count() <= room) {
-        Some(t) => t.to_string(),
-        None => bar.title.last().map(|t| cut_end(t, room)).unwrap_or_default(),
-    };
+    let title = cut_end(bar.title, room);
     let title_width = title.chars().count();
     let left_room = room.saturating_sub(title_width + 1);
     let left = if left_room >= MIN_LEFT.min(bar.left.chars().count()) { cut_end(bar.left, left_room) } else { String::new() };
@@ -446,17 +442,13 @@ mod tests {
     }
 
     #[test]
-    fn the_library_title_is_centred_and_shortens_in_narrow_windows() {
-        let bar = TitleBar::centred(&LIBRARY_TITLES);
-        let [full, short, name] = LIBRARY_TITLES.map(|t| t.chars().count() as u16);
-        for (width, shown) in [(100, 0), (full + 2, 0), (full + 1, 1), (short + 2, 1), (short + 1, 2), (24, 2), (name + 2, 2)] {
-            let row = title_bar(width, &bar);
-            assert_eq!(row.trim(), LIBRARY_TITLES[shown], "{width}");
+    fn the_library_title_is_centred_and_fits_the_smallest_window() {
+        for width in [MIN_SIZE.0, 100, 101] {
+            let row = title_bar(width, &TitleBar::centred(LIBRARY_TITLE));
+            assert_eq!(row.trim(), LIBRARY_TITLE, "{width}");
             let (before, after) = (row.len() - row.trim_start().len(), row.len() - row.trim_end().len());
             assert!(before.abs_diff(after) <= 1 && before >= 1, "{width}: centred with a margin: {row:?}");
         }
-        // Too narrow for even the name: cut, still inside the margins.
-        assert_eq!(title_bar(6, &bar), " ORC… ");
     }
 
     #[test]
@@ -465,21 +457,21 @@ mod tests {
         let bar = |title| TitleBar { title, left: "Letters of Ayn Rand", right: &right };
         // Room for everything: the book on the left, the chapter centred between, the position on
         // the right, each a column clear of the next and of the edges.
-        let row = title_bar(80, &bar(&["Chap. 1"]));
+        let row = title_bar(80, &bar("Chap. 1"));
         assert!(row.starts_with(" Letters of Ayn Rand ") && row.ends_with(" ★ 3/12  line 45/300 "), "{row:?}");
         let between = &row[" Letters of Ayn Rand".len()..row.len() - " ★ 3/12  line 45/300 ".len()];
         assert_eq!(between.trim(), "Chap. 1");
         // The chapter's title gets its full length before the book gets any room.
-        let row = title_bar(50, &bar(&["The Objectivist Ethics"]));
+        let row = title_bar(50, &bar("The Objectivist Ethics"));
         assert_eq!(row, " Lett… The Objectivist Ethics ★ 3/12  line 45/300 ");
         // With less room the book is dropped rather than left as a stub, then the title is cut.
-        let row = title_bar(48, &bar(&["The Objectivist Ethics"]));
+        let row = title_bar(48, &bar("The Objectivist Ethics"));
         assert!(!row.contains("Let") && row.contains("The Objectivist Ethics"), "{row:?}");
-        let row = title_bar(30, &bar(&["The Objectivist Ethics"]));
+        let row = title_bar(30, &bar("The Objectivist Ethics"));
         assert!(row.contains("The Obj…") && row.ends_with(" ★ 3/12  line 45/300 "), "{row:?}");
         // The narrowest windows: the position alone is wider; it's clipped, nothing panics.
         for width in 0..30 {
-            let row = title_bar(width, &bar(&["The Objectivist Ethics"]));
+            let row = title_bar(width, &bar("The Objectivist Ethics"));
             assert_eq!(row.chars().count(), usize::from(width));
         }
     }
@@ -489,7 +481,7 @@ mod tests {
     fn the_title_is_centred_on_the_text_column() {
         let right = [("3/12  line 45/300", Style::new())];
         let at = |width, column: Rect, left, title: &str| {
-            let row = title_bar_over(width, column, &TitleBar { title: &[title], left, right: &right });
+            let row = title_bar_over(width, column, &TitleBar { title, left, right: &right });
             row.find(title).map(|byte| row[..byte].chars().count()).unwrap_or_else(|| panic!("{title} in {row:?}"))
         };
         // 100 columns of text centred in 138, as in the reader: 19 + (100 - 12) / 2.

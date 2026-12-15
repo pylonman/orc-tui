@@ -154,7 +154,7 @@ impl Browser<'_> {
 
     pub(super) fn render_about(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
         // Wrap to the popup's text column: 2 border columns plus 2 columns of padding each side.
-        let width = usize::from(area.width).saturating_sub(4).clamp(24, 66);
+        let width = usize::from(area.width).saturating_sub(4).min(66);
         let text_width = width - 6;
         let mut lines: Vec<(String, Style)> = vec![(String::new(), theme.popup)];
         let mut prev = None;
@@ -185,7 +185,7 @@ impl Browser<'_> {
     }
 
     /// Lines of one help page for a text column `width` wide: a heading per section, then each
-    /// shortcut with its keys in a column on the left (or on a line of their own when narrow).
+    /// shortcut with its keys in a column on the left.
     fn help_lines(sections: &[HelpSection], theme: &Theme, width: usize) -> Vec<Line<'static>> {
         let heading = theme.popup.patch(theme.folder).add_modifier(Modifier::BOLD);
         let keys_style = theme.popup.patch(theme.header);
@@ -197,7 +197,6 @@ impl Browser<'_> {
             .max()
             .unwrap_or(0)
             + 2;
-        let side_by_side = width >= key_width + 24;
         let mut lines = vec![Line::default()];
         for (i, (section, rows)) in sections.iter().enumerate() {
             if i > 0 {
@@ -205,19 +204,9 @@ impl Browser<'_> {
             }
             lines.push(Line::styled(*section, heading));
             for (keys, what) in rows.iter() {
-                if side_by_side {
-                    for (j, text) in wrap_plain(what, width - key_width).into_iter().enumerate() {
-                        let keys = if j == 0 { *keys } else { "" };
-                        lines.push(Line::from(vec![
-                            Span::styled(format!("{keys:<key_width$}"), keys_style),
-                            Span::styled(text, theme.popup),
-                        ]));
-                    }
-                } else {
-                    lines.push(Line::styled(*keys, keys_style));
-                    lines.extend(
-                        wrap_plain(what, width.saturating_sub(2).max(1)).into_iter().map(|t| Line::styled(format!("  {t}"), theme.popup)),
-                    );
+                for (j, text) in wrap_plain(what, width - key_width).into_iter().enumerate() {
+                    let keys = if j == 0 { *keys } else { "" };
+                    lines.push(Line::from(vec![Span::styled(format!("{keys:<key_width$}"), keys_style), Span::styled(text, theme.popup)]));
                 }
             }
         }
@@ -227,7 +216,7 @@ impl Browser<'_> {
 
     pub(super) fn render_help(&mut self, f: &mut Frame, area: Rect, theme: &Theme) {
         // Like About: 2 border columns plus 2 columns of padding each side.
-        let width = usize::from(area.width).saturating_sub(4).clamp(24, 96);
+        let width = usize::from(area.width).saturating_sub(4).min(96);
         let text_width = width - 6;
         let Some(Overlay::Help { page, .. }) = self.overlay else { return };
         let page = page.min(HELP_PAGES.len() - 1);
