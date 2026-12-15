@@ -89,7 +89,7 @@ fn render_reading(f: &mut Frame, theme: &Theme, from: &TitleLocation) {
 /// The frame and title bar of the copy screen; returns the body and footer areas.
 fn draw_copy_frame(f: &mut Frame, theme: &Theme) -> (Rect, Rect) {
     let (header, body, footer) = draw_frame(f, theme);
-    draw_title_bar(f.buffer_mut(), header, header, &TitleBar::centred(&[&format!("{APP_NAME} · Copy the CD to this computer")]), theme);
+    draw_title_bar(f.buffer_mut(), header, header, &TitleBar::centred(&format!("{APP_NAME} · Copy the CD to this computer")), theme);
     (body, footer)
 }
 
@@ -389,11 +389,11 @@ mod tests {
             index: Path::new("/run/media/alice/OBJROM107/cnt.idx").into(),
         };
         let theme = Prefs::load(&Settings::default()).current_theme().clone();
-        for (w, h) in [(100, 30), (20, 5), (1, 1)] {
+        for (w, h) in [(100, 30), (75, 24), (74, 24), (75, 23), (1, 1)] {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal.draw(|f| render_reading(f, &theme, &from)).unwrap();
             let shown: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-            assert_eq!(shown.contains("Reading the CD in /run/media/alice/OBJROM107 …"), w == 100);
+            assert_eq!(shown.contains("Reading the CD in /run/media/alice/OBJROM107 …"), w >= 75 && h >= 24);
         }
     }
 
@@ -449,7 +449,7 @@ mod tests {
         assert!(shown.contains("0 MB of 27 MB (0%)") && shown.contains("Esc cancel"));
         assert!(shown.contains("This can take a few minutes; the library opens when it's done."));
         assert!(!shown.contains("Just the data"), "the choice is made");
-        for (w, h) in [(1, 1), (24, 8), (40, 12)] {
+        for (w, h) in [(1, 1), (74, 24), (75, 23), (75, 24)] {
             text(&screen, w, h);
         }
 

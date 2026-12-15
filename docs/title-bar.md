@@ -1,6 +1,6 @@
 # Title bar while reading: plan
 
-Status: Parts 1 and 2 built, Part 3 agreed but not built yet. Last updated 2026-12-15.
+Status: all three parts built. Last updated 2026-12-15.
 
 While reading, the title bar shows the book on the left, the chapter in the middle and the position
 on the right. This plan fixes two faults in it, and raises the minimum window size:
@@ -58,7 +58,7 @@ title too in windows where it has to slide.
 
 ## Part 3: a larger minimum window size
 
-Below the minimum, ORC-TUI shows only "Window too small". The minimum is 24×8 now and becomes
+Below the minimum, ORC-TUI shows only "Window too small". The minimum was 24×8 and becomes
 **75×24**.
 
 - **Width, 75:** it's where the title bar starts to have enough room (see the table below), and the
@@ -161,3 +161,10 @@ Tests:
 - `screen_row` (100×20) and the `draw_at(…, 20)` calls in `src/tui.rs` need 24 rows. The footer
   moves from row 19 to 23, and the loops over rows `0..20` become `0..24`.
 - The test that shortens the library title in narrow windows goes, apart from its centering check.
+
+Also found while building it:
+
+- The help's layout for narrow windows, with the keys on a line of their own, can't appear at 75
+  columns, so it goes too.
+- A click on the "Window too small" note still acted on whatever had been drawn there. The note now
+  clears what can be clicked.

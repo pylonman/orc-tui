@@ -38,7 +38,7 @@ use locate::{data_search_folders, locate_screen, on_disc, remember_data_folder};
 use mouse::{hint_keys, Clicks, MouseButtons};
 use options::Prefs;
 use tree::Tree;
-use widgets::{dim_background, display_path, draw_frame, draw_title_bar, fit_hints, put_line, too_small, TextInput, TitleBar, LIBRARY_TITLES};
+use widgets::{dim_background, display_path, draw_frame, draw_title_bar, fit_hints, put_line, too_small, TextInput, TitleBar, LIBRARY_TITLE};
 
 const APP_NAME: &str = "ORC-TUI";
 
@@ -55,8 +55,8 @@ enum View {
 /// it is limited to, live in `Browser::bookmark_tree` and `Browser::bookmark_book` (drawing it needs
 /// the rest of `Browser` too), reset whenever the list opens.
 enum Overlay {
-    /// The options menu, with the highlighted entry and the first one shown.
-    Options { sel: usize, top: usize },
+    /// The options menu, with the highlighted entry.
+    Options { sel: usize },
     /// The theme picker. The highlighted theme is applied live and `original` is restored on
     /// cancel; `from_options` returns to the options menu when it closes.
     Themes { original: usize, top: usize, from_options: bool },
@@ -221,10 +221,11 @@ impl<'a> Browser<'a> {
         }
         let area = f.area();
         let theme = self.prefs.current_theme().clone();
+        // Also when the window is too small, so a click on the note saying so does nothing.
+        self.clicks.clear();
         if too_small(f, theme.base) {
             return;
         }
-        self.clicks.clear();
         let (header, body, footer) = draw_frame(f, &theme);
         self.body_height = usize::from(body.height).max(1);
         self.body_top = body.y;
@@ -291,11 +292,10 @@ impl<'a> Browser<'a> {
                 right.push(if *shown { (star.as_str(), theme.bookmark) } else { ("  ", theme.footer) });
                 right.push((at.as_str(), theme.footer));
             }
-            let (book, chapter) = ([self.book.label.as_str()], [chapter.as_str()]);
             let bar = match self.view {
-                View::Library => TitleBar::centred(&LIBRARY_TITLES),
-                View::Chapters => TitleBar::centred(&book),
-                View::Reader => TitleBar { title: &chapter, left: book[0], right: &right },
+                View::Library => TitleBar::centred(LIBRARY_TITLE),
+                View::Chapters => TitleBar::centred(&self.book.label),
+                View::Reader => TitleBar { title: &chapter, left: &self.book.label, right: &right },
             };
             draw_title_bar(f.buffer_mut(), header, title_column, &bar, &theme);
         }
@@ -583,7 +583,7 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn screen_row(b: &mut Browser, y: u16) -> String {
-        let mut term = Terminal::new(TestBackend::new(100, 20)).expect("test terminal");
+        let mut term = Terminal::new(TestBackend::new(100, 24)).expect("test terminal");
         term.draw(|f| b.render(f)).expect("draw");
         let buf = term.backend().buffer();
         (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
@@ -607,7 +607,7 @@ mod tests {
         let mut b = browser(&title, vec![super::test_support::folder("F", vec![book("F.1", "Anthem"), book("F.2", long.trim())])]);
         b.status = None;
         // Wide (the default): 100 columns, centred in 120, from x 10 to 109.
-        let buf = draw_at(&mut b, 120, 20);
+        let buf = draw_at(&mut b, 120, 24);
         let y = b.body_top;
         let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
         assert_eq!(row.trim_end(), format!("{}▾ F", " ".repeat(11)), "the rows start in the column");
@@ -617,7 +617,7 @@ mod tests {
         assert_ne!(style(110), style(109), "and its right edge");
         // Narrow: 60 columns, from x 30 to 89. The long name is cut with "…", leaving x 89 free.
         b.prefs.text_width = 0;
-        let buf = draw_at(&mut b, 120, 20);
+        let buf = draw_at(&mut b, 120, 24);
         let y = b.body_top + 2;
         assert_eq!((buf[(88, y)].symbol(), buf[(89, y)].symbol()), ("…", " "));
         assert_eq!(buf[(31, y)].symbol(), " ", "a book is indented under its folder");
@@ -636,14 +636,14 @@ mod tests {
             ("chapters", View::Chapters, true),
         ] {
             (b.view, b.prefs.ruler) = (view, ruler);
-            let buf = draw_at(&mut b, 120, 20);
+            let buf = draw_at(&mut b, 120, 24);
             let y = b.body_top;
             let line = if ruler { "│" } else { " " };
             // The column runs from x 10 to 109; the ruler is one column outside each edge.
             assert_eq!((buf[(8, y)].symbol(), buf[(111, y)].symbol()), (line, line), "{name}, ruler {ruler}");
         }
         // The empty chapter list's message is in the column too.
-        let buf = draw_at(&mut b, 120, 20);
+        let buf = draw_at(&mut b, 120, 24);
         assert_eq!(buf[(12, b.body_top)].symbol(), "(");
     }
 
@@ -653,7 +653,7 @@ mod tests {
         let mut b = browser(&title, Vec::new());
         b.status = None;
         let library = screen_row(&mut b, 0);
-        assert_eq!(library.trim(), widgets::LIBRARY_TITLES[0], "the library shows the app and that it's unofficial");
+        assert_eq!(library.trim(), LIBRARY_TITLE, "the library shows the app and that it's unofficial");
         assert!(library.trim().starts_with(APP_NAME));
         b.book.label = "Anthem".into();
         b.view = View::Chapters;
@@ -661,6 +661,24 @@ mod tests {
         assert_eq!(chapters.trim(), "Anthem", "a chapter list shows its book");
         let (before, after) = (chapters.len() - chapters.trim_start().len(), chapters.len() - chapters.trim_end().len());
         assert!(before.abs_diff(after) <= 1, "centred: {chapters:?}");
+    }
+
+    /// Below the smallest size there's only a note, and what was drawn before can't be clicked.
+    #[test]
+    fn a_window_below_the_smallest_size_shows_a_note() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        b.status = None;
+        let (width, height) = widgets::MIN_SIZE;
+        let text = |b: &mut Browser, width, height| draw_at(b, width, height).content().iter().map(|c| c.symbol()).collect::<String>();
+        let clickable = |b: &Browser| (0..height).any(|y| (0..width).any(|x| b.clicks.at(x, y).is_some()));
+        for (small_width, small_height) in [(width - 1, height), (width, height - 1)] {
+            assert!(text(&mut b, width, height).contains(LIBRARY_TITLE));
+            assert!(clickable(&b), "the footer's keys");
+            let shown = text(&mut b, small_width, small_height);
+            assert!(shown.starts_with("Window too small for ORC-TUI (needs 75×24).") && !shown.contains('─'), "{shown}");
+            assert!(!clickable(&b), "{small_width}x{small_height}");
+        }
     }
 
     #[test]
@@ -676,19 +694,19 @@ mod tests {
         let title = Title::empty();
         let mut b = browser(&title, Vec::new());
         b.status = None;
-        let footer = screen_row(&mut b, 19);
+        let footer = screen_row(&mut b, 23);
         assert!(footer.contains("h help") && !footer.contains("last place"), "{footer}");
         for close in [KeyCode::Char('h'), KeyCode::Esc, KeyCode::Char('q'), KeyCode::Backspace] {
             b.on_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
             assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
-            assert!((0..20).any(|y| screen_row(&mut b, y).contains("Keys and mouse (1/3)")));
+            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (1/3)")));
             // Right / PgDn turns pages without leaving; Left turns back without closing.
             b.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
             assert!(matches!(b.overlay, Some(Overlay::Help { page: 1, scroll: 0 })));
-            assert!((0..20).any(|y| screen_row(&mut b, y).contains("Keys and mouse (2/3)")));
+            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (2/3)")));
             b.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
             assert!(matches!(b.overlay, Some(Overlay::Help { page: 2, scroll: 0 })));
-            assert!((0..20).any(|y| screen_row(&mut b, y).contains("Keys and mouse (3/3)")));
+            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (3/3)")));
             b.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
             assert!(matches!(b.overlay, Some(Overlay::Help { page: 1, scroll: 0 })));
             b.on_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
@@ -707,7 +725,7 @@ mod tests {
         let mut b = browser(&title, Vec::new());
         b.read_failed("it has changed since it was opened");
         // Shown by the next frame, which may be the one that failed.
-        let screen = (0..20).map(|y| screen_row(&mut b, y)).collect::<Vec<_>>().join("\n");
+        let screen = (0..24).map(|y| screen_row(&mut b, y)).collect::<Vec<_>>().join("\n");
         assert!(matches!(b.overlay, Some(Overlay::DataLost { .. })));
         assert!(screen.contains("can no longer read the data file") && screen.contains("changed since it was opened"), "{screen}");
         // Keys that would act behind it don't.
@@ -756,7 +774,7 @@ mod tests {
         // Reading another book, then back to the prompt from the first book's matches.
         (b.book.group, b.book.label, b.view) = ("TF".into(), "The Fountainhead".into(), View::Reader);
         b.overlay = Some(Overlay::Find);
-        assert!((0..20).any(|y| screen_row(&mut b, y).contains("Find in Anthem")));
+        assert!((0..24).any(|y| screen_row(&mut b, y).contains("Find in Anthem")));
     }
 
     #[test]
@@ -768,7 +786,7 @@ mod tests {
         b.open_find();
         let mut press = |code: KeyCode, modifiers: KeyModifiers| {
             b.on_key(KeyEvent::new(code, modifiers));
-            (0..20).map(|y| screen_row(&mut b, y)).collect::<Vec<_>>().join("\n")
+            (0..24).map(|y| screen_row(&mut b, y)).collect::<Vec<_>>().join("\n")
         };
         let plain = KeyModifiers::NONE;
         // WASD types while the text box has the focus.
@@ -882,7 +900,7 @@ mod tests_with_data {
         let (loc, title) = orc::test_data();
         let mut b = data_browser(&loc, &title);
         assert!(!b.prefs.reduced_memory && !title.reduced(), "off by default");
-        b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory), top: 0 });
+        b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory) });
         b.on_key(key(KeyCode::Enter));
         assert!(b.prefs.reduced_memory && title.reduced());
         assert_eq!(b.settings.get("ui.reduced_memory"), Some("true"));
@@ -898,7 +916,7 @@ mod tests_with_data {
         let (_, title2) = orc::test_data();
         let mut b = Browser::new(&title2, &loc.title, Vec::new(), settings);
         assert!(title2.reduced());
-        b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory), top: 0 });
+        b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory) });
         b.on_key(key(KeyCode::Enter));
         assert!(!b.prefs.reduced_memory && !title2.reduced());
     }
@@ -920,7 +938,7 @@ mod tests_with_data {
             b.on_key(key(c));
         }
         let reading = (b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.paragraphs.len());
-        b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory), top: 0 });
+        b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory) });
         b.on_key(key(KeyCode::Enter));
         assert!(title.reduced());
         b.overlay = None;
@@ -944,7 +962,7 @@ mod tests_with_data {
         let title2 = Title::open(&copy2, false).expect("open the second copy");
         std::fs::remove_file(&copy2).expect("delete");
         let mut b2 = Browser::new(&title2, &copy2, Vec::new(), Settings::default());
-        b2.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory), top: 0 });
+        b2.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory) });
         b2.on_key(key(KeyCode::Enter));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!b2.prefs.reduced_memory && !title2.reduced() && b2.read_error.is_none());
@@ -983,7 +1001,7 @@ mod tests_with_data {
 
     #[test]
     #[ignore]
-    fn every_screen_draws_in_small_windows() {
+    fn every_screen_draws_at_many_window_sizes() {
         let (loc, title) = orc::test_data();
         let mut b = data_browser(&loc, &title);
         // Bookmarks in two books: two in a chapter and one in the next, for the grouped list.
@@ -1025,9 +1043,10 @@ mod tests_with_data {
             ("reader match", [reader, vec![key(KeyCode::Char('f')), key(KeyCode::Char('e')), enter]].concat()),
             ("data folder", [vec![key(KeyCode::Char('o'))], vec![down; option_index(Opt::DataFolder)], vec![enter]].concat()),
         ];
-        // Around the "too small" limit, and a few ordinary sizes.
-        let widths = [1, 2, 3, 10, 23, 24, 25, 30, 46, 80];
-        let heights = [1, 2, 3, 5, 7, 8, 9, 10, 11, 12, 20];
+        // Around the smallest size, and a few ordinary ones.
+        let (min_width, min_height) = widgets::MIN_SIZE;
+        let widths = [1, 24, min_width - 1, min_width, min_width + 1, 80, 120, 200];
+        let heights = [1, 8, min_height - 1, min_height, min_height + 1, 30, 60];
         for (name, keys) in &screens {
             for (&w, &h) in widths.iter().flat_map(|w| heights.iter().map(move |h| (w, h))) {
                 b.overlay = None;
@@ -1043,6 +1062,9 @@ mod tests_with_data {
                     }
                     term.draw(|f| b.render(f)).unwrap_or_else(|e| panic!("{name} at {w}x{h}: {e}"));
                 }
+                // The footer's rule, so from the smallest size up the screens themselves are tested.
+                let drawn = h > 1 && term.backend().buffer()[(0, h - 2)].symbol() == "─";
+                assert_eq!(drawn, w >= min_width && h >= min_height, "{name} at {w}x{h}");
                 if *name == "data folder" {
                     assert!(matches!(b.overlay, Some(Overlay::DataFolder { .. })), "{name} at {w}x{h}");
                 }

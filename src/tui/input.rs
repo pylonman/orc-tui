@@ -453,7 +453,7 @@ mod tests {
         // In Options, Space changes the highlighted setting and the paging keys do nothing.
         press(&mut b, KeyCode::Char('o'));
         let ruler = option_index(Opt::Ruler);
-        b.overlay = Some(Overlay::Options { sel: ruler, top: 0 });
+        b.overlay = Some(Overlay::Options { sel: ruler });
         let before = b.prefs.ruler;
         press(&mut b, KeyCode::Char(' '));
         assert_eq!(b.prefs.ruler, !before);
