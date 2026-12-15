@@ -25,6 +25,7 @@ mod search;
 mod settings;
 mod tui;
 
+use std::io::Write;
 use std::process::ExitCode;
 
 fn help() {
@@ -58,7 +59,8 @@ fn main() -> ExitCode {
     match tui::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}");
+            // Not eprintln!, which panics if the terminal has been closed.
+            let _ = writeln!(std::io::stderr(), "error: {e}");
             ExitCode::from(1)
         }
     }

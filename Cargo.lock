@@ -403,6 +403,7 @@ version = "1.5.1"
 dependencies = [
  "mimalloc",
  "ratatui",
+ "signal-hook",
  "unicode-width",
 ]
 

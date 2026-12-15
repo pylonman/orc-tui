@@ -15,6 +15,7 @@ mod links;
 mod locate;
 mod mouse;
 mod options;
+mod shutdown;
 mod theme;
 mod tree;
 mod widgets;
@@ -30,7 +31,6 @@ use ratatui::layout::{Alignment, Rect};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use std::io;
 use std::path::Path;
-use std::time::{Duration, Instant};
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
 use browse::{chapter_label, Book, JumpHistory, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
@@ -41,10 +41,6 @@ use tree::Tree;
 use widgets::{dim_background, display_path, draw_frame, draw_title_bar, fit_hints, put_line, too_small, TextInput, TitleBar, LIBRARY_TITLES};
 
 const APP_NAME: &str = "ORC-TUI";
-
-/// The reading place is saved once it has stayed put this long. Closing the terminal window ends
-/// the app at once, so this is the most reading that can be lost.
-const SAVE_PLACE_AFTER: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -377,22 +373,15 @@ impl<'a> Browser<'a> {
         Some(Place { book: self.book.group.clone(), topic, anchor: self.current_anchor() })
     }
 
-    /// True while reading somewhere other than the place last saved.
-    fn place_unsaved(&self) -> bool {
-        self.reading_place().is_some_and(|p| self.saved_place.as_ref() != Some(&p))
-    }
-
-    /// Records the current book, chapter and position in the settings file. Only done while
-    /// reading; failures are ignored since this happens in the background.
+    /// Records the current book, chapter and position in the settings file: on leaving the reader,
+    /// quitting and switching data (`shutdown` saves it if the app is told to stop). Only done
+    /// while reading; failures are ignored since this happens in the background.
     fn save_place(&mut self) {
         let Some(place) = self.reading_place() else { return };
         if self.saved_place.as_ref() == Some(&place) {
             return;
         }
-        self.settings.set("last_place.book", &place.book);
-        self.settings.set("last_place.topic", &place.topic.to_string());
-        self.settings.set("last_place.paragraph", &place.anchor.paragraph.to_string());
-        self.settings.set("last_place.word", &place.anchor.word.to_string());
+        store_place(&mut self.settings, &place);
         let _ = self.settings.save();
         self.saved_place = Some(place);
     }
@@ -409,6 +398,14 @@ impl<'a> Browser<'a> {
     }
 }
 
+/// Sets the `last_place` settings to `place`.
+fn store_place(settings: &mut Settings, place: &Place) {
+    settings.set("last_place.book", &place.book);
+    settings.set("last_place.topic", &place.topic.to_string());
+    settings.set("last_place.paragraph", &place.anchor.paragraph.to_string());
+    settings.set("last_place.word", &place.anchor.word.to_string());
+}
+
 /// Runs the app: finds the data (or asks for it), then the browser. Opening other data from the
 /// options menu restarts the browser on it.
 pub fn run() -> io::Result<()> {
@@ -420,9 +417,13 @@ pub fn run() -> io::Result<()> {
         let _ = execute!(io::stdout(), DisableMouseCapture);
         restore_screen(info);
     }));
+    shutdown::install();
     let result = execute!(io::stdout(), EnableMouseCapture).and_then(|()| run_app(&mut terminal));
+    shutdown::set_place(None);
     let _ = execute!(io::stdout(), DisableMouseCapture);
-    ratatui::restore();
+    // Not `ratatui::restore`, which prints its error: printing to a terminal that has been closed
+    // panics.
+    let _ = ratatui::try_restore();
     result
 }
 
@@ -468,7 +469,14 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
         if let Some(found) = found_by.take() {
             browser.overlay = Some(found);
         }
-        let next = run_browser(terminal, &mut browser)?;
+        let next = run_browser(terminal, &mut browser);
+        // The terminal failed, most likely closed: save the place here too, as `shutdown` may not
+        // get to it before the app ends.
+        if next.is_err() {
+            browser.save_place();
+        }
+        shutdown::set_place(None);
+        let next = next?;
         settings = std::mem::take(&mut browser.settings);
         let browser_status = browser.status.take();
         // Done with this data's browser; the data itself may be opened again below.
@@ -500,8 +508,6 @@ enum Next {
 /// Options › Data folder) happens on the way, and if it's cancelled or fails, the browser carries
 /// on as it was.
 fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<Next> {
-    // When the last event that could change the screen came in.
-    let mut last_event = Instant::now();
     let mut redraw = true;
     loop {
         if std::mem::take(&mut redraw) {
@@ -511,16 +517,13 @@ fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Res
                 redraw = true;
                 continue;
             }
-        }
-        // Once the reading place has stayed put for a moment, save it.
-        if browser.place_unsaved() && !event::poll(SAVE_PLACE_AFTER.saturating_sub(last_event.elapsed()))? {
-            browser.save_place();
-            continue;
+            // After drawing, which settles the position: what's saved if the app is told to stop.
+            shutdown::set_place(browser.reading_place());
         }
         let quit = match event::read()? {
             Event::Key(k) if k.kind == KeyEventKind::Press => browser.on_key(k),
-            // Mouse movement is reported constantly, and dragging does nothing, so they neither
-            // redraw nor delay saving the place.
+            // Mouse movement is reported constantly, and dragging does nothing, so they don't
+            // redraw.
             Event::Mouse(m) if matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) => {
                 browser.on_mouse(m);
                 continue;
@@ -531,7 +534,6 @@ fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Res
             _ => continue,
         };
         redraw = true;
-        last_event = Instant::now();
         if quit {
             return Ok(Next::Quit);
         }
@@ -835,12 +837,34 @@ mod tests_with_data {
             term.draw(|f| b.render(f)).expect("draw");
         }
         assert!(b.view == View::Reader);
-        assert!(b.place_unsaved());
+        assert!(b.reading_place().is_some() && b.saved_place != b.reading_place());
         b.overlay = Some(Overlay::DataFolder { input: TextInput::new(&folder.to_string_lossy()), message: None, on_cd: false });
         b.on_key(key(KeyCode::Enter));
         assert!(b.reload.is_some());
-        assert!(!b.place_unsaved());
+        assert_eq!(b.saved_place, b.reading_place());
         assert_eq!(b.settings.data_folder().map(PathBuf::from).as_deref(), Some(folder));
+    }
+
+    #[test]
+    #[ignore]
+    fn the_place_is_saved_on_leaving_the_reader_not_while_reading() {
+        let (loc, title) = orc::test_data();
+        let mut b = data_browser(&loc, &title);
+        let mut term = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+        let file = crate::settings::path().expect("test config folder");
+        // Open a chapter, scroll, go on to the next chapter and back through the jump history.
+        for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter, KeyCode::PageDown, KeyCode::Right, KeyCode::Tab] {
+            b.on_key(key(c));
+            term.draw(|f| b.render(f)).expect("draw");
+        }
+        assert!(b.view == View::Reader);
+        assert!(!file.exists(), "nothing written while reading");
+        let place = b.reading_place().expect("reading");
+        b.on_key(key(KeyCode::Esc));
+        assert!(b.view == View::Chapters);
+        let s = Settings::load();
+        assert_eq!(s.get("last_place.topic"), Some(place.topic.to_string().as_str()));
+        assert_eq!(s.get("last_place.paragraph"), Some(place.anchor.paragraph.to_string().as_str()));
     }
 
     #[test]

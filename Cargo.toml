@@ -11,6 +11,11 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 # Already used by ratatui; the text boxes need it to place the cursor after wide characters.
 unicode-width = "0.2"
 
+# Saves the reading place when the terminal window is closed or the app is told to stop
+# (src/tui/shutdown.rs). crossterm already uses it, so it adds no crates.
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+
 # The Linux release is built for musl, whose own memory allocator made decoding and layout about
 # half as fast as in the other builds; mimalloc brings them close. Other targets keep the system's.
 # src/allocator/mimalloc.rs sets mimalloc's options by number: check them when updating it.
