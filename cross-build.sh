@@ -12,6 +12,8 @@
 set -eu
 cd "$(dirname "$0")"
 cargo zigbuild --release --target x86_64-pc-windows-gnu
+echo
+echo "Building for macOS. Two warnings that xcrun can't find MacOSX.sdk are expected: Zig supplies what's needed."
 cargo zigbuild --release --target universal2-apple-darwin
 mkdir -p dist
 cp target/x86_64-pc-windows-gnu/release/orc-tui.exe dist/orc-tui-windows-x86_64.exe
