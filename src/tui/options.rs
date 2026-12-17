@@ -276,10 +276,14 @@ impl Browser<'_> {
         self.save_prefs();
     }
 
-    /// Steps through the text widths (wrapping round); the reader re-wraps when next drawn.
+    /// Steps through the text widths (wrapping round); the reader re-wraps when next drawn. If
+    /// margin notes are on but don't fit beside the new width, the footer says why.
     fn cycle_text_width(&mut self, delta: i64) {
         self.prefs.text_width = step_round(self.prefs.text_width, delta, TEXT_WIDTHS.len());
         self.save_prefs();
+        if let Some(why) = self.notes_hidden_reason() {
+            self.status = Some(Status::info(why));
+        }
     }
 
     fn toggle_line_spacing(&mut self) {

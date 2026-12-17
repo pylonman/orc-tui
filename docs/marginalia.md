@@ -44,7 +44,7 @@ file and drawn in the margin next to the place they belong to.
 - **Look:** notes are always single-spaced, whatever the line-spacing setting, in a dimmer color
   than the text.
 - **Pages:** a note page is up to 8 lines, and a note can have several pages. A note with more than
-  one shows which page it's on (`1/3`) in a row under the text.
+  one shows which page it's on (`1/3`) on the row right under the page's text.
 
 ### Notes close together
 
@@ -229,9 +229,6 @@ Five pull requests, each usable on its own. Each one that adds keys also adds th
 These are starting points, expected to change once they're in use:
 
 - The gap between notes (one blank row), and whether notes need a border or rule to stand apart.
-- The page number goes under the room of the longest page, so a short page has blank rows above it.
-- The gap between the text and the notes looks wider on the left: the ruler and the ★ sit one column
-  further from the text on that side.
 - The size of a page (8 lines) and the note's color.
 - Where a new note's line starts (the first line on screen, or nearer the middle).
 - Where **New note** is drawn in the picker (first try: the bottom row of the margin).

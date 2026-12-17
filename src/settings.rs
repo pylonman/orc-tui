@@ -20,7 +20,7 @@ const APP: &str = "orc-tui";
 /// listed here follow, in alphabetical order.
 const LAYOUT: &[(&str, &[&str])] = &[
     ("", &["data_folder"]),
-    ("ui", &["theme", "colors", "text_width", "line_spacing", "ruler", "hide_page_markers"]),
+    ("ui", &["theme", "colors", "text_width", "line_spacing", "margin_notes", "ruler", "hide_page_markers", "reduced_memory"]),
     ("last_place", &["book", "topic", "paragraph", "word"]),
 ];
 

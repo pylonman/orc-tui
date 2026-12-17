@@ -166,11 +166,13 @@ impl Browser<'_> {
         for b in self.notes_on_screen() {
             let note = &self.notes[b.note];
             let page = self.note_page(b.note);
-            for (k, text) in page_lines(&note.pages[page]).iter().enumerate() {
+            let lines = page_lines(&note.pages[page]);
+            for (k, text) in lines.iter().enumerate() {
                 row(b.top + k, text, theme.footer);
             }
+            // Right under the page, so it stays with its note when the page is short.
             if note.pages.len() > 1 {
-                row(b.top + b.rows - 1, &format!("{}/{}", page + 1, note.pages.len()), theme.page_marker);
+                row(b.top + lines.len(), &format!("{}/{}", page + 1, note.pages.len()), theme.page_marker);
             }
         }
     }
@@ -315,7 +317,8 @@ mod tests {
         assert_eq!(places, [(1, 2, 1), (0, 5, 3), (2, 9, 3), (3, 20, 1)]);
         let buf = draw(&mut b, 120);
         let row = |line: u16| text_at(&buf, 90, b.body_top + line, 24);
-        assert_eq!([row(2), row(5), row(6), row(7), row(9)], ["first", "short", "", "1/2", "one two three four five"]);
+        // The page number goes right under the page shown, within the room of the longest.
+        assert_eq!([row(2), row(5), row(6), row(7), row(9)], ["first", "short", "1/2", "", "one two three four five"]);
     }
 
     #[test]
@@ -365,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_side_that_doesnt_fit_says_why() {
+    fn options_that_hide_notes_say_why() {
         let title = Title::empty();
         let mut b = reading(&title, Vec::new());
         b.prefs.margin_notes = Side::Off;
@@ -383,5 +386,12 @@ mod tests {
         b.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         assert_eq!(b.prefs.margin_notes, Side::Off, "going round");
         assert_eq!(crate::settings::Settings::load().get("ui.margin_notes"), Some("off"), "saved");
+        // A text width they don't fit beside says so too, with notes on.
+        b.prefs.margin_notes = Side::Right;
+        b.overlay = Some(options_menu(Opt::TextWidth));
+        b.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("Margin notes need a window 132 columns wide"));
+        b.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("Margin notes don't show at Full text width"));
     }
 }
