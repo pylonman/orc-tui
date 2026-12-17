@@ -38,6 +38,11 @@ pub(super) enum Target {
     Text,
     /// Link `i` of the chapter being read: a click follows it.
     Link(usize),
+    /// Margin note `i` (in `Browser::notes`), while reading or in the note picker: a click opens it
+    /// to change.
+    Note(usize),
+    /// The note picker's **New note**: a click writes a new note.
+    NewNote,
 }
 
 /// The parts of the screen that can be clicked, recorded while a frame is drawn. Later entries
@@ -238,6 +243,11 @@ impl Browser<'_> {
             Some(Target::Link(i)) => {
                 self.reader.link = Some(i);
                 self.follow_link(i);
+            }
+            Some(Target::Note(i)) => self.edit_note(i),
+            Some(Target::NewNote) => {
+                self.overlay = None;
+                self.new_note();
             }
             Some(Target::Text) => match &mut self.overlay {
                 Some(Overlay::Find) => self.find.click_query(x),

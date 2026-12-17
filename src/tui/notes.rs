@@ -6,6 +6,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use std::io;
 use super::{Browser, View};
+use super::mouse::Target;
 use super::bookmark_list::library_order;
 use super::note_editor::{page_lines, PAGE_LINES};
 use super::options::TEXT_WIDTHS;
@@ -156,34 +157,49 @@ impl Browser<'_> {
     }
 
     /// The page of note `i` being shown.
-    fn note_page(&self, i: usize) -> usize {
+    pub(super) fn note_page(&self, i: usize) -> usize {
         self.note_pages.get(&i).copied().unwrap_or(0).min(self.notes[i].pages.len().saturating_sub(1))
     }
 
-    /// Draws the notes on screen in the margin beside the text `column`, if they're shown.
-    pub(super) fn draw_notes(&self, buf: &mut Buffer, column: Rect, theme: &Theme) {
-        let Some(side) = self.notes_side() else { return };
-        let x = match side {
+    /// The column the notes start at beside the text `column`, if they're shown.
+    pub(super) fn notes_x(&self, column: Rect) -> Option<u16> {
+        Some(match self.notes_side()? {
             Side::Left => column.x.saturating_sub(GAP + NOTE_WIDTH),
             _ => column.right() + GAP,
-        };
+        })
+    }
+
+    /// The rows of note box `b` on screen: the row (from the top of the text), the text, and
+    /// whether it's the page number, which goes right under the page shown so it stays with its
+    /// note when the page is short.
+    pub(super) fn note_lines(&self, b: &NoteBox) -> Vec<(u16, String, bool)> {
         let (scroll, height) = (self.reader.scroll, self.body_height);
-        let mut row = |line: usize, text: &str, style| {
-            if line >= scroll && line < scroll + height {
-                let y = column.y + u16::try_from(line - scroll).unwrap_or(u16::MAX);
-                buf.set_stringn(x, y, text, usize::from(NOTE_WIDTH), style);
-            }
-        };
+        let note = &self.notes[b.note];
+        let page = self.note_page(b.note);
+        let mut lines: Vec<(String, bool)> = page_lines(&note.pages[page]).into_iter().map(|l| (l, false)).collect();
+        if note.pages.len() > 1 {
+            lines.push((format!("{}/{}", page + 1, note.pages.len()), true));
+        }
+        lines
+            .into_iter()
+            .enumerate()
+            .filter(|&(k, _)| b.top + k >= scroll && b.top + k < scroll + height)
+            .map(|(k, (text, number))| (u16::try_from(b.top + k - scroll).unwrap_or(u16::MAX), text, number))
+            .collect()
+    }
+
+    /// Draws the notes on screen in the margin beside the text `column`, if they're shown, each
+    /// clickable on the rows its text takes.
+    pub(super) fn draw_notes(&self, buf: &mut Buffer, column: Rect, theme: &Theme) {
+        let Some(x) = self.notes_x(column) else { return };
         for b in self.notes_on_screen() {
-            let note = &self.notes[b.note];
-            let page = self.note_page(b.note);
-            let lines = page_lines(&note.pages[page]);
-            for (k, text) in lines.iter().enumerate() {
-                row(b.top + k, text, theme.footer);
+            let lines = self.note_lines(&b);
+            for (y, text, number) in &lines {
+                buf.set_stringn(x, column.y + y, text, usize::from(NOTE_WIDTH), if *number { theme.page_marker } else { theme.footer });
             }
-            // Right under the page, so it stays with its note when the page is short.
-            if note.pages.len() > 1 {
-                row(b.top + lines.len(), &format!("{}/{}", page + 1, note.pages.len()), theme.page_marker);
+            if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
+                self.clicks
+                    .add(Rect::new(x, column.y + first.0, NOTE_WIDTH, last.0 - first.0 + 1).intersection(buf.area), Target::Note(b.note));
             }
         }
     }

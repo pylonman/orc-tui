@@ -1,7 +1,7 @@
 # Margin notes (marginalia): plan
 
-Status: agreed plan. Parts 1 to 3 (showing notes, writing a new note, room for each note) are
-built; the rest isn't yet. Until part 4, `M` always writes a new note. Last reviewed 2026-12-17.
+Status: agreed plan. Parts 1 to 4 (showing notes, writing a new note, room for each note, changing
+notes) are built; the rest isn't yet. Last reviewed 2026-12-17.
 Some of the behavior will need trying out; see [To settle by trying it](#to-settle-by-trying-it).
 
 Margin notes are short notes you write beside the text while reading. They're kept in their own
@@ -115,8 +115,9 @@ pages = [
 | `M`         | Reading      | With no notes on screen: write a new note. With notes on screen: open the note picker. |
 | `+` `-` `=` | Reading      | Turn the pages of the top note on screen that has more than one: `+` or `=` next, `-` previous, going round at the ends. |
 
-To delete a note, empty every page and save (it asks "Delete this note? y/n"), or press `Del`/`r`
-on it in the notes list.
+To delete a whole note, press `Del` on it in the note picker, or `Del`/`r` in the notes list, or
+empty every page and save; each asks "Delete this note? y/n" first. To delete just one page,
+press `Ctrl+X` on it in the entry box.
 
 ## Writing a new note
 
@@ -150,7 +151,10 @@ highlighted in the text too, so you can see where it belongs.
 | `↓` past the last note | Highlights **New note**, the last entry. |
 | `Enter` / `→` (`d`)  | Edit the highlighted note. On **New note**: write a new note, as when no notes are on screen; with no room in the chapter, the picker closes and the footer says so. |
 | `+` `-` `=`          | Turn the highlighted note's pages, to read it before choosing. |
-| `Esc` / `M`          | Close the picker. |
+| `Del`                | Delete the highlighted note. The footer asks first: "Delete this note?  y delete  n keep". It's saved at once. |
+| `Esc` / `M`          | Close the picker (`q`, `←` and `Backspace` too, as in other windows). |
+
+A note being changed opens on the page shown beside the text, in a box over the note.
 
 ## Keys in the entry box
 
@@ -165,6 +169,7 @@ cross-platform defaults (macOS `Option`/`Alt` types Unicode characters unless co
 | `Esc`                 | Close without saving. If the text changed, the footer asks first: "Discard changes?  y discard  n keep editing". `Esc` there keeps editing too. |
 | `Ctrl+C`              | Quit without saving the note. If the text changed, it asks the same question first. |
 | `PgUp` / `PgDn`       | Previous or next page (`Alt+↑`/`↓` too). `PgDn` on the last page adds a new, empty page. |
+| `Ctrl+X`              | Delete the page shown, asking first if it has text: "Delete this page?  y delete  n keep". The next page shows, or the one before if it was the last; a note's only page is emptied. Like any change, it's saved with `Ctrl+S`. |
 
 - **Only `Ctrl+S` or `Alt+M` saves a note.** If the app is closed some other way while a note is
   being written (the window closed, the computer shut down), the changes are lost. The reading place
@@ -177,11 +182,13 @@ cross-platform defaults (macOS `Option`/`Alt` types Unicode characters unless co
 
 ## Mouse
 
-- Clicking a note while reading, or in the picker, opens it for editing.
+- Clicking a note's text while reading, or in the picker, opens it for editing. The empty rest of
+  its box is just margin. In the picker, clicking **New note** writes a new note.
 - Clicking in the entry box moves the cursor there. Clicks outside it do nothing.
 - Right click acts as `Esc`, as elsewhere, so it asks before discarding changes.
 - Keys shown in the footer can be clicked, including `Ctrl+S` and the `y` and `n` of a question.
-- The wheel scrolls the text as usual, over a note too. While the entry box is open it does nothing.
+- The wheel scrolls the text as usual, over a note too. While the entry box is open it does nothing;
+  in the picker it moves the highlight.
 
 ## The notes list
 

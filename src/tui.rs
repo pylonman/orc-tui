@@ -16,6 +16,7 @@ mod locate;
 mod mouse;
 mod note_editor;
 mod note_entry;
+mod note_picker;
 mod notes;
 mod options;
 mod shutdown;
@@ -84,8 +85,11 @@ enum Overlay {
     /// In reduced memory mode, OBJ.aaa couldn't be read, and why. Closing it goes to the locate
     /// screen (`Next::DataLost`).
     DataLost { why: String },
-    /// A margin note being written, over the reader.
+    /// A margin note being written or changed, over the reader.
     Note(Box<note_entry::NoteEntry>),
+    /// The note picker: the highlighted entry (the notes on screen, then New note), and whether the
+    /// footer asks before deleting the highlighted note.
+    NotePicker { sel: usize, deleting: bool },
 }
 
 /// A message shown in the footer in place of the key hints until the next key press.
@@ -342,6 +346,10 @@ impl<'a> Browser<'a> {
                 }
             }
         }
+        // The note picker closes when the notes it picks from are hidden.
+        if matches!(self.overlay, Some(Overlay::NotePicker { .. })) && self.notes_side().is_none() {
+            self.overlay = None;
+        }
         // Only an open window can be clicked, not the screen behind it.
         if self.overlay.is_some() {
             self.clicks.clear();
@@ -362,6 +370,7 @@ impl<'a> Browser<'a> {
             Some(Overlay::DataFound { .. }) => self.render_data_found(f, area, &theme),
             Some(Overlay::DataLost { .. }) => self.render_data_lost(f, area, &theme),
             Some(Overlay::Note(_)) => self.render_note(f, area, title_column, footer, &theme),
+            Some(Overlay::NotePicker { .. }) => self.render_note_picker(f, title_column, footer, &theme),
             None => {}
         }
     }
@@ -1087,10 +1096,20 @@ mod tests_with_data {
             ("reader", reader.clone()),
             ("reader at the end", reader_end),
             ("reader, a note's page turned", [reader.clone(), vec![key(KeyCode::Char('+'))]].concat()),
-            ("writing a note", [reader.clone(), vec![key(KeyCode::Char('M')), key(KeyCode::Char('x'))]].concat()),
+            ("picking a note", [reader.clone(), vec![key(KeyCode::Char('M'))]].concat()),
+            ("picking New note", [reader.clone(), vec![key(KeyCode::Char('M')), end]].concat()),
+            ("picker, asking", [reader.clone(), vec![key(KeyCode::Char('M')), key(KeyCode::Delete)]].concat()),
+            // With notes on screen M opens the picker, and End and Enter choose New note; without,
+            // End does nothing and Enter chooses the line.
+            ("writing a note", [reader.clone(), vec![key(KeyCode::Char('M')), end, enter, key(KeyCode::Char('x'))]].concat()),
             (
                 "writing a note, asking",
-                [reader.clone(), vec![key(KeyCode::Char('M')), key(KeyCode::Char('x')), key(KeyCode::Esc)]].concat(),
+                [reader.clone(), vec![key(KeyCode::Char('M')), end, enter, key(KeyCode::Char('x')), key(KeyCode::Esc)]].concat(),
+            ),
+            ("changing a note", [reader.clone(), vec![key(KeyCode::Char('M')), enter]].concat()),
+            (
+                "changing a note, asking",
+                [reader.clone(), vec![key(KeyCode::Char('M')), enter, KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)]].concat(),
             ),
             ("reader match", [reader, vec![key(KeyCode::Char('f')), key(KeyCode::Char('e')), enter]].concat()),
             ("data folder", [vec![key(KeyCode::Char('o'))], vec![down; option_index(Opt::DataFolder)], vec![enter]].concat()),

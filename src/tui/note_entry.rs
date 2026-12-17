@@ -1,6 +1,6 @@
-//! Writing a margin note (`M` while reading): choosing the line it belongs to, the box it's written
-//! in, and saving or discarding it. Only Ctrl+S or Alt+M saves; closing the app any other way loses
-//! what was typed.
+//! Writing a margin note (`M` while reading) or changing one: choosing the line a new note belongs
+//! to, the box it's written in, deleting a page or the whole note, and saving or discarding it.
+//! Only Ctrl+S or Alt+M saves; closing the app any other way loses what was typed.
 
 use crate::bookmarks::Place;
 use crate::layout::Anchor;
@@ -20,19 +20,38 @@ use super::widgets::{fit_hints, put_line, types_char};
 /// grow as you type.
 const BOX_HEIGHT: u16 = BOX_ROWS as u16;
 
-/// The footer's question when changes would be lost.
-const DISCARD: &str = " Discard changes?  y discard  n keep editing";
+/// What the footer asks while a note is open; y does it, n or Esc goes back to the note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Question {
+    /// Whether to lose the changes, then close the box (Esc) or quit the app (Ctrl+C).
+    Discard { quit: bool },
+    /// Whether to delete the page shown (Ctrl+X); it's gone once the note is saved.
+    DeletePage,
+    /// Whether to delete the note, when one is saved with every page empty.
+    DeleteNote,
+}
 
-/// A note being written.
+impl Question {
+    fn text(self) -> &'static str {
+        match self {
+            Question::Discard { .. } => " Discard changes?  y discard  n keep editing",
+            Question::DeletePage => " Delete this page?  y delete  n keep",
+            Question::DeleteNote => " Delete this note?  y delete  n keep editing",
+        }
+    }
+}
+
+/// A note being written or changed.
 pub(super) struct NoteEntry {
     /// Where the note goes: the first word of its line.
     anchor: Anchor,
-    /// Whether the line is chosen. Until then ↑/↓ move it; typing or Enter chooses it.
+    /// The note being changed (in `Browser::notes`), or None for a new one.
+    editing: Option<usize>,
+    /// Whether the line is chosen. Until then ↑/↓ move it; typing or Enter chooses it. A note
+    /// being changed keeps its line.
     chosen: bool,
     editor: NoteEditor,
-    /// While the footer asks whether to discard the changes: true if yes then quits the app
-    /// (Ctrl+C), false if it closes the box (Esc).
-    asking: Option<bool>,
+    asking: Option<Question>,
     /// Where the box was last drawn, for clicks.
     area: Rect,
 }
@@ -78,9 +97,36 @@ impl Browser<'_> {
             return;
         };
         let anchor = self.reader.lines[line].anchor.unwrap_or_default();
-        let entry = NoteEntry { anchor, chosen: false, editor: NoteEditor::new(&[]), asking: None, area: Rect::default() };
+        let entry = NoteEntry { anchor, editing: None, chosen: false, editor: NoteEditor::new(&[]), asking: None, area: Rect::default() };
         self.overlay = Some(Overlay::Note(Box::new(entry)));
         self.keep_line_on_screen(line);
+    }
+
+    /// Opens note `i` to change, on the page shown beside the text.
+    pub(super) fn edit_note(&mut self, i: usize) {
+        let Some(note) = self.notes.get(i) else { return };
+        let editor = NoteEditor::new(&note.pages).at_page(self.note_page(i));
+        let entry = NoteEntry { anchor: note.place.anchor, editing: Some(i), chosen: true, editor, asking: None, area: Rect::default() };
+        self.overlay = Some(Overlay::Note(Box::new(entry)));
+    }
+
+    /// Deletes note `i` and saves the notes file, closing whatever is open. If the file can't be
+    /// written the note is kept, and the footer says why.
+    pub(super) fn delete_note(&mut self, i: usize) {
+        let note = self.notes.remove(i);
+        match self.save_notes() {
+            Ok(()) => {
+                self.overlay = None;
+                self.status = Some(Status::info("Note deleted"));
+                // The pages shown stay with their notes, which have moved up one.
+                self.note_pages =
+                    self.note_pages.drain().filter(|&(k, _)| k != i).map(|(k, v)| (if k > i { k - 1 } else { k }, v)).collect();
+            }
+            Err(err) => {
+                self.notes.insert(i, note);
+                self.status = Some(Status::error(format!("Couldn't delete the note: {err}")));
+            }
+        }
     }
 
     /// Scrolls just enough for line `line` to be on screen.
@@ -123,21 +169,34 @@ impl Browser<'_> {
         let Some(Overlay::Note(e)) = &mut self.overlay else { return false };
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let quit = ctrl && matches!(k.code, KeyCode::Char('c' | 'C'));
-        if let Some(then_quit) = e.asking {
-            match k.code {
-                KeyCode::Char('y' | 'Y') if then_quit => {
+        if let Some(question) = e.asking {
+            match (k.code, question) {
+                (KeyCode::Char('y' | 'Y'), Question::Discard { quit: true }) => {
                     self.save_place();
                     return true;
                 }
-                KeyCode::Char('y' | 'Y') => self.overlay = None,
-                KeyCode::Char('n' | 'N') | KeyCode::Esc => e.asking = None,
+                (KeyCode::Char('y' | 'Y'), Question::Discard { quit: false }) => self.overlay = None,
+                (KeyCode::Char('y' | 'Y'), Question::DeletePage) => {
+                    e.editor.delete_page();
+                    e.asking = None;
+                }
+                (KeyCode::Char('y' | 'Y'), Question::DeleteNote) => {
+                    if let Some(i) = e.editing {
+                        self.delete_note(i);
+                    }
+                    // Still open if it couldn't be deleted.
+                    if let Some(Overlay::Note(e)) = &mut self.overlay {
+                        e.asking = None;
+                    }
+                }
+                (KeyCode::Char('n' | 'N') | KeyCode::Esc, _) => e.asking = None,
                 _ => {}
             }
             return false;
         }
         if quit || k.code == KeyCode::Esc {
             if e.editor.changed() {
-                e.asking = Some(quit);
+                e.asking = Some(Question::Discard { quit });
                 return false;
             }
             if quit {
@@ -169,15 +228,47 @@ impl Browser<'_> {
                 _ => return false,
             }
         }
+        // Ctrl+X deletes the page shown, asking first if it has text.
+        if ctrl && matches!(k.code, KeyCode::Char('x' | 'X')) {
+            if e.editor.page_is_empty() {
+                e.editor.delete_page();
+            } else {
+                e.asking = Some(Question::DeletePage);
+            }
+            return false;
+        }
         e.editor.edit(&k);
         false
     }
 
-    /// Saves the note being written and closes the box; an empty new note just closes. If it can't
-    /// be saved, the box stays open and the footer says why.
+    /// Saves the note and closes the box; empty pages are dropped. An empty new note just closes,
+    /// and emptying a note asks whether to delete it. If it can't be saved, the box stays open and
+    /// the footer says why.
     fn save_note(&mut self) {
-        let Some(Overlay::Note(e)) = &self.overlay else { return };
+        let Some(Overlay::Note(e)) = &mut self.overlay else { return };
         let (pages, anchor) = (e.editor.pages(), e.anchor);
+        if let Some(i) = e.editing {
+            if pages.is_empty() {
+                e.asking = Some(Question::DeleteNote);
+                return;
+            }
+            if !e.editor.changed() {
+                self.overlay = None;
+                return;
+            }
+            let old = std::mem::replace(&mut self.notes[i].pages, pages);
+            match self.save_notes() {
+                Ok(()) => {
+                    self.overlay = None;
+                    self.status = Some(Status::info("Note saved"));
+                }
+                Err(err) => {
+                    self.notes[i].pages = old;
+                    self.status = Some(Status::error(format!("Couldn't save the note: {err}")));
+                }
+            }
+            return;
+        }
         if pages.is_empty() {
             self.overlay = None;
             return;
@@ -211,10 +302,14 @@ impl Browser<'_> {
     /// `column`, the box in the margin beside it, and the footer's keys or question.
     pub(super) fn render_note(&mut self, f: &mut Frame, area: Rect, column: Rect, footer: Rect, theme: &Theme) {
         let Some(Overlay::Note(e)) = &self.overlay else { return };
-        let (anchor, chosen, asking) = (e.anchor, e.chosen, e.asking);
+        let (anchor, chosen, asking, editing) = (e.anchor, e.chosen, e.asking, e.editing);
         let line = self.line_of(anchor);
         let height = u16::try_from(self.body_height).unwrap_or(u16::MAX);
-        let row = u16::try_from(line.saturating_sub(self.reader.scroll)).unwrap_or(u16::MAX).min(height.saturating_sub(1));
+        let on_screen =
+            |line: usize| u16::try_from(line.saturating_sub(self.reader.scroll)).unwrap_or(u16::MAX).min(height.saturating_sub(1));
+        let row = on_screen(line);
+        // A note being changed is opened over itself, which may be lower than its line.
+        let box_row = editing.and_then(|i| self.note_boxes().into_iter().find(|b| b.note == i)).map_or(row, |b| on_screen(b.top));
         let buf = f.buffer_mut();
         for x in column.left()..column.right() {
             buf[(x, column.y + row)].set_style(theme.selected);
@@ -226,7 +321,7 @@ impl Browser<'_> {
             _ => i32::from(column.right()) + 4,
         };
         let x = x.clamp(1, (i32::from(area.width) - i32::from(NOTE_WIDTH) - 1).max(1));
-        let top = row.min(height.saturating_sub(BOX_HEIGHT));
+        let top = box_row.min(height.saturating_sub(BOX_HEIGHT));
         let rect = Rect::new(u16::try_from(x).unwrap_or(0), column.y + top, NOTE_WIDTH, BOX_HEIGHT.min(height)).intersection(area);
         f.render_widget(Clear, rect);
         let buf = f.buffer_mut();
@@ -248,6 +343,7 @@ impl Browser<'_> {
             (rect.y + u16::try_from(cur_row).unwrap_or(u16::MAX).min(rect.height)).min(rect.bottom().saturating_sub(1)),
         );
         let on_last_page = page + 1 == pages;
+        let deletable = pages > 1 || !e.editor.page_is_empty();
         self.clicks.add(rect, Target::Text);
         // The cursor shows only while typing, not while choosing the line or answering.
         if chosen && asking.is_none() {
@@ -256,7 +352,7 @@ impl Browser<'_> {
         // The footer, over the dimmed one: what went wrong, the question, or the keys.
         let (text, style) = match (&self.status, asking) {
             (Some(status), _) => (format!(" {}", status.text), if status.error { theme.error } else { theme.footer }),
-            (None, Some(_)) => (DISCARD.to_string(), theme.footer),
+            (None, Some(question)) => (question.text().to_string(), theme.footer),
             (None, None) => {
                 let keys: Vec<&str> = if !chosen {
                     vec!["↑↓ move the line", "Enter start writing", "Esc cancel"]
@@ -265,6 +361,9 @@ impl Browser<'_> {
                     let mut keys = vec!["Ctrl+S save", "Esc cancel", next];
                     if page > 0 {
                         keys.push("PgUp previous page");
+                    }
+                    if deletable {
+                        keys.push("Ctrl+X delete page");
                     }
                     keys
                 };
@@ -369,7 +468,7 @@ mod tests {
         assert_eq!(entry(&b).editor.pages(), ["was"]);
         let buf = draw(&mut b);
         assert_eq!(row(&buf, b.body_top + 6 - 2)[88..].trim_end(), "was", "beside its line");
-        assert_eq!(row(&buf, 23).trim_end(), " Ctrl+S save  Esc cancel  PgDn new page", "the reader's keys are gone");
+        assert_eq!(row(&buf, 23).trim_end(), " Ctrl+S save  Esc cancel  PgDn new page  Ctrl+X delete page", "the reader's keys are gone");
         press_with(&mut b, KeyCode::Char('s'), KeyModifiers::CONTROL);
         assert!(b.overlay.is_none());
         assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("Note saved"));
@@ -433,13 +532,14 @@ mod tests {
 
     #[test]
     fn a_new_note_goes_only_where_its_box_fits() {
+        // With notes on screen M opens the picker, whose New note does this.
         let title = Title::empty();
         let mut b = reading(&title);
         assert_eq!(b.body_height, 20);
         // Each note takes 9 rows and a blank one: with notes on 10 and 30, a new one fits on 0
         // (just above the first), 20 (between them) or from 40 on.
         b.notes = vec![saved(10), saved(30)];
-        press(&mut b, KeyCode::Char('M'));
+        b.new_note();
         assert_eq!(entry(&b).anchor, Anchor::new(0, 0));
         let mut lines = Vec::new();
         for code in [KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Up, KeyCode::Up] {
@@ -452,13 +552,13 @@ mod tests {
         // below the bottom) rather than 5 (20 above the top).
         b.notes = [15, 25, 35, 45].map(saved).to_vec();
         b.reader.scroll = 25;
-        press(&mut b, KeyCode::Char('M'));
+        b.new_note();
         assert_eq!(entry(&b).anchor, Anchor::new(55, 0));
         assert_eq!(b.reader.scroll, 36, "scrolled to it");
         press(&mut b, KeyCode::Esc);
         // No room anywhere in the chapter.
         b.notes = [0, 10, 20, 30, 40, 50].map(saved).to_vec();
-        press(&mut b, KeyCode::Char('M'));
+        b.new_note();
         assert!(b.overlay.is_none());
         assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("No room for another note in this chapter"));
     }
@@ -489,7 +589,7 @@ mod tests {
         press(&mut b, KeyCode::Char('M'));
         type_text(&mut b, "draft");
         press(&mut b, KeyCode::Esc);
-        assert_eq!(entry(&b).asking, Some(false));
+        assert_eq!(entry(&b).asking, Some(Question::Discard { quit: false }));
         assert!(row(&draw(&mut b), 23).contains("Discard changes?  y discard  n keep editing"));
         // n, or Esc, goes back to writing; other keys wait for an answer.
         press(&mut b, KeyCode::Char('x'));
@@ -515,7 +615,7 @@ mod tests {
         press(&mut b, KeyCode::Char('M'));
         type_text(&mut b, "draft");
         assert!(!press_with(&mut b, KeyCode::Char('c'), KeyModifiers::CONTROL), "asks first");
-        assert_eq!(entry(&b).asking, Some(true));
+        assert_eq!(entry(&b).asking, Some(Question::Discard { quit: true }));
         assert!(!press(&mut b, KeyCode::Char('n')));
         press_with(&mut b, KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert!(press(&mut b, KeyCode::Char('y')), "yes quits");

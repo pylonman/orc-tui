@@ -82,6 +82,30 @@ impl NoteEditor {
         NoteEditor { pages: chars, page: 0, cursor, original: cleaned(pages.iter().cloned()) }
     }
 
+    /// Shows page `page` (the last if there are fewer), with the cursor at its end.
+    pub(super) fn at_page(mut self, page: usize) -> NoteEditor {
+        self.page = page.min(self.pages.len() - 1);
+        self.cursor = self.text().len();
+        self
+    }
+
+    /// Whether the page shown has no text.
+    pub(super) fn page_is_empty(&self) -> bool {
+        self.text().iter().all(|c| c.is_whitespace())
+    }
+
+    /// Deletes the page shown and shows the one after it, or the one before if it was the last.
+    /// A note's only page is emptied instead.
+    pub(super) fn delete_page(&mut self) {
+        if self.pages.len() > 1 {
+            self.pages.remove(self.page);
+            self.page = self.page.min(self.pages.len() - 1);
+        } else {
+            self.pages[0].clear();
+        }
+        self.cursor = self.text().len();
+    }
+
     /// The page shown and how many there are.
     pub(super) fn page(&self) -> (usize, usize) {
         (self.page, self.pages.len())
@@ -206,7 +230,7 @@ impl NoteEditor {
     /// Shows the page after, or adds an empty one after the last unless it's empty itself.
     fn next_page(&mut self) {
         if self.page + 1 == self.pages.len() {
-            if self.text().iter().all(|c| c.is_whitespace()) {
+            if self.page_is_empty() {
                 return;
             }
             self.pages.push(Vec::new());
