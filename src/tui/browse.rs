@@ -290,12 +290,15 @@ impl Browser<'_> {
         style
     }
 
-    /// The centred column the reader's text goes in, as wide as the Text width option allows. The
-    /// library and chapter list use it too, so all three screens share one frame. Draws the ruler
-    /// (faint lines one column outside each edge) when it's on.
+    /// The centred column the reader's text goes in, as wide as the Text width option allows, moved
+    /// to one side when margin notes are shown. The library and chapter list use it too, so all
+    /// three screens share one frame. Draws the ruler (faint lines one column outside each edge)
+    /// when it's on.
     fn draw_column(&self, f: &mut Frame, body: Rect, width: usize, theme: &Theme) -> Rect {
         let width = u16::try_from(width).unwrap_or(u16::MAX).min(body.width);
-        let column = Rect::new(body.x + (body.width - width) / 2, body.y, width, body.height);
+        let centred = i32::from(body.x + (body.width - width) / 2);
+        let x = u16::try_from(centred + self.notes_shift()).unwrap_or(body.x);
+        let column = Rect::new(x, body.y, width, body.height);
         if self.prefs.ruler && column.x >= body.x + 2 {
             let right = column.x + width + 1;
             for y in body.y..body.y + body.height {
@@ -364,6 +367,7 @@ impl Browser<'_> {
                 f.render_widget(Paragraph::new(BOOKMARK_MARK).style(theme.bookmark), gutter);
             }
         }
+        self.draw_notes(f.buffer_mut(), column, theme);
         if self.reader.lines.is_empty() {
             f.render_widget(Paragraph::new("(This topic has no text.)").style(theme.footer), row_rect(column, 0));
         }

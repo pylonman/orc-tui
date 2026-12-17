@@ -11,6 +11,7 @@ use super::{Browser, Overlay, Status};
 use super::browse::LayoutKey;
 use super::input::{closes, directions, Directions};
 use super::mouse::Target;
+use super::notes::Side;
 use super::theme::{self, ColorMode, Theme};
 use super::widgets::{cut_end, display_path, follow, row_rect, step_round, TextInput};
 
@@ -38,6 +39,8 @@ pub(super) struct Prefs {
     /// Faint lines marking the edges of the reading column.
     pub(super) ruler: bool,
     pub(super) hide_page_markers: bool,
+    /// Which margin the notes go in, or Off.
+    pub(super) margin_notes: Side,
     /// Read chapters from OBJ.aaa as they're needed rather than keeping all the text in memory
     /// (`Title::set_reduced`).
     pub(super) reduced_memory: bool,
@@ -66,6 +69,7 @@ impl Prefs {
             double_spacing: settings.get("ui.line_spacing") == Some("double"),
             ruler: settings.get("ui.ruler") == Some("true"),
             hide_page_markers: settings.get("ui.hide_page_markers") == Some("true"),
+            margin_notes: Side::ALL.into_iter().find(|s| settings.get("ui.margin_notes") == Some(s.key())).unwrap_or_default(),
             reduced_memory: settings.get("ui.reduced_memory") == Some("true"),
         }
     }
@@ -78,6 +82,7 @@ impl Prefs {
         settings.set("ui.line_spacing", if self.double_spacing { "double" } else { "single" });
         settings.set("ui.ruler", flag(self.ruler));
         settings.set("ui.hide_page_markers", flag(self.hide_page_markers));
+        settings.set("ui.margin_notes", self.margin_notes.key());
         settings.set("ui.reduced_memory", flag(self.reduced_memory));
     }
 
@@ -92,6 +97,7 @@ pub(super) enum Opt {
     Theme,
     TextWidth,
     LineSpacing,
+    MarginNotes,
     Ruler,
     HidePageMarkers,
     ReducedMemory,
@@ -100,8 +106,17 @@ pub(super) enum Opt {
 }
 
 /// The options menu, in display order.
-pub(super) const OPTIONS: [Opt; 8] =
-    [Opt::Theme, Opt::TextWidth, Opt::LineSpacing, Opt::Ruler, Opt::HidePageMarkers, Opt::ReducedMemory, Opt::DataFolder, Opt::About];
+pub(super) const OPTIONS: [Opt; 9] = [
+    Opt::Theme,
+    Opt::TextWidth,
+    Opt::LineSpacing,
+    Opt::MarginNotes,
+    Opt::Ruler,
+    Opt::HidePageMarkers,
+    Opt::ReducedMemory,
+    Opt::DataFolder,
+    Opt::About,
+];
 
 pub(super) fn option_index(o: Opt) -> usize {
     OPTIONS.iter().position(|&x| x == o).unwrap_or(0)
@@ -129,6 +144,7 @@ impl Browser<'_> {
                 Opt::LineSpacing => {
                     spread(" Line spacing", &format!("‹ {} › ", if self.prefs.double_spacing { "Double" } else { "Single" }))
                 }
+                Opt::MarginNotes => spread(" Margin notes", &format!("‹ {} › ", self.prefs.margin_notes.label())),
                 Opt::Ruler => format!(" [{}] Visual ruler", check(self.prefs.ruler)),
                 Opt::HidePageMarkers => format!(" [{}] Hide page markers", check(self.prefs.hide_page_markers)),
                 Opt::ReducedMemory => format!(" [{}] Reduced memory", check(self.prefs.reduced_memory)),
@@ -219,6 +235,7 @@ impl Browser<'_> {
             Opt::Theme if left || right => self.cycle_theme(step),
             Opt::TextWidth if activate || left || right => self.cycle_text_width(step),
             Opt::LineSpacing if activate || left || right => self.toggle_line_spacing(),
+            Opt::MarginNotes if activate || left || right => self.cycle_margin_notes(step),
             Opt::Ruler if activate || left || right => self.toggle_ruler(),
             Opt::HidePageMarkers if activate || left || right => self.toggle_page_markers(),
             Opt::ReducedMemory if activate || left || right => self.toggle_reduced_memory(),
@@ -268,6 +285,17 @@ impl Browser<'_> {
     fn toggle_line_spacing(&mut self) {
         self.prefs.double_spacing = !self.prefs.double_spacing;
         self.save_prefs();
+    }
+
+    /// Steps through Off, Left and Right (wrapping round). Notes that won't fit are chosen even so,
+    /// and the footer says what they need.
+    fn cycle_margin_notes(&mut self, delta: i64) {
+        let at = Side::ALL.iter().position(|&s| s == self.prefs.margin_notes).unwrap_or(0);
+        self.prefs.margin_notes = Side::ALL[step_round(at, delta, Side::ALL.len())];
+        self.save_prefs();
+        if let Some(why) = self.notes_hidden_reason() {
+            self.status = Some(Status::info(why));
+        }
     }
 
     fn toggle_ruler(&mut self) {
@@ -327,8 +355,11 @@ mod tests {
         let (theme, text_width) = (prefs.themes.len() - 1, TEXT_WIDTHS.len() - 1);
         (prefs.theme, prefs.text_width, prefs.double_spacing, prefs.ruler, prefs.hide_page_markers, prefs.reduced_memory) =
             (theme, text_width, true, true, true, true);
+        prefs.margin_notes = Side::Left;
         prefs.store(&mut settings);
         let loaded = Prefs::load(&settings);
+        assert_eq!(loaded.margin_notes, Side::Left);
+        assert_eq!(Prefs::load(&Settings::default()).margin_notes, Side::Off, "off unless chosen");
         assert_eq!((loaded.theme, loaded.text_width), (theme, text_width));
         assert!(loaded.double_spacing && loaded.ruler && loaded.hide_page_markers && loaded.reduced_memory);
         assert!(!Prefs::load(&Settings::default()).reduced_memory, "off unless chosen");

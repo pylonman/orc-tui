@@ -1,0 +1,387 @@
+//! Margin notes beside the reader's text: which side they go on, whether there's room, where each
+//! note goes, drawing them and turning their pages. The notes file is read by `marginalia`.
+
+use crate::marginalia::Note;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use super::{Browser, View};
+use super::options::TEXT_WIDTHS;
+use super::theme::Theme;
+use super::widgets::{step_round, wrap_plain};
+
+/// Which margin the notes go in, saved as `ui.margin_notes`. Off hides them, and the keys for
+/// them do nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Side {
+    #[default]
+    Off,
+    Left,
+    Right,
+}
+
+impl Side {
+    /// In the order the options menu steps through them.
+    pub(super) const ALL: [Side; 3] = [Side::Off, Side::Left, Side::Right];
+
+    /// The value in the settings file.
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Side::Off => "off",
+            Side::Left => "left",
+            Side::Right => "right",
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Side::Off => "Off",
+            Side::Left => "Left",
+            Side::Right => "Right",
+        }
+    }
+}
+
+/// A note's width whatever the text width, so a page holds the same text at any size.
+pub(super) const NOTE_WIDTH: u16 = 24;
+/// Columns between the text and the notes.
+const GAP: u16 = 4;
+/// How far notes move the text sideways: the text and the notes are centred together.
+const SHIFT: u16 = (NOTE_WIDTH + GAP) / 2;
+/// Blank rows kept between one note and the next.
+const ROWS_BETWEEN: usize = 1;
+
+/// The window width notes need beside text `text_width` columns wide: the text, the gap, the notes,
+/// and the 2 columns the reader keeps at each outer edge (see `Browser::reader_width`).
+pub(super) fn window_needed(text_width: usize) -> usize {
+    text_width + usize::from(GAP + NOTE_WIDTH) + 4
+}
+
+/// A page's lines as drawn: its own lines, each wrapped to the note's width.
+fn page_lines(page: &str) -> Vec<String> {
+    page.trim_end().split('\n').flat_map(|line| wrap_plain(line, usize::from(NOTE_WIDTH))).collect()
+}
+
+/// The rows a note takes: its longest page, so turning pages doesn't move the notes below it, and
+/// a row for the page number if it has more than one.
+fn note_rows(note: &Note) -> usize {
+    note.pages.iter().map(|p| page_lines(p).len()).max().unwrap_or(1) + usize::from(note.pages.len() > 1)
+}
+
+/// Where a note goes in the open chapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NoteBox {
+    /// Index into `Browser::notes`.
+    pub(super) note: usize,
+    /// Its first row, as a line of the chapter.
+    pub(super) top: usize,
+    pub(super) rows: usize,
+}
+
+impl NoteBox {
+    /// Whether any of its rows are on a screen showing `height` lines from line `scroll`.
+    fn on_screen(&self, scroll: usize, height: usize) -> bool {
+        self.top < scroll + height && self.top + self.rows > scroll
+    }
+}
+
+impl Browser<'_> {
+    /// The side notes are shown on, or None when they're off or there's no room for them.
+    pub(super) fn notes_side(&self) -> Option<Side> {
+        let text = TEXT_WIDTHS[self.prefs.text_width].1?;
+        let side = self.prefs.margin_notes;
+        (side != Side::Off && usize::from(self.screen_width) >= window_needed(text)).then_some(side)
+    }
+
+    /// How far the notes move the text column, and the library and chapter list with it, to the
+    /// right (negative: to the left).
+    pub(super) fn notes_shift(&self) -> i32 {
+        match self.notes_side() {
+            Some(Side::Left) => i32::from(SHIFT),
+            Some(Side::Right) => -i32::from(SHIFT),
+            _ => 0,
+        }
+    }
+
+    /// Why notes that are on aren't shown, for the footer.
+    pub(super) fn notes_hidden_reason(&self) -> Option<String> {
+        if self.prefs.margin_notes == Side::Off {
+            return None;
+        }
+        match TEXT_WIDTHS[self.prefs.text_width].1 {
+            None => Some("Margin notes don't show at Full text width".into()),
+            Some(text) if usize::from(self.screen_width) < window_needed(text) => {
+                Some(format!("Margin notes need a window {} columns wide", window_needed(text)))
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// The open chapter's notes in reading order, each beside its line, or lower down to keep
+    /// `ROWS_BETWEEN` blank rows below the note before it. Worked out for the whole chapter, so
+    /// notes keep their places while scrolling.
+    pub(super) fn note_boxes(&self) -> Vec<NoteBox> {
+        if self.view != View::Reader || self.reader.lines.is_empty() {
+            return Vec::new();
+        }
+        let Some(&topic) = self.book.chapters.get(self.reader.chapter) else { return Vec::new() };
+        let mut here: Vec<usize> =
+            (0..self.notes.len()).filter(|&i| self.notes[i].place.topic == topic && self.notes[i].place.book == self.book.group).collect();
+        here.sort_by_key(|&i| (self.notes[i].place.anchor, i));
+        let mut free = 0;
+        here.into_iter()
+            .map(|i| {
+                let top = self.line_of(self.notes[i].place.anchor).max(free);
+                let rows = note_rows(&self.notes[i]);
+                free = top + rows + ROWS_BETWEEN;
+                NoteBox { note: i, top, rows }
+            })
+            .collect()
+    }
+
+    /// The notes with any of their rows on screen.
+    pub(super) fn notes_on_screen(&self) -> Vec<NoteBox> {
+        let (scroll, height) = (self.reader.scroll, self.body_height);
+        self.note_boxes().into_iter().filter(|b| b.on_screen(scroll, height)).collect()
+    }
+
+    /// The page of note `i` being shown.
+    fn note_page(&self, i: usize) -> usize {
+        self.note_pages.get(&i).copied().unwrap_or(0).min(self.notes[i].pages.len().saturating_sub(1))
+    }
+
+    /// Draws the notes on screen in the margin beside the text `column`, if they're shown.
+    pub(super) fn draw_notes(&self, buf: &mut Buffer, column: Rect, theme: &Theme) {
+        let Some(side) = self.notes_side() else { return };
+        let x = match side {
+            Side::Left => column.x.saturating_sub(GAP + NOTE_WIDTH),
+            _ => column.right() + GAP,
+        };
+        let (scroll, height) = (self.reader.scroll, self.body_height);
+        let mut row = |line: usize, text: &str, style| {
+            if line >= scroll && line < scroll + height {
+                let y = column.y + u16::try_from(line - scroll).unwrap_or(u16::MAX);
+                buf.set_stringn(x, y, text, usize::from(NOTE_WIDTH), style);
+            }
+        };
+        for b in self.notes_on_screen() {
+            let note = &self.notes[b.note];
+            let page = self.note_page(b.note);
+            for (k, text) in page_lines(&note.pages[page]).iter().enumerate() {
+                row(b.top + k, text, theme.footer);
+            }
+            if note.pages.len() > 1 {
+                row(b.top + b.rows - 1, &format!("{}/{}", page + 1, note.pages.len()), theme.page_marker);
+            }
+        }
+    }
+
+    /// Whether a note with more than one page is on screen, for the footer's hint.
+    pub(super) fn note_pages_on_screen(&self) -> bool {
+        self.notes_side().is_some() && self.notes_on_screen().iter().any(|b| self.notes[b.note].pages.len() > 1)
+    }
+
+    /// The +, = and - keys: turns the pages of the top note on screen that has more than one,
+    /// going round at the ends.
+    pub(super) fn turn_note_page(&mut self, delta: i64) {
+        if self.notes_side().is_none() {
+            return;
+        }
+        let Some(b) = self.notes_on_screen().into_iter().find(|b| self.notes[b.note].pages.len() > 1) else { return };
+        let page = step_round(self.note_page(b.note), delta, self.notes[b.note].pages.len());
+        self.note_pages.insert(b.note, page);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bookmarks::Place;
+    use crate::layout::{Anchor, TextLine};
+    use crate::orc::Title;
+    use crate::tui::Overlay;
+    use crate::tui::options::{options_menu, Opt};
+    use crate::tui::test_support::browser;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn note(paragraph: usize, pages: &[&str]) -> Note {
+        Note {
+            place: Place { book: "ANTHEM".into(), topic: 1, anchor: Anchor::new(paragraph, 0) },
+            pages: pages.iter().map(|p| p.to_string()).collect(),
+        }
+    }
+
+    /// A browser reading a made-up chapter of 60 lines, line `i` holding paragraph `i`, with
+    /// notes on the right and the text width Medium (80).
+    fn reading(title: &Title, notes: Vec<Note>) -> Browser<'_> {
+        let mut b = browser(title, Vec::new());
+        (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1]);
+        b.view = View::Reader;
+        b.reader.lines = (0..60).map(|i| TextLine { anchor: Some(Anchor::new(i, 0)), ..TextLine::default() }).collect();
+        b.notes = notes;
+        b.prefs.margin_notes = Side::Right;
+        b.prefs.text_width = 1;
+        b.status = None;
+        b
+    }
+
+    fn draw(b: &mut Browser, width: u16) -> Buffer {
+        let mut term = Terminal::new(TestBackend::new(width, 24)).expect("test terminal");
+        // The layout is redone when the key differs; keep the made-up lines.
+        b.reader.layout = Some(b.prefs.layout_key(b.reader_width(width)));
+        term.draw(|f| b.render(f)).expect("draw");
+        term.backend().buffer().clone()
+    }
+
+    fn text_at(buf: &Buffer, x: u16, y: u16, n: u16) -> String {
+        (x..x + n).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string()
+    }
+
+    fn key(b: &mut Browser, c: char) {
+        b.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn notes_need_the_text_width_plus_32_columns() {
+        assert_eq!([60, 80, 100].map(window_needed), [92, 112, 132]);
+        let title = Title::empty();
+        let mut b = reading(&title, Vec::new());
+        for (width, shown) in [(111, false), (112, true)] {
+            b.screen_width = width;
+            assert_eq!(b.notes_side().is_some(), shown, "{width}");
+        }
+        assert_eq!(b.notes_hidden_reason(), None);
+        b.screen_width = 111;
+        assert_eq!(b.notes_hidden_reason().as_deref(), Some("Margin notes need a window 112 columns wide"));
+        // Full width never has room; Off has nothing to explain.
+        b.prefs.text_width = 3;
+        b.screen_width = 300;
+        assert!(b.notes_side().is_none());
+        assert_eq!(b.notes_hidden_reason().as_deref(), Some("Margin notes don't show at Full text width"));
+        b.prefs.margin_notes = Side::Off;
+        assert_eq!(b.notes_hidden_reason(), None);
+    }
+
+    /// The text moves 14 columns away from the notes, and the library and its title with it.
+    #[test]
+    fn notes_move_the_column_on_every_screen() {
+        let title = Title::empty();
+        let mut b = reading(&title, vec![note(0, &["A note"])]);
+        // 120 wide: the text (80) and notes (24) with the gap (4) take 108, from x 6.
+        let buf = draw(&mut b, 120);
+        assert_eq!(text_at(&buf, 6 + 84, b.body_top, 24), "A note", "notes on the right, 4 columns after the text");
+        b.prefs.margin_notes = Side::Left;
+        let buf = draw(&mut b, 120);
+        assert_eq!(text_at(&buf, 6, b.body_top, 24), "A note", "notes on the left");
+        assert_eq!(b.notes_shift(), 14);
+        // The library's rows start a column into the text column, which is centred at 20 without
+        // notes, and moved 14 columns with them.
+        b.view = View::Library;
+        b.library.entries = vec![crate::tui::test_support::folder("F", Vec::new())];
+        b.rebuild_rows();
+        for (side, x) in [(Side::Off, 20), (Side::Left, 34), (Side::Right, 6)] {
+            b.prefs.margin_notes = side;
+            let buf = draw(&mut b, 120);
+            assert_eq!(text_at(&buf, x + 1, b.body_top, 3), "▾ F", "{side:?}");
+            let header = text_at(&buf, 0, 0, 120);
+            let start = (header.chars().count() - header.trim_start().chars().count()) as i32;
+            let expected = 60 - widgets_title_width() as i32 / 2 + i32::from(x) - 20;
+            assert!(start.abs_diff(expected) <= 1, "{side:?}: the title starts at {start}, not {expected}");
+        }
+        // No room: everything is centred as with notes off.
+        b.prefs.margin_notes = Side::Left;
+        let buf = draw(&mut b, 111);
+        assert_eq!(b.notes_shift(), 0);
+        assert_eq!(text_at(&buf, 15 + 1, b.body_top, 3), "▾ F");
+    }
+
+    fn widgets_title_width() -> usize {
+        crate::tui::widgets::LIBRARY_TITLE.chars().count()
+    }
+
+    /// A note goes beside its line, or below the one before it with a blank row between, taking
+    /// the room of its longest page.
+    #[test]
+    fn notes_keep_a_row_apart() {
+        let title = Title::empty();
+        let long = "one two three four five six seven eight nine ten eleven twelve thirteen";
+        let mut b = reading(&title, vec![note(5, &["short", "two\nlines"]), note(2, &["first"]), note(6, &[long]), note(20, &["far"])]);
+        b.screen_width = 120;
+        let boxes = b.note_boxes();
+        let places: Vec<(usize, usize, usize)> = boxes.iter().map(|b| (b.note, b.top, b.rows)).collect();
+        // "first" at 2; the two-page note at 5, 2 lines and its page number; the long one, 3
+        // lines wrapped, pushed from 6 to 9; "far" at its own line.
+        assert_eq!(places, [(1, 2, 1), (0, 5, 3), (2, 9, 3), (3, 20, 1)]);
+        let buf = draw(&mut b, 120);
+        let row = |line: u16| text_at(&buf, 90, b.body_top + line, 24);
+        assert_eq!([row(2), row(5), row(6), row(7), row(9)], ["first", "short", "", "1/2", "one two three four five"]);
+    }
+
+    #[test]
+    fn plus_and_minus_turn_the_top_notes_pages() {
+        let title = Title::empty();
+        // One page on line 0, three pages from line 2 (and its page number on 3), two from 5.
+        let mut b = reading(&title, vec![note(0, &["single"]), note(2, &["one", "two", "three"]), note(5, &["other", "page"])]);
+        let page = |b: &mut Browser, line: u16| text_at(&draw(b, 120), 90, b.body_top + line, 24);
+        assert_eq!(page(&mut b, 2), "one");
+        // The top note has one page, so it's passed over.
+        key(&mut b, '+');
+        assert_eq!(page(&mut b, 2), "two");
+        assert_eq!(page(&mut b, 3), "2/3");
+        key(&mut b, '=');
+        key(&mut b, '=');
+        assert_eq!(page(&mut b, 2), "one", "going round after the last page");
+        key(&mut b, '-');
+        assert_eq!(page(&mut b, 2), "three");
+        assert_eq!(page(&mut b, 5), "other", "only one note turns");
+        // Scrolled past the note's line, it still turns while its rows show.
+        b.reader.scroll = 3;
+        key(&mut b, '+');
+        assert_eq!(page(&mut b, 0), "1/3");
+        b.reader.scroll = 4;
+        key(&mut b, '+');
+        assert_eq!(page(&mut b, 1), "page", "then the next note does");
+        // Hidden or off, the keys do nothing.
+        draw(&mut b, 111);
+        key(&mut b, '+');
+        b.prefs.margin_notes = Side::Off;
+        draw(&mut b, 120);
+        key(&mut b, '+');
+        b.prefs.margin_notes = Side::Right;
+        assert_eq!(page(&mut b, 1), "page");
+    }
+
+    #[test]
+    fn the_footer_mentions_pages_only_when_there_are_some() {
+        let title = Title::empty();
+        let mut b = reading(&title, vec![note(1, &["one"])]);
+        let footer = |b: &mut Browser| text_at(&draw(b, 200), 0, 23, 200);
+        assert!(!footer(&mut b).contains("+/- note page"));
+        b.notes.push(note(3, &["two", "pages"]));
+        assert!(footer(&mut b).contains("+/- note page"), "{}", footer(&mut b));
+        b.reader.scroll = 30;
+        assert!(!footer(&mut b).contains("+/- note page"), "not when it's scrolled off");
+    }
+
+    #[test]
+    fn choosing_a_side_that_doesnt_fit_says_why() {
+        let title = Title::empty();
+        let mut b = reading(&title, Vec::new());
+        b.prefs.margin_notes = Side::Off;
+        b.view = View::Library;
+        draw(&mut b, 100);
+        b.overlay = Some(options_menu(Opt::MarginNotes));
+        b.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(b.prefs.margin_notes, Side::Left, "chosen even so");
+        assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("Margin notes need a window 112 columns wide"));
+        assert!(matches!(b.overlay, Some(Overlay::Options { .. })));
+        draw(&mut b, 120);
+        b.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(b.prefs.margin_notes, Side::Right);
+        assert!(b.status.is_none(), "nothing to say when they fit");
+        b.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(b.prefs.margin_notes, Side::Off, "going round");
+        assert_eq!(crate::settings::Settings::load().get("ui.margin_notes"), Some("off"), "saved");
+    }
+}

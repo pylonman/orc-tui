@@ -11,15 +11,17 @@
 //! for a folder. `orc-tui --help` prints a
 //! short summary and `orc-tui --version` the version.
 //!
-//! Settings and bookmarks are saved in the platform's config folder (see `settings.rs`). Works on
-//! both the original OBJ.aaa (with its 432 MB SPACEFILE.XYZ padding) and copies with the padding
-//! stripped off the end, which is how it copies the CD by default (see `copy.rs`).
+//! Settings, bookmarks and margin notes are saved in the platform's config folder (see
+//! `settings.rs`). Works on both the original OBJ.aaa (with its 432 MB SPACEFILE.XYZ padding) and
+//! copies with the padding stripped off the end, which is how it copies the CD by default (see
+//! `copy.rs`).
 
 #[cfg(target_os = "linux")]
 mod allocator;
 mod bookmarks;
 mod copy;
 mod layout;
+mod marginalia;
 mod orc;
 mod search;
 mod settings;
