@@ -389,15 +389,18 @@ mod tests {
     fn a_resize_keeps_the_notes_line_on_screen() {
         let title = Title::empty();
         let mut b = reading(&title);
+        // A tall window, the note on line 25, then shrunk to the smallest height.
+        draw_at(&mut b, 120, 40);
         press(&mut b, KeyCode::Char('M'));
-        for _ in 0..15 {
+        for _ in 0..23 {
             press(&mut b, KeyCode::Down);
         }
-        assert_eq!(entry(&b).anchor, Anchor::new(17, 0));
+        assert_eq!(entry(&b).anchor, Anchor::new(25, 0));
         assert_eq!(b.reader.scroll, 0);
-        draw_at(&mut b, 120, 12);
+        draw_at(&mut b, 120, 24);
         let (scroll, height) = (b.reader.scroll, b.body_height);
-        assert!((scroll..scroll + height).contains(&17), "line 17 in {scroll}..{}", scroll + height);
+        assert!(height < 25, "the window has to shrink past the line");
+        assert!(scroll > 0 && (scroll..scroll + height).contains(&25), "line 25 in {scroll}..{}", scroll + height);
     }
 
     #[test]
