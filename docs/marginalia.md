@@ -1,9 +1,8 @@
 # Margin notes (marginalia): plan
 
-Status: agreed plan. Parts 1 and 2 (showing notes, writing a new note) are built; the rest isn't
-yet. Until part 4, `M` always writes a new note. Part 3 (wider notes, each taking a full box) is
-next. Last reviewed 2026-12-17. Some of the behavior will need
-trying out; see [To settle by trying it](#to-settle-by-trying-it).
+Status: agreed plan. Parts 1 to 3 (showing notes, writing a new note, room for each note) are
+built; the rest isn't yet. Until part 4, `M` always writes a new note. Last reviewed 2026-12-17.
+Some of the behavior will need trying out; see [To settle by trying it](#to-settle-by-trying-it).
 
 Margin notes are short notes you write beside the text while reading. They're kept in their own
 file and drawn in the margin next to the place they belong to.
