@@ -101,18 +101,25 @@ fn named_key(name: &str) -> Option<KeyCode> {
 }
 
 /// The keys in one word of a hint, each with its place in the word (start and width, in
-/// characters), or None if the word isn't keys. Keys come alone ("Enter"), as alternatives
-/// ("Esc/o", "n/N") or as a run of arrows ("↑↓").
-fn word_keys(word: &str) -> Option<Vec<(usize, usize, KeyCode)>> {
+/// characters), or None if the word isn't keys. Keys come alone ("Enter", "Ctrl+S"), as
+/// alternatives ("Esc/o", "n/N") or as a run of arrows ("↑↓").
+fn word_keys(word: &str) -> Option<Vec<(usize, usize, KeyEvent)>> {
+    let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
     let mut keys = Vec::new();
     let mut at = 0;
     for part in word.split('/') {
         let n = part.chars().count();
-        if let Some(k) = named_key(part) {
-            keys.push((at, n, k));
+        if let Some(k) = part.strip_prefix("Ctrl+").and_then(named_key) {
+            let k = match k {
+                KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
+                k => k,
+            };
+            keys.push((at, n, KeyEvent::new(k, KeyModifiers::CONTROL)));
+        } else if let Some(k) = named_key(part) {
+            keys.push((at, n, plain(k)));
         } else if n > 1 && part.chars().all(|c| "↑↓←→".contains(c)) {
             for (i, c) in part.chars().enumerate() {
-                keys.push((at + i, 1, named_key(&c.to_string())?));
+                keys.push((at + i, 1, plain(named_key(&c.to_string())?)));
             }
         } else {
             return None;
@@ -130,28 +137,28 @@ pub(super) fn hint_keys(text: &str, sep: &str) -> Vec<(usize, usize, KeyEvent)> 
     let mut out = Vec::new();
     let mut start = 0;
     for hint in text.split(sep) {
-        let mut keys: Vec<(usize, usize, KeyCode)> = Vec::new();
+        let mut keys: Vec<(usize, usize, KeyEvent)> = Vec::new();
         let mut words = None;
         let mut at = start;
         for word in hint.split(' ') {
             if words.is_none() && !word.is_empty() {
                 match word_keys(word) {
-                    Some(k) => keys.extend(k.into_iter().map(|(s, w, code)| (at + s, w, code))),
+                    Some(k) => keys.extend(k.into_iter().map(|(s, w, key)| (at + s, w, key))),
                     None if keys.is_empty() => break,
                     None => words = Some(at),
                 }
             }
             at += word.chars().count() + 1;
         }
-        let arrows = keys.iter().any(|k| matches!(k.2, KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right));
+        let arrows = keys.iter().any(|k| matches!(k.2.code, KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right));
         let cases = keys.iter().any(|a| {
-            keys.iter().any(|b| matches!((a.2, b.2), (KeyCode::Char(x), KeyCode::Char(y)) if x != y && x.eq_ignore_ascii_case(&y)))
+            keys.iter()
+                .any(|b| matches!((a.2.code, b.2.code), (KeyCode::Char(x), KeyCode::Char(y)) if x != y && x.eq_ignore_ascii_case(&y)))
         });
-        let event = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        out.extend(keys.iter().map(|&(s, w, code)| (s, w, event(code))));
-        if let (Some(w), Some(&(_, _, code))) = (words, keys.first()) {
+        out.extend(keys.iter().copied());
+        if let (Some(w), Some(&(_, _, key))) = (words, keys.first()) {
             if keys.len() == 1 || !(arrows || cases) {
-                out.push((w, start + hint.trim_end().chars().count() - w, event(code)));
+                out.push((w, start + hint.trim_end().chars().count() - w, key));
             }
         }
         start += hint.chars().count() + sep.chars().count();
@@ -235,6 +242,7 @@ impl Browser<'_> {
             Some(Target::Text) => match &mut self.overlay {
                 Some(Overlay::Find) => self.find.click_query(x),
                 Some(Overlay::DataFolder { input, .. }) => input.click(x),
+                Some(Overlay::Note(_)) => self.click_note(x, y),
                 _ => {}
             },
             None if self.overlay.is_none() => self.click_list(y),
@@ -444,6 +452,15 @@ mod tests {
         let footer: Vec<_> = hint_keys(" → open  q quit", "  ").into_iter().map(|(s, w, k)| (s, w, k.code)).collect();
         assert_eq!(footer, [(1, 1, KeyCode::Right), (3, 4, KeyCode::Right), (9, 1, KeyCode::Char('q')), (11, 4, KeyCode::Char('q'))]);
         assert!(hint_keys(" Bookmark added; b in the library lists them", "  ").is_empty());
+        // Ctrl keys, and a question's answers.
+        let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert_eq!(hint_keys(" Ctrl+S save  Esc cancel", "  ")[..2], [(1, 6, ctrl_s), (8, 4, ctrl_s)]);
+        let answers: Vec<_> =
+            hint_keys(" Discard changes?  y discard  n keep editing", "  ").into_iter().map(|(s, w, k)| (s, w, k.code)).collect();
+        assert_eq!(
+            answers,
+            [(19, 1, KeyCode::Char('y')), (21, 7, KeyCode::Char('y')), (30, 1, KeyCode::Char('n')), (32, 12, KeyCode::Char('n'))]
+        );
     }
 
     /// Draws `b` and returns where `text` first shows on screen.

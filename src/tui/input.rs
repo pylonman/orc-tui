@@ -57,7 +57,8 @@ pub(super) fn closes(k: &KeyEvent) -> bool {
 impl Browser<'_> {
     pub(super) fn move_by(&mut self, delta: i64) {
         match &mut self.overlay {
-            Some(Overlay::DataFolder { .. } | Overlay::DataFound { .. } | Overlay::DataLost { .. }) => return,
+            // A note being written doesn't scroll: its line stays where it is.
+            Some(Overlay::DataFolder { .. } | Overlay::DataFound { .. } | Overlay::DataLost { .. } | Overlay::Note(_)) => return,
             // Previews the highlighted theme immediately.
             Some(Overlay::Themes { .. }) => {
                 self.prefs.theme = step(self.prefs.theme, delta, self.prefs.themes.len());
@@ -133,8 +134,8 @@ impl Browser<'_> {
             Some(Overlay::Results) => self.on_results_key(&k),
             Some(Overlay::DataFound { .. }) => self.on_data_found_key(&k),
             Some(Overlay::DataLost { .. }) => self.on_data_lost_key(&k),
-            // The prompts with text boxes are handled above.
-            Some(Overlay::Find | Overlay::DataFolder { .. }) | None => {}
+            // The prompts with text boxes are handled above, and a note being written in `on_key`.
+            Some(Overlay::Find | Overlay::DataFolder { .. } | Overlay::Note(_)) | None => {}
         }
     }
 
@@ -143,6 +144,10 @@ impl Browser<'_> {
         self.status = None;
         self.reader.landed = None;
         let ch = |c: char| k.code == KeyCode::Char(c);
+        // A note being written gets every key, Ctrl+C too: it asks before losing what was typed.
+        if matches!(self.overlay, Some(Overlay::Note(_))) {
+            return self.on_note_key(k);
+        }
         // Either case: a terminal can report Ctrl+C with Caps Lock on as Ctrl+Shift+C.
         if (ch('c') || ch('C')) && k.modifiers.contains(KeyModifiers::CONTROL) {
             self.save_place();
@@ -228,6 +233,10 @@ impl Browser<'_> {
         }
 
         if self.view == View::Reader {
+            if ch('M') && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+                self.new_note();
+                return false;
+            }
             // + (or =, the same key without Shift) and - turn the pages of the top margin note.
             if matches!(k.code, KeyCode::Char('+' | '=' | '-')) && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
                 self.turn_note_page(if ch('-') { -1 } else { 1 });

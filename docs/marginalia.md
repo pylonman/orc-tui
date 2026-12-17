@@ -1,6 +1,7 @@
 # Margin notes (marginalia): plan
 
-Status: agreed plan. Part 1 (showing notes) is built; the rest isn't yet. Last reviewed 2026-12-17. Some of the behavior will need
+Status: agreed plan. Parts 1 and 2 (showing notes, writing a new note) are built; the rest isn't
+yet. Until part 3, `M` always writes a new note. Last reviewed 2026-12-17. Some of the behavior will need
 trying out; see [To settle by trying it](#to-settle-by-trying-it).
 
 Margin notes are short notes you write beside the text while reading. They're kept in their own

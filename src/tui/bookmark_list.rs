@@ -77,8 +77,13 @@ impl Browser<'_> {
     /// The text of the first line on screen that has some, minus page markers and cut to 80
     /// characters, for the list.
     fn excerpt(&self) -> String {
+        self.excerpt_at(self.reader.scroll)
+    }
+
+    /// The same from line `line` of the chapter on: for bookmarks and margin notes.
+    pub(super) fn excerpt_at(&self, line: usize) -> String {
         const MAX: usize = 80;
-        let text = self.reader.lines.iter().skip(self.reader.scroll).find_map(|l| {
+        let text = self.reader.lines.iter().skip(line).find_map(|l| {
             let t: String = l.runs.iter().filter(|r| !r.page_marker).map(|r| r.text.as_str()).collect();
             let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
             (!t.is_empty()).then_some(t)

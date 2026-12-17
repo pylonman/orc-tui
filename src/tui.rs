@@ -1,7 +1,7 @@
 //! Terminal browser: library (books) -> chapters -> reader, with popups over them. This file holds
 //! the `Browser` state, draws the frame and runs the event loop; each feature lives in a submodule:
 //! `browse` (library, chapter list, reader), `links` (following links), `input` (keys), `mouse`,
-//! `find`, `bookmark_list`, `notes` (margin notes), `options` (menu and theme picker), `theme`
+//! `find`, `bookmark_list`, `notes`, `note_entry` and `note_editor` (margin notes), `options` (menu and theme picker), `theme`
 //! (colour themes), `help` (help and About), `locate` (finding the ORC data), `tree` (grouped
 //! lists) and `widgets` (shared drawing helpers and the text box).
 
@@ -14,6 +14,8 @@ mod input;
 mod links;
 mod locate;
 mod mouse;
+mod note_editor;
+mod note_entry;
 mod notes;
 mod options;
 mod shutdown;
@@ -82,6 +84,8 @@ enum Overlay {
     /// In reduced memory mode, OBJ.aaa couldn't be read, and why. Closing it goes to the locate
     /// screen (`Next::DataLost`).
     DataLost { why: String },
+    /// A margin note being written, over the reader.
+    Note(Box<note_entry::NoteEntry>),
 }
 
 /// A message shown in the footer in place of the key hints until the next key press.
@@ -264,6 +268,7 @@ impl<'a> Browser<'a> {
                 if self.reader.layout != Some(key) {
                     self.relayout(key);
                 }
+                self.keep_note_on_screen();
                 let (text, bookmark_shown) = self.render_reader(f, body, width, &theme);
                 title_column = text;
                 let (line, lines) = ((self.reader.scroll + 1).min(self.reader.lines.len()), self.reader.lines.len());
@@ -283,6 +288,9 @@ impl<'a> Browser<'a> {
                         keys.extend(link);
                         if self.history.can_go_back() {
                             keys.push("Tab back");
+                        }
+                        if self.notes_side().is_some() {
+                            keys.push("M note");
                         }
                         if self.note_pages_on_screen() {
                             keys.push("+/- note page");
@@ -353,6 +361,7 @@ impl<'a> Browser<'a> {
             Some(Overlay::DataFolder { .. }) => self.render_data_folder(f, area, &theme),
             Some(Overlay::DataFound { .. }) => self.render_data_found(f, area, &theme),
             Some(Overlay::DataLost { .. }) => self.render_data_lost(f, area, &theme),
+            Some(Overlay::Note(_)) => self.render_note(f, area, title_column, footer, &theme),
             None => {}
         }
     }
@@ -1048,7 +1057,11 @@ mod tests_with_data {
             .bookmarks
             .iter()
             .enumerate()
-            .map(|(i, m)| Note { place: m.place.clone(), pages: vec![long.clone(), format!("Page two of note {i}")] })
+            .map(|(i, m)| Note {
+                place: m.place.clone(),
+                excerpt: String::new(),
+                pages: vec![long.clone(), format!("Page two of note {i}")],
+            })
             .collect();
         let (end, enter) = (key(KeyCode::End), key(KeyCode::Enter));
         let (right, down) = (key(KeyCode::Right), key(KeyCode::Down));
@@ -1074,6 +1087,11 @@ mod tests_with_data {
             ("reader", reader.clone()),
             ("reader at the end", reader_end),
             ("reader, a note's page turned", [reader.clone(), vec![key(KeyCode::Char('+'))]].concat()),
+            ("writing a note", [reader.clone(), vec![key(KeyCode::Char('M')), key(KeyCode::Char('x'))]].concat()),
+            (
+                "writing a note, asking",
+                [reader.clone(), vec![key(KeyCode::Char('M')), key(KeyCode::Char('x')), key(KeyCode::Esc)]].concat(),
+            ),
             ("reader match", [reader, vec![key(KeyCode::Char('f')), key(KeyCode::Char('e')), enter]].concat()),
             ("data folder", [vec![key(KeyCode::Char('o'))], vec![down; option_index(Opt::DataFolder)], vec![enter]].concat()),
         ];
