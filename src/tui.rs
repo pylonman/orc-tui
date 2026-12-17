@@ -1,9 +1,9 @@
 //! Terminal browser: library (books) -> chapters -> reader, with popups over them. This file holds
 //! the `Browser` state, draws the frame and runs the event loop; each feature lives in a submodule:
 //! `browse` (library, chapter list, reader), `links` (following links), `input` (keys), `mouse`,
-//! `find`, `bookmark_list`, `options` (menu and theme picker), `theme` (colour themes), `help`
-//! (help and About), `locate` (finding the ORC data), `tree` (grouped lists) and `widgets` (shared
-//! drawing helpers and the text box).
+//! `find`, `bookmark_list`, `notes` (margin notes), `options` (menu and theme picker), `theme`
+//! (colour themes), `help` (help and About), `locate` (finding the ORC data), `tree` (grouped
+//! lists) and `widgets` (shared drawing helpers and the text box).
 
 mod bookmark_list;
 mod browse;
@@ -14,6 +14,7 @@ mod input;
 mod links;
 mod locate;
 mod mouse;
+mod notes;
 mod options;
 mod shutdown;
 mod theme;
@@ -22,6 +23,7 @@ mod widgets;
 
 use crate::bookmarks::{self, Bookmark, Place};
 use crate::layout::Anchor;
+use crate::marginalia::{self, Note};
 use crate::orc::{self, LibraryEntry, Title, TitleLocation};
 use crate::settings::Settings;
 use ratatui::{DefaultTerminal, Frame};
@@ -29,6 +31,7 @@ use ratatui::crossterm::execute;
 use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEvent, KeyEventKind, MouseEventKind};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::widgets::{Block, Clear, Paragraph};
+use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
@@ -125,9 +128,15 @@ struct Browser<'a> {
     bookmark_book: Option<String>,
     /// Places jumped away from while reading, for Tab (back) and Shift+Tab (forward).
     history: JumpHistory,
+    /// The margin notes, as read from the notes file.
+    notes: Vec<Note>,
+    /// The page shown of each note that has been turned, by index into `notes`.
+    note_pages: HashMap<usize, usize>,
     find: FindPrompt,
     search: Option<SearchResults>,
     view: View,
+    /// The window's width when last drawn, which says whether there's room for margin notes.
+    screen_width: u16,
     body_height: usize,
     /// Screen row of the body's first line, for mouse clicks.
     body_top: u16,
@@ -174,11 +183,14 @@ impl<'a> Browser<'a> {
             bookmarks: bookmarks::load(),
             bookmark_tree: Tree::default(),
             bookmark_book: None,
+            notes: marginalia::load(),
+            note_pages: HashMap::new(),
             history: JumpHistory::default(),
             find: FindPrompt::default(),
             search: None,
             library: Library { entries: library, ..Library::default() },
             view: View::Library,
+            screen_width: 0,
             body_height: 20,
             body_top: 2,
             mouse: MouseButtons::default(),
@@ -221,6 +233,7 @@ impl<'a> Browser<'a> {
         }
         let area = f.area();
         let theme = self.prefs.current_theme().clone();
+        self.screen_width = area.width;
         // Also when the window is too small, so a click on the note saying so does nothing.
         self.clicks.clear();
         if too_small(f, theme.base) {
@@ -234,8 +247,9 @@ impl<'a> Browser<'a> {
         let width = self.reader_width(area.width);
         // While reading: whether a bookmarked line is on screen, and the position, for the title bar.
         let mut position = None;
-        // What the title is centred on: while reading, the text.
-        let mut title_column = header;
+        // What the title is centred on: while reading, the text; elsewhere the window, moved as far
+        // as margin notes move the column.
+        let mut title_column = shifted(header, self.notes_shift());
         let keys: Vec<&'static str> = match self.view {
             View::Library => {
                 self.render_library(f, body, width, &theme);
@@ -269,6 +283,9 @@ impl<'a> Browser<'a> {
                         keys.extend(link);
                         if self.history.can_go_back() {
                             keys.push("Tab back");
+                        }
+                        if self.note_pages_on_screen() {
+                            keys.push("+/- note page");
                         }
                         keys.extend(["B bookmark", "f find", "Esc chapters", "o options", "h help", "q quit"]);
                         keys
@@ -390,6 +407,14 @@ impl<'a> Browser<'a> {
         let num = |k: &str| self.settings.get(k).and_then(|v| v.parse().ok()).unwrap_or(0);
         Some(Place { book: group.name.clone(), topic, anchor: Anchor::new(num("last_place.paragraph"), num("last_place.word")) })
     }
+}
+
+/// `area` with its middle moved `shift` columns to the right (negative: to the left), by leaving out
+/// twice as many on the other side.
+fn shifted(area: Rect, shift: i32) -> Rect {
+    let cut = u16::try_from(shift.unsigned_abs() * 2).unwrap_or(u16::MAX).min(area.width);
+    let x = if shift > 0 { area.x + cut } else { area.x };
+    Rect::new(x, area.y, area.width - cut, area.height)
 }
 
 /// The title bar's position: the chapter in the book and the line in the chapter. The numbers that
@@ -1017,6 +1042,14 @@ mod tests_with_data {
                 })
             })
             .collect();
+        // Margin notes in the same places, one with two pages and one long enough to wrap.
+        let long = "A note long enough to wrap onto several lines of the margin. ".repeat(3);
+        b.notes = b
+            .bookmarks
+            .iter()
+            .enumerate()
+            .map(|(i, m)| Note { place: m.place.clone(), pages: vec![long.clone(), format!("Page two of note {i}")] })
+            .collect();
         let (end, enter) = (key(KeyCode::End), key(KeyCode::Enter));
         let (right, down) = (key(KeyCode::Right), key(KeyCode::Down));
         let reader = vec![end, enter, enter];
@@ -1040,6 +1073,7 @@ mod tests_with_data {
             ("bookmarks in a book", vec![end, enter, key(KeyCode::Char('b'))]),
             ("reader", reader.clone()),
             ("reader at the end", reader_end),
+            ("reader, a note's page turned", [reader.clone(), vec![key(KeyCode::Char('+'))]].concat()),
             ("reader match", [reader, vec![key(KeyCode::Char('f')), key(KeyCode::Char('e')), enter]].concat()),
             ("data folder", [vec![key(KeyCode::Char('o'))], vec![down; option_index(Opt::DataFolder)], vec![enter]].concat()),
         ];
@@ -1047,7 +1081,8 @@ mod tests_with_data {
         let (min_width, min_height) = widgets::MIN_SIZE;
         let widths = [1, 24, min_width - 1, min_width, min_width + 1, 80, 120, 200];
         let heights = [1, 8, min_height - 1, min_height, min_height + 1, 30, 60];
-        for (name, keys) in &screens {
+        for (side, (name, keys)) in notes::Side::ALL.into_iter().flat_map(|side| screens.iter().map(move |s| (side, s))) {
+            b.prefs.margin_notes = side;
             for (&w, &h) in widths.iter().flat_map(|w| heights.iter().map(move |h| (w, h))) {
                 b.overlay = None;
                 b.view = View::Library;

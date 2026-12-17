@@ -1,6 +1,7 @@
-# Margin notes (marginalia): spec
+# Margin notes (marginalia): plan
 
-Status: draft design, not built yet. Last reviewed 2026-12-04.
+Status: agreed plan. Part 1 (showing notes) is built; the rest isn't yet. Last reviewed 2026-12-17. Some of the behavior will need
+trying out; see [To settle by trying it](#to-settle-by-trying-it).
 
 Margin notes are short notes you write beside the text while reading. They're kept in their own
 file and drawn in the margin next to the place they belong to.
@@ -9,6 +10,7 @@ file and drawn in the margin next to the place they belong to.
 
 - **Setting:** Off (the default), Left (notes on the left, text on the right) or Right. It's one
   setting for the whole app, saved in `settings.toml` and changed in the Options menu.
+- **Off means off:** `m`, `M`, `+`, `-` and `=` do nothing, and the footer doesn't mention them.
 - **Full text width never shows notes.** Notes need a fixed width beside the text.
 - **Note width:** 24 columns whatever the text width, so a page of a note holds the same text at
   any size. With a 4-column gap between them, and the 2 columns the reader already keeps at each
@@ -20,18 +22,42 @@ file and drawn in the margin next to the place they belong to.
   | Medium (80)  | 112                 |
   | Wide (100)   | 132                 |
 
-  They also need about 16 rows. The text and the notes are centered together as one block.
-- **When there's no room** (window too small, or the text width changed to Full or too wide):
-  notes switch to Off, and that is saved. Turning them on is refused until they fit. There's no
-  "pause and resume after a resize".
-  - The check runs when the Options menu closes, not on every text-width step, because stepping
-    through the widths passes through Full.
-  - A note being written is saved before notes switch off, unless it's empty.
+  There's no height rule: the smallest window (75×24) already has 20 rows for the text.
+- **Position:** the text and the notes are centered together as one block, so notes move the text
+  14 columns to one side. The library and chapter list move with it, leaving the margin beside them
+  empty, so the column is in the same place on every screen. The title in the title bar is centered
+  on the column on every screen too.
+- **When there's no room** (the window too narrow, or the text width at Full): notes are hidden, and
+  come back when they fit again. The setting stays as it was; only changing it in the Options menu
+  changes it. While notes are hidden:
+  - Every screen is centered as if notes were Off.
+  - `m` still opens the notes list. `M` opens nothing, and the footer says why: "Margin notes need a
+    window 132 columns wide", or "Margin notes don't show at Full text width". `+`, `-` and `=` do
+    nothing.
+  - Choosing Left or Right in the Options menu is allowed, with the same message in the footer.
+  - If the window gets too narrow while the picker is open, the picker closes. If a note is being
+    written, the entry box stays open, drawn over the edge of the text if it has to be, so a resize
+    never loses what you typed.
+
+  Whether notes show is worked out from the setting, the text width and the window width each time
+  the screen is drawn. Resizing never writes to `settings.toml`.
 - **Look:** notes are always single-spaced, whatever the line-spacing setting, in a dimmer color
   than the text.
-- **Pages:** a note page is about 8 lines, and a note can have several pages.
-- **Crowding:** notes whose boxes would overlap are combined when drawn. They are never combined
-  in the file.
+- **Pages:** a note page is up to 8 lines, and a note can have several pages. A note with more than
+  one shows which page it's on (`1/3`) on the row right under the page's text.
+
+### Notes close together
+
+- A note starts beside its line. If the note above is in the way, it moves down until there's
+  at least one blank row between them. Notes are never combined.
+- Having a lot to say about one place is what pages are for: add a page to the note that's there
+  rather than another note beside it. Moving notes down is still needed, because two notes that are
+  well apart at one text width or line spacing can be close together at another.
+- A note takes the room of its longest page, so turning pages doesn't move the notes below it.
+- A note counts as on screen while any of its rows are, even if its own line has scrolled off. That's
+  what `+`/`-`, the picker and the notes list go by.
+- Notes scroll with the text, partly off the screen at the top and bottom if need be. Their places
+  are worked out once for the whole chapter, so they don't shift while scrolling.
 
 ## Where a note belongs and how it's stored
 
@@ -43,7 +69,14 @@ file and drawn in the margin next to the place they belong to.
   - `book`, `topic`, `paragraph`, `word`: the anchor
   - `excerpt`: a short piece of the text where the note is, for reading the file by hand
   - `pages`: a TOML array of strings, one per page, in order. Line breaks inside a page are
-    escaped by `settings::quote`/`unquote`.
+    escaped by `settings::quote`/`unquote`. Written one page to a line; an array on a single line is
+    read too, as someone editing by hand might write it. A note with no text is skipped.
+- **Notes whose book or chapter isn't in the data** are kept when the file is saved, as bookmarks are.
+- **Reading and writing** work as they do for bookmarks: the file is read when the app starts, and
+  each save writes the whole list with `settings::write_atomic`, so it's never left half written.
+  There are no locks, backups or merging. Two copies of the app open at once, or editing the file
+  by hand while the app is open, means the last save wins.
+- **If a save fails**, the footer says why and the entry box stays open with your text.
 - **Find** doesn't search notes for now. A toggle could come later.
 
 Example (made-up values):
@@ -64,18 +97,33 @@ pages = [
 ]
 ```
 
-## Keys while reading
+## Keys
 
-| Key         | What it does |
-| ----------- | ------------ |
-| `m`         | With no notes on screen: make a new note (`↑`/`↓` move the anchor line before you type). With notes on screen: open the note picker (below). The text is dimmed while the picker or the entry box is open. When notes are Off, `m` does nothing. |
-| `M`         | Open this book's notes list (matches `B` for bookmarks). |
-| (deleting)  | Empty every page of a note and save (it asks "Delete this note? y/n"), or press `Del`/`r` on it in the notes list. |
-| `+` `-` `=` | Cycle through the pages of the top note on screen. |
+`m` and `M` work like `b` and `B` for bookmarks: the small letter lists, the capital writes.
+
+| Key         | Where        | What it does |
+| ----------- | ------------ | ------------ |
+| `m`         | Every screen | Open the notes list (below). |
+| `M`         | Reading      | With no notes on screen: write a new note. With notes on screen: open the note picker. |
+| `+` `-` `=` | Reading      | Turn the pages of the top note on screen that has more than one: `+` or `=` next, `-` previous, going round at the ends. |
+
+To delete a note, empty every page and save (it asks "Delete this note? y/n"), or press `Del`/`r`
+on it in the notes list.
+
+## Writing a new note
+
+1. The text is dimmed and the note's line is highlighted, starting with the first line of text on
+   screen. The empty entry box is in the margin beside it, moved up if it would run off the bottom.
+2. `↑`/`↓` move the line (over blank lines, and scrolling at the edges of the screen). Only the arrow
+   keys do: `w` and `s` are typed, so a note can start with them.
+3. Typing, or `Enter`, fixes the line. From then on `↑`/`↓` move the cursor in the box. This first
+   `Enter` doesn't add a line to the note.
+
+In a chapter with no text, `M` does nothing.
 
 ## Picking a note
 
-`m` with notes on screen opens the picker, like the Options menu: the text is dimmed and the top
+`M` with notes on screen opens the picker, like the Options menu: the text is dimmed and the top
 note on screen is highlighted. The other notes stay dim. The highlighted note's anchor line is
 highlighted in the text too, so you can see where it belongs.
 
@@ -83,12 +131,9 @@ highlighted in the text too, so you can see where it belongs.
 | -------------------- | ------------ |
 | `↑` / `↓` (`w` / `s`) | Move the highlight to the previous or next note on screen. It doesn't wrap. |
 | `↓` past the last note | Highlights **New note**, the last entry. |
-| `Enter` / `→` (`d`)  | Edit the highlighted note. On **New note**: place the anchor line for a new note, as when no notes are on screen. |
+| `Enter` / `→` (`d`)  | Edit the highlighted note. On **New note**: write a new note, as when no notes are on screen. |
 | `+` `-` `=`          | Turn the highlighted note's pages, to read it before choosing. |
-| `Esc` / `m`          | Close the picker. |
-
-- Notes combined because their boxes would overlap are picked one at a time: the highlight covers
-  that note's own part of the combined box, and its anchor line.
+| `Esc` / `M`          | Close the picker. |
 
 ## Keys in the entry box
 
@@ -99,37 +144,93 @@ cross-platform defaults (macOS `Option`/`Alt` types Unicode characters unless co
 | Key                   | What it does |
 | --------------------- | ------------ |
 | `Enter`               | New line. |
-| `Ctrl+S` / `Alt+M`    | Save and close. Leaving the box any way other than `Esc` also saves. |
-| `Esc`                 | Close without saving. If the text changed, the footer asks "Discard changes? y/n" first; `n` or `Esc` goes back to editing. |
+| `Ctrl+S` / `Alt+M`    | Save and close. |
+| `Esc`                 | Close without saving. If the text changed, the footer asks first: "Discard changes?  y discard  n keep editing". `Esc` there keeps editing too. |
+| `Ctrl+C`              | Quit without saving the note. If the text changed, it asks the same question first. |
 | `PgUp` / `PgDn`       | Previous or next page (`Alt+↑`/`↓` too). `PgDn` on the last page adds a new, empty page. |
 
-- Typing past line 8 flows onto a new page on its own.
+- **Only `Ctrl+S` or `Alt+M` saves a note.** If the app is closed some other way while a note is
+  being written (the window closed, the computer shut down), the changes are lost. The reading place
+  is still saved, as now.
+- Typing past line 8 moves what doesn't fit to the top of the next page, on a line of its own, or to
+  a new page if this is the last one. Deleting text doesn't bring it back.
 - Saving an empty page of a multi-page note drops that page without asking. Saving an existing note
   with all pages empty asks "Delete this note? y/n" first (an empty new note simply closes).
-- Quitting with `Ctrl+C`, or notes switching off for lack of room, saves the note too. These can't
-  ask a question, so an existing note whose pages were all emptied is left as it was.
 - You edit one note at a time. There's no key to jump to another note while the box is open.
+
+## Mouse
+
+- Clicking a note while reading, or in the picker, opens it for editing.
+- Clicking in the entry box moves the cursor there. Clicks outside it do nothing.
+- Right click acts as `Esc`, as elsewhere, so it asks before discarding changes.
+- Keys shown in the footer can be clicked, including `Ctrl+S` and the `y` and `n` of a question.
+- The wheel scrolls the text as usual, over a note too. While the entry box is open it does nothing.
 
 ## The notes list
 
-`m` outside the reader — and `M` while reading — opens a list of notes, matching `b` / `B` for
-bookmarks. Notes are never shown in the bookmark list.
+`m` opens a list of notes, as `b` does for bookmarks. Notes are never shown in the bookmark list.
 
 - **Contextual scope** (same as bookmarks):
   - From the library: every book's notes.
-  - From a book's chapter list or while reading (`M`): only that book's notes. From the chapter
-    list, every book's notes are one `Esc` away, in the library.
-- Grouped by book, then chapter, in reading order.
+  - From a book's chapter list or while reading: only that book's notes.
+- Grouped by book, then chapter, in reading order. Opened while reading, it starts with the top note
+  on screen highlighted.
 - Each row shows the note's first line, not a piece of the book's text (for a chapter's only note,
   `Chapter — first line`, so the note's text still shows).
 - `Enter` goes to the note and records the jump, so `Tab` comes back. `Del` or `r` deletes it, after
-  a `y/n`. `m`, `M`, or `Esc` closes the list and returns to where it was opened (the reader, if
-  opened with `M`).
+  a `y/n`. `m` or `Esc` closes the list and returns to where it was opened.
 
-## Building notes
+## Building it
 
-- The existing text box (`src/tui/widgets.rs`) holds one line. Notes need a new multi-line box with
-  word wrap at 24 columns and 8-line pages.
-- Help: margin notes go on page 2 beside bookmarks, and the note editor's keys on page 3 beside
-  text boxes. Page 2 is already the longest (17 rows) and every page takes the longest page's
-  height, so the extra rows make all three pages taller; on a 24-row window page 2 will scroll.
+The existing text box (`src/tui/widgets.rs`) holds one line. Notes need a new multi-line box with
+word wrap at 24 columns and 8-line pages.
+
+Things in today's code to allow for:
+
+- **Questions and clickable keys in the footer:** the footer's click targets are cleared while a window
+  is open, and status messages have none. The entry box's footer (its hints, and its question) has to
+  add its own after that. `hint_keys` only knows keys pressed without `Ctrl` or `Alt`, so it has to
+  learn `Ctrl+S`. The notes list asks its question in its bottom border, which can be clicked already.
+- **`Ctrl+C`** quits at the top of `Browser::on_key`, before any window sees it. The entry box has to
+  get it first when there are changes.
+- **`pages`** is the first array in any of the app's files, so reading it is new code. Commas, brackets
+  and `#` inside the quotes belong to the note.
+
+Five pull requests, each usable on its own. Each one that adds keys also adds them to the help.
+
+1. **Showing notes:** the file, the Off/Left/Right option, the column position on every screen,
+   drawing notes beside the text, and turning pages. Tried out with a notes file written by hand.
+2. **Writing a new note:** the entry box, choosing the line, saving and discarding.
+3. **Changing notes:** the picker, editing, deleting by emptying, and clicking notes.
+4. **The notes list**, and the help rearranged into four pages: "Navigation & reading", "Bookmarks &
+   notes" (with the entry box's keys), "Find & options" and "Mouse & text boxes". The second page
+   already scrolls in a 24-row window, so notes don't go on the end of it.
+5. **README, screenshot and GIF** (below), once the behavior has settled.
+
+### README, screenshot and GIF
+
+- **README:** add margin notes to the features, `m`/`M` beside `b`/`B`, and the window widths notes
+  need.
+- **GIF:** add a part that opens a page of *Anthem* with notes beside it, writes a short note and
+  saves it. Until now the demo never opened a chapter, so the comment saying so in
+  `docs/demo/demo.tape` changes too.
+  - Project Gutenberg lists *Anthem* as in the public domain in the US. Before recording, compare the
+    page with their text, and show a page of the story itself, not an introduction or other matter
+    added to the CD's edition. Say under the GIF what the page is from.
+  - The recording is about 115 columns wide, enough for notes at Medium text width (112) but not
+    Wide. The demo's settings need `text_width` set to Medium and notes turned on, and the demo folder
+    needs a sample `marginalia.toml`.
+- **Screenshot:** record it again with the GIF. Both predate the new title bar and the centered
+  library and chapter list.
+- Recording needs `vhs` and `ttyd`.
+
+## To settle by trying it
+
+These are starting points, expected to change once they're in use:
+
+- The gap between notes (one blank row), and whether notes need a border or rule to stand apart.
+- The size of a page (8 lines) and the note's color.
+- Where a new note's line starts (the first line on screen, or nearer the middle).
+- Where **New note** is drawn in the picker (first try: the bottom row of the margin).
+- How the library and chapter list look off center beside an empty margin.
+- Whether text that overflows a page should go to the next page or a new one in between.

@@ -189,7 +189,7 @@ impl Browser<'_> {
             self.open_picker(false);
             return false;
         }
-        // l for last place; m is kept for margin notes.
+        // l for last place; m and M are kept for margin notes.
         if ch('l') || ch('L') {
             self.resume();
             return false;
@@ -228,6 +228,11 @@ impl Browser<'_> {
         }
 
         if self.view == View::Reader {
+            // + (or =, the same key without Shift) and - turn the pages of the top margin note.
+            if matches!(k.code, KeyCode::Char('+' | '=' | '-')) && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+                self.turn_note_page(if ch('-') { -1 } else { 1 });
+                return false;
+            }
             match k.code {
                 KeyCode::Tab => {
                     self.step_history(true);

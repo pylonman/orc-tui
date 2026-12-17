@@ -56,11 +56,12 @@ pub(super) const HELP_PAGES: &[(&str, &[HelpSection])] = &[
         "Bookmarks, find & options",
         &[
             (
-                "Bookmarks",
+                "Bookmarks and margin notes",
                 &[
                     ("b", "The bookmarks: all in the library, this book's in a book"),
                     ("B", "While reading: add a bookmark here"),
                     ("Del  r", "Remove the highlighted bookmark (b while reading highlights it)"),
+                    ("+  -", "While reading: turn the pages of a margin note"),
                 ],
             ),
             (
