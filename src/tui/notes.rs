@@ -1,13 +1,16 @@
 //! Margin notes beside the reader's text: which side they go on, whether there's room, where each
 //! note goes, drawing them and turning their pages. The notes file is read by `marginalia`.
 
-use crate::marginalia::Note;
+use crate::marginalia::{self, Note};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use std::io;
 use super::{Browser, View};
+use super::bookmark_list::library_order;
+use super::note_editor::page_lines;
 use super::options::TEXT_WIDTHS;
 use super::theme::Theme;
-use super::widgets::{step_round, wrap_plain};
+use super::widgets::step_round;
 
 /// Which margin the notes go in, saved as `ui.margin_notes`. Off hides them, and the keys for
 /// them do nothing.
@@ -56,11 +59,6 @@ pub(super) fn window_needed(text_width: usize) -> usize {
     text_width + usize::from(GAP + NOTE_WIDTH) + 4
 }
 
-/// A page's lines as drawn: its own lines, each wrapped to the note's width.
-fn page_lines(page: &str) -> Vec<String> {
-    page.trim_end().split('\n').flat_map(|line| wrap_plain(line, usize::from(NOTE_WIDTH))).collect()
-}
-
 /// The rows a note takes: its longest page, so turning pages doesn't move the notes below it, and
 /// a row for the page number if it has more than one.
 fn note_rows(note: &Note) -> usize {
@@ -85,6 +83,13 @@ impl NoteBox {
 }
 
 impl Browser<'_> {
+    /// Writes all the notes to the notes file, in reading order.
+    pub(super) fn save_notes(&self) -> io::Result<()> {
+        let order = library_order(&self.library.entries);
+        let book = |b: &str| (order.get(b).copied().unwrap_or(usize::MAX), self.label_for(b));
+        marginalia::save(&self.notes, book, |topic| self.chapter_name(topic))
+    }
+
     /// The side notes are shown on, or None when they're off or there's no room for them.
     pub(super) fn notes_side(&self) -> Option<Side> {
         let text = TEXT_WIDTHS[self.prefs.text_width].1?;
@@ -210,6 +215,7 @@ mod tests {
     fn note(paragraph: usize, pages: &[&str]) -> Note {
         Note {
             place: Place { book: "ANTHEM".into(), topic: 1, anchor: Anchor::new(paragraph, 0) },
+            excerpt: String::new(),
             pages: pages.iter().map(|p| p.to_string()).collect(),
         }
     }

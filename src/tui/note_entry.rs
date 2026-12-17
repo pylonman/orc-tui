@@ -1,0 +1,455 @@
+//! Writing a margin note (`M` while reading): choosing the line it belongs to, the box it's written
+//! in, and saving or discarding it. Only Ctrl+S or Alt+M saves; closing the app any other way loses
+//! what was typed.
+
+use crate::bookmarks::Place;
+use crate::layout::Anchor;
+use crate::marginalia::Note;
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Alignment, Position, Rect};
+use ratatui::widgets::Clear;
+use super::{Browser, Overlay, Status};
+use super::mouse::{hint_keys, Target};
+use super::note_editor::{NoteEditor, PAGE_LINES};
+use super::notes::{Side, NOTE_WIDTH};
+use super::theme::Theme;
+use super::widgets::{fit_hints, put_line};
+
+/// The rows the box takes: a full page and the page number, whatever is in it, so it doesn't
+/// grow as you type.
+const BOX_ROWS: u16 = PAGE_LINES as u16 + 1;
+
+/// The footer's question when changes would be lost.
+const DISCARD: &str = " Discard changes?  y discard  n keep editing";
+
+/// A note being written.
+pub(super) struct NoteEntry {
+    /// Where the note goes: the first word of its line.
+    anchor: Anchor,
+    /// Whether the line is chosen. Until then ↑/↓ move it; typing or Enter chooses it.
+    chosen: bool,
+    editor: NoteEditor,
+    /// While the footer asks whether to discard the changes: true if yes then quits the app
+    /// (Ctrl+C), false if it closes the box (Esc).
+    asking: Option<bool>,
+    /// Where the box was last drawn, for clicks.
+    area: Rect,
+}
+
+impl Browser<'_> {
+    /// Whether line `i` of the chapter has words, so a note can belong to it.
+    fn has_words(&self, i: usize) -> bool {
+        self.reader.lines.get(i).is_some_and(|l| l.anchor.is_some())
+    }
+
+    /// The `M` key while reading: opens the box for a new note, its line the first on screen with
+    /// words. Does nothing with notes off or no text, and says why if notes are hidden.
+    pub(super) fn new_note(&mut self) {
+        if self.prefs.margin_notes == Side::Off || self.reader.lines.is_empty() {
+            return;
+        }
+        if let Some(why) = self.notes_hidden_reason() {
+            self.status = Some(Status::info(why));
+            return;
+        }
+        let scroll = self.reader.scroll;
+        let Some(line) =
+            (scroll..self.reader.lines.len()).find(|&i| self.has_words(i)).or_else(|| (0..scroll).rev().find(|&i| self.has_words(i)))
+        else {
+            return;
+        };
+        let anchor = self.reader.lines[line].anchor.unwrap_or_default();
+        let entry = NoteEntry { anchor, chosen: false, editor: NoteEditor::new(&[]), asking: None, area: Rect::default() };
+        self.overlay = Some(Overlay::Note(Box::new(entry)));
+        self.keep_line_on_screen(line);
+    }
+
+    /// Scrolls just enough for line `line` to be on screen.
+    fn keep_line_on_screen(&mut self, line: usize) {
+        let (scroll, height) = (self.reader.scroll, self.body_height);
+        if line < scroll {
+            self.reader.scroll_to(line);
+        } else if line >= scroll + height {
+            self.reader.scroll_to(line + 1 - height);
+        }
+    }
+
+    /// Moves the note's line to the next or previous line with words.
+    fn move_note_line(&mut self, down: bool) {
+        let Some(Overlay::Note(e)) = &self.overlay else { return };
+        let line = self.line_of(e.anchor);
+        let next = if down {
+            (line + 1..self.reader.lines.len()).find(|&i| self.has_words(i))
+        } else {
+            (0..line).rev().find(|&i| self.has_words(i))
+        };
+        let Some(next) = next else { return };
+        let anchor = self.reader.lines[next].anchor.unwrap_or_default();
+        if let Some(Overlay::Note(e)) = &mut self.overlay {
+            e.anchor = anchor;
+        }
+        self.keep_line_on_screen(next);
+    }
+
+    /// Keys while a note is being written; every key comes here, Ctrl+C too. Returns true to quit.
+    pub(super) fn on_note_key(&mut self, k: KeyEvent) -> bool {
+        let Some(Overlay::Note(e)) = &mut self.overlay else { return false };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let quit = ctrl && matches!(k.code, KeyCode::Char('c' | 'C'));
+        if let Some(then_quit) = e.asking {
+            match k.code {
+                KeyCode::Char('y' | 'Y') if then_quit => {
+                    self.save_place();
+                    return true;
+                }
+                KeyCode::Char('y' | 'Y') => self.overlay = None,
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => e.asking = None,
+                _ => {}
+            }
+            return false;
+        }
+        if quit || k.code == KeyCode::Esc {
+            if e.editor.changed() {
+                e.asking = Some(quit);
+                return false;
+            }
+            if quit {
+                self.save_place();
+                return true;
+            }
+            self.overlay = None;
+            return false;
+        }
+        let save = (ctrl && matches!(k.code, KeyCode::Char('s' | 'S')))
+            || (k.modifiers.contains(KeyModifiers::ALT) && !ctrl && matches!(k.code, KeyCode::Char('m' | 'M')));
+        if save {
+            self.save_note();
+            return false;
+        }
+        if !e.chosen {
+            match k.code {
+                KeyCode::Up | KeyCode::Down => {
+                    self.move_note_line(k.code == KeyCode::Down);
+                    return false;
+                }
+                // Enter only chooses the line; other keys choose it and then edit.
+                KeyCode::Enter => {
+                    e.chosen = true;
+                    return false;
+                }
+                _ => e.chosen = true,
+            }
+        }
+        e.editor.edit(&k);
+        false
+    }
+
+    /// Saves the note being written and closes the box; an empty new note just closes. If it can't
+    /// be saved, the box stays open and the footer says why.
+    fn save_note(&mut self) {
+        let Some(Overlay::Note(e)) = &self.overlay else { return };
+        let (pages, anchor) = (e.editor.pages(), e.anchor);
+        if pages.is_empty() {
+            self.overlay = None;
+            return;
+        }
+        let Some(&topic) = self.book.chapters.get(self.reader.chapter) else { return };
+        let place = Place { book: self.book.group.clone(), topic, anchor };
+        self.notes.push(Note { place, excerpt: self.excerpt_at(self.line_of(anchor)), pages });
+        match self.save_notes() {
+            Ok(()) => {
+                self.overlay = None;
+                self.status = Some(Status::info("Note saved"));
+            }
+            Err(err) => {
+                self.notes.pop();
+                self.status = Some(Status::error(format!("Couldn't save the note: {err}")));
+            }
+        }
+    }
+
+    /// A click on the box: puts the cursor there, choosing the line if it wasn't yet.
+    pub(super) fn click_note(&mut self, x: u16, y: u16) {
+        if let Some(Overlay::Note(e)) = &mut self.overlay {
+            if e.asking.is_none() {
+                e.chosen = true;
+                e.editor.click(usize::from(x.saturating_sub(e.area.x)), usize::from(y.saturating_sub(e.area.y)));
+            }
+        }
+    }
+
+    /// Draws the note being written over the dimmed screen: its line highlighted in the text
+    /// `column`, the box in the margin beside it, and the footer's keys or question.
+    pub(super) fn render_note(&mut self, f: &mut Frame, area: Rect, column: Rect, footer: Rect, theme: &Theme) {
+        let Some(Overlay::Note(e)) = &self.overlay else { return };
+        let (anchor, chosen, asking) = (e.anchor, e.chosen, e.asking);
+        let line = self.line_of(anchor);
+        let height = u16::try_from(self.body_height).unwrap_or(u16::MAX);
+        let row = u16::try_from(line.saturating_sub(self.reader.scroll)).unwrap_or(u16::MAX).min(height.saturating_sub(1));
+        let buf = f.buffer_mut();
+        for x in column.left()..column.right() {
+            buf[(x, column.y + row)].set_style(theme.selected);
+        }
+        // In the margin; with no room for it (the window has narrowed), over the edge of the text.
+        let side = self.notes_side().unwrap_or(self.prefs.margin_notes);
+        let x = match side {
+            Side::Left => i32::from(column.x) - i32::from(NOTE_WIDTH) - 4,
+            _ => i32::from(column.right()) + 4,
+        };
+        let x = x.clamp(1, (i32::from(area.width) - i32::from(NOTE_WIDTH) - 1).max(1));
+        let top = row.min(height.saturating_sub(BOX_ROWS));
+        let rect = Rect::new(u16::try_from(x).unwrap_or(0), column.y + top, NOTE_WIDTH, BOX_ROWS.min(height)).intersection(area);
+        f.render_widget(Clear, rect);
+        let buf = f.buffer_mut();
+        buf.set_style(rect, theme.popup);
+        let Some(Overlay::Note(e)) = &mut self.overlay else { return };
+        e.area = rect;
+        for (k, text) in e.editor.lines().iter().enumerate().take(usize::from(rect.height)) {
+            buf.set_stringn(rect.x, rect.y + k as u16, text, usize::from(NOTE_WIDTH), theme.popup);
+        }
+        let (page, pages) = e.editor.page();
+        if pages > 1 {
+            let number = format!("{}/{}", page + 1, pages);
+            buf.set_stringn(rect.x, rect.bottom().saturating_sub(1), &number, usize::from(NOTE_WIDTH), theme.popup.patch(theme.footer));
+        }
+        let (cur_row, cur_col) = e.editor.cursor_at();
+        let cursor = Position::new(rect.x + u16::try_from(cur_col).unwrap_or(0), rect.y + u16::try_from(cur_row).unwrap_or(0));
+        let on_last_page = page + 1 == pages;
+        self.clicks.add(rect, Target::Text);
+        f.set_cursor_position(cursor);
+        // The footer, over the dimmed one: what went wrong, the question, or the keys.
+        let (text, style) = match (&self.status, asking) {
+            (Some(status), _) => (format!(" {}", status.text), if status.error { theme.error } else { theme.footer }),
+            (None, Some(_)) => (DISCARD.to_string(), theme.footer),
+            (None, None) => {
+                let keys: Vec<&str> = if !chosen {
+                    vec!["↑↓ move the line", "Enter start writing", "Esc cancel"]
+                } else {
+                    let next = if on_last_page { "PgDn new page" } else { "PgDn next page" };
+                    let mut keys = vec!["Ctrl+S save", "Esc cancel", next];
+                    if page > 0 {
+                        keys.push("PgUp previous page");
+                    }
+                    keys
+                };
+                (fit_hints(&keys, usize::from(footer.width)), theme.footer)
+            }
+        };
+        f.render_widget(Clear, footer);
+        put_line(f.buffer_mut(), footer, &text, style, Alignment::Left);
+        self.clicks.add_keys(&hint_keys(&text, "  "), footer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::TextLine;
+    use crate::orc::Title;
+    use crate::settings::config_dir;
+    use crate::tui::View;
+    use crate::tui::test_support::browser;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+
+    /// A browser reading a made-up chapter of 60 lines, line `i` holding paragraph `i` except for
+    /// blank lines 3 and 4, with notes on the right and the text width Medium, drawn 120 wide.
+    fn reading(title: &Title) -> Browser<'_> {
+        let mut b = browser(title, Vec::new());
+        (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1]);
+        b.view = View::Reader;
+        b.reader.lines =
+            (0..60).map(|i| TextLine { anchor: (i != 3 && i != 4).then(|| Anchor::new(i, 0)), ..TextLine::default() }).collect();
+        b.prefs.margin_notes = Side::Right;
+        b.prefs.text_width = 1;
+        b.status = None;
+        draw(&mut b);
+        b
+    }
+
+    fn draw(b: &mut Browser) -> Buffer {
+        let mut term = Terminal::new(TestBackend::new(120, 24)).expect("test terminal");
+        b.reader.layout = Some(b.prefs.layout_key(b.reader_width(120)));
+        term.draw(|f| b.render(f)).expect("draw");
+        term.backend().buffer().clone()
+    }
+
+    fn row(buf: &Buffer, y: u16) -> String {
+        (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    fn press(b: &mut Browser, code: KeyCode) -> bool {
+        b.on_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn press_with(b: &mut Browser, code: KeyCode, modifiers: KeyModifiers) -> bool {
+        b.on_key(KeyEvent::new(code, modifiers))
+    }
+
+    fn type_text(b: &mut Browser, text: &str) {
+        for c in text.chars() {
+            press(b, if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) });
+        }
+    }
+
+    fn entry<'a>(b: &'a Browser) -> &'a NoteEntry {
+        match &b.overlay {
+            Some(Overlay::Note(e)) => e,
+            _ => panic!("no note being written"),
+        }
+    }
+
+    #[test]
+    fn m_writes_a_note_on_the_line_chosen() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        b.reader.scroll = 3;
+        press(&mut b, KeyCode::Char('M'));
+        // The first line on screen with words, past the blank ones.
+        assert_eq!(entry(&b).anchor, Anchor::new(5, 0));
+        press(&mut b, KeyCode::Up);
+        assert_eq!(entry(&b).anchor, Anchor::new(2, 0), "over the blank lines, scrolling");
+        assert_eq!(b.reader.scroll, 2);
+        press(&mut b, KeyCode::Down);
+        press(&mut b, KeyCode::Down);
+        assert_eq!(entry(&b).anchor, Anchor::new(6, 0));
+        // w and s are typed, Enter only chooses the line, and the arrows then move the cursor.
+        type_text(&mut b, "was\n");
+        press(&mut b, KeyCode::Up);
+        assert_eq!(entry(&b).anchor, Anchor::new(6, 0));
+        assert_eq!(entry(&b).editor.pages(), ["was"]);
+        let buf = draw(&mut b);
+        assert_eq!(row(&buf, b.body_top + 6 - 2)[90..].trim_end(), "was", "beside its line");
+        assert_eq!(row(&buf, 23).trim_end(), " Ctrl+S save  Esc cancel  PgDn new page", "the reader's keys are gone");
+        press_with(&mut b, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert!(b.overlay.is_none());
+        assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("Note saved"));
+        assert_eq!(b.notes.len(), 1);
+        assert_eq!((b.notes[0].place.anchor, b.notes[0].pages.clone()), (Anchor::new(6, 0), vec!["was".to_string()]));
+        // Saved to the file, and shown beside its line.
+        assert_eq!(crate::marginalia::load(), b.notes);
+        let buf = draw(&mut b);
+        assert_eq!(row(&buf, b.body_top + 6 - 2)[90..].trim_end(), "was");
+    }
+
+    #[test]
+    fn alt_m_saves_and_an_empty_note_just_closes() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        press(&mut b, KeyCode::Char('M'));
+        press(&mut b, KeyCode::Enter);
+        press_with(&mut b, KeyCode::Char('m'), KeyModifiers::ALT);
+        assert!(b.overlay.is_none() && b.notes.is_empty() && b.status.is_none());
+        press(&mut b, KeyCode::Char('M'));
+        type_text(&mut b, "Mm");
+        press_with(&mut b, KeyCode::Char('m'), KeyModifiers::ALT);
+        assert_eq!(b.notes.len(), 1);
+        assert_eq!(b.notes[0].pages, ["Mm"], "m and M are typed");
+    }
+
+    #[test]
+    fn esc_asks_before_discarding_changes() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        // Nothing typed: Esc just closes.
+        press(&mut b, KeyCode::Char('M'));
+        press(&mut b, KeyCode::Esc);
+        assert!(b.overlay.is_none());
+        press(&mut b, KeyCode::Char('M'));
+        type_text(&mut b, "draft");
+        press(&mut b, KeyCode::Esc);
+        assert_eq!(entry(&b).asking, Some(false));
+        assert!(row(&draw(&mut b), 23).contains("Discard changes?  y discard  n keep editing"));
+        // n, or Esc, goes back to writing; other keys wait for an answer.
+        press(&mut b, KeyCode::Char('x'));
+        press(&mut b, KeyCode::Char('n'));
+        assert_eq!(entry(&b).asking, None);
+        assert_eq!(entry(&b).editor.pages(), ["draft"]);
+        press(&mut b, KeyCode::Esc);
+        press(&mut b, KeyCode::Esc);
+        assert_eq!(entry(&b).asking, None);
+        // Asked again, y discards.
+        press(&mut b, KeyCode::Esc);
+        press(&mut b, KeyCode::Char('y'));
+        assert!(b.overlay.is_none() && b.notes.is_empty());
+    }
+
+    #[test]
+    fn ctrl_c_quits_without_saving_the_note() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        press(&mut b, KeyCode::Char('M'));
+        assert!(press_with(&mut b, KeyCode::Char('c'), KeyModifiers::CONTROL), "nothing typed: quits");
+        b.overlay = None;
+        press(&mut b, KeyCode::Char('M'));
+        type_text(&mut b, "draft");
+        assert!(!press_with(&mut b, KeyCode::Char('c'), KeyModifiers::CONTROL), "asks first");
+        assert_eq!(entry(&b).asking, Some(true));
+        assert!(!press(&mut b, KeyCode::Char('n')));
+        press_with(&mut b, KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(press(&mut b, KeyCode::Char('y')), "yes quits");
+        assert!(b.notes.is_empty() && crate::marginalia::load().is_empty(), "and nothing was saved");
+        assert_eq!(crate::settings::Settings::load().get("last_place.book"), Some("ANTHEM"), "but the place was");
+    }
+
+    #[test]
+    fn a_note_that_cant_be_saved_stays_open() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        // A folder where the file should be can't be replaced.
+        let path = config_dir().expect("config folder").join("marginalia.toml");
+        std::fs::create_dir_all(&path).expect("folder");
+        press(&mut b, KeyCode::Char('M'));
+        type_text(&mut b, "kept");
+        press_with(&mut b, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert_eq!(entry(&b).editor.pages(), ["kept"]);
+        assert!(b.notes.is_empty());
+        assert!(b.status.as_ref().is_some_and(|s| s.error && s.text.starts_with("Couldn't save the note")));
+        assert!(row(&draw(&mut b), 23).contains("Couldn't save the note"));
+    }
+
+    #[test]
+    fn m_does_nothing_with_notes_off_and_says_why_when_hidden() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        b.prefs.margin_notes = Side::Off;
+        press(&mut b, KeyCode::Char('M'));
+        assert!(b.overlay.is_none() && b.status.is_none());
+        b.prefs.margin_notes = Side::Left;
+        b.prefs.text_width = 2;
+        draw(&mut b);
+        press(&mut b, KeyCode::Char('M'));
+        assert!(b.overlay.is_none());
+        assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("Margin notes need a window 132 columns wide"));
+        // In a chapter with no text, nothing.
+        b.prefs.text_width = 1;
+        b.reader.lines.clear();
+        press(&mut b, KeyCode::Char('M'));
+        assert!(b.overlay.is_none());
+    }
+
+    /// The footer's keys can be clicked, Ctrl+S too, and a click in the box moves the cursor; the
+    /// wheel does nothing while the box is open.
+    #[test]
+    fn the_mouse_in_the_box_and_footer() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        press(&mut b, KeyCode::Char('M'));
+        type_text(&mut b, "one two");
+        let scroll = b.reader.scroll;
+        b.move_by(3);
+        assert_eq!(b.reader.scroll, scroll);
+        draw(&mut b);
+        let area = entry(&b).area;
+        b.click(area.x + 3, area.y);
+        type_text(&mut b, "!");
+        assert_eq!(entry(&b).editor.pages(), ["one! two"]);
+        let buf = draw(&mut b);
+        let x = row(&buf, 23).find("Ctrl+S").expect("Ctrl+S in the footer") as u16;
+        b.click(x, 23);
+        assert!(b.overlay.is_none());
+        assert_eq!(b.notes[0].pages, ["one! two"]);
+    }
+}
