@@ -23,7 +23,7 @@ impl Browser<'_> {
     /// writes a new note.
     pub(super) fn note_key(&mut self) {
         if self.notes_side().is_some() && !self.notes_on_screen().is_empty() {
-            self.overlay = Some(Overlay::NotePicker { sel: 0, deleting: false });
+            self.overlay = Some(Overlay::NotePicker { sel: 0, deleting: None });
         } else {
             self.new_note();
         }
@@ -40,24 +40,20 @@ impl Browser<'_> {
     }
 
     /// Keys in the picker, besides moving the highlight (`move_by`).
-    pub(super) fn on_note_picker_key(&mut self, k: &KeyEvent, sel: usize, deleting: bool) {
-        let note = self.picked_note(sel);
-        if deleting {
+    pub(super) fn on_note_picker_key(&mut self, k: &KeyEvent, sel: usize, deleting: Option<usize>) {
+        if let Some(i) = deleting {
             match k.code {
                 // Closes the picker, unless the note couldn't be deleted.
-                KeyCode::Char('y' | 'Y') => {
-                    if let Some(i) = note {
-                        self.delete_note(i);
-                    }
-                }
+                KeyCode::Char('y' | 'Y') => self.delete_note(i),
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => {}
                 _ => return,
             }
             if let Some(Overlay::NotePicker { deleting, .. }) = &mut self.overlay {
-                *deleting = false;
+                *deleting = None;
             }
             return;
         }
+        let note = self.picked_note(sel);
         let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         if k.code == KeyCode::Enter || directions(k).right {
             match note {
@@ -74,8 +70,8 @@ impl Browser<'_> {
                 self.note_pages.insert(i, page);
             }
         } else if k.code == KeyCode::Delete {
-            if let (Some(_), Some(Overlay::NotePicker { deleting, .. })) = (note, &mut self.overlay) {
-                *deleting = true;
+            if let (Some(i), Some(Overlay::NotePicker { deleting, .. })) = (note, &mut self.overlay) {
+                *deleting = Some(i);
             }
         } else if closes(k) || (plain && k.code == KeyCode::Char('M')) {
             self.overlay = None;
@@ -90,9 +86,11 @@ impl Browser<'_> {
         let boxes = self.notes_on_screen();
         let sel = sel.min(boxes.len());
         let buf = f.buffer_mut();
+        // While the footer asks, only y and n answer: nothing can be clicked but them.
+        let asking = deleting.is_some();
         for (k, b) in boxes.iter().enumerate() {
             let lines = self.note_lines(b);
-            if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
+            if let (Some(first), Some(last), false) = (lines.first(), lines.last(), asking) {
                 self.clicks
                     .add(Rect::new(x, column.y + first.0, NOTE_WIDTH, last.0 - first.0 + 1).intersection(buf.area), Target::Note(b.note));
             }
@@ -115,18 +113,21 @@ impl Browser<'_> {
         let buf = f.buffer_mut();
         buf.set_style(new_note, style);
         buf.set_stringn(new_note.x, new_note.y, NEW_NOTE, usize::from(new_note.width), style);
-        self.clicks.add(new_note, Target::NewNote);
+        if !asking {
+            self.clicks.add(new_note, Target::NewNote);
+        }
         // The footer, over the dimmed one: what went wrong, the question, or the keys.
         let (text, style) = match &self.status {
             Some(status) => (format!(" {}", status.text), if status.error { theme.error } else { theme.footer }),
-            None if deleting => (DELETE.to_string(), theme.footer),
+            None if asking => (DELETE.to_string(), theme.footer),
             None => {
-                let keys: &[&str] = if sel < boxes.len() {
-                    &["↑↓ choose", "Enter edit", "+/- page", "Del delete", "Esc close"]
-                } else {
-                    &["↑↓ choose", "Enter new note", "Esc close"]
+                let keys: Vec<&str> = match boxes.get(sel) {
+                    // +/- only for a note with pages to turn.
+                    Some(b) if self.notes[b.note].pages.len() > 1 => vec!["↑↓ choose", "Enter edit", "+/- page", "Del delete", "Esc close"],
+                    Some(_) => vec!["↑↓ choose", "Enter edit", "Del delete", "Esc close"],
+                    None => vec!["↑↓ choose", "Enter new note", "Esc close"],
                 };
-                (fit_hints(keys, usize::from(footer.width)), theme.footer)
+                (fit_hints(&keys, usize::from(footer.width)), theme.footer)
             }
         };
         f.render_widget(Clear, footer);
@@ -196,7 +197,7 @@ mod tests {
 
     fn picked(b: &Browser) -> Option<(usize, bool)> {
         match b.overlay {
-            Some(Overlay::NotePicker { sel, deleting }) => Some((sel, deleting)),
+            Some(Overlay::NotePicker { sel, deleting }) => Some((sel, deleting.is_some())),
             _ => None,
         }
     }
@@ -212,8 +213,11 @@ mod tests {
         press(&mut b, KeyCode::Char('M'));
         assert_eq!(picked(&b), Some((0, false)), "the top note");
         let buf = draw(&mut b, 120);
-        assert_eq!(text(&buf, 23), "↑↓ choose  Enter edit  +/- page  Del delete  Esc close");
+        assert_eq!(text(&buf, 23), "↑↓ choose  Enter edit  Del delete  Esc close", "no pages to turn");
         assert_eq!(text(&buf, b.body_top + 19), "New note");
+        press(&mut b, KeyCode::Down);
+        assert_eq!(text(&draw(&mut b, 120), 23), "↑↓ choose  Enter edit  +/- page  Del delete  Esc close");
+        press(&mut b, KeyCode::Up);
         // Down to New note and no further, back up, and w and s move it too.
         for (code, sel) in [(KeyCode::Down, 1), (KeyCode::Char('s'), 2), (KeyCode::Down, 2), (KeyCode::Up, 1), (KeyCode::Char('w'), 0)] {
             press(&mut b, code);
@@ -354,11 +358,58 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_closes_when_notes_are_hidden() {
+    fn the_picker_closes_when_notes_are_hidden_or_off_screen() {
         let title = Title::empty();
         let mut b = reading(&title);
         press(&mut b, KeyCode::Char('M'));
         draw(&mut b, 115);
         assert!(b.overlay.is_none());
+        // Text moved by a resize: asking about a note no longer on screen stops, and with none
+        // left on screen the picker closes.
+        draw(&mut b, 120);
+        press(&mut b, KeyCode::Char('M'));
+        press(&mut b, KeyCode::Delete);
+        b.reader.scroll = 3;
+        draw(&mut b, 120);
+        assert_eq!(picked(&b), Some((0, false)));
+        b.reader.scroll = 14;
+        draw(&mut b, 120);
+        assert!(b.overlay.is_none());
+        assert_eq!(b.notes.len(), 2);
+    }
+
+    #[test]
+    fn while_asking_clicks_do_nothing_and_the_wheel_moves_one() {
+        use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
+        let title = Title::empty();
+        let mut b = reading(&title);
+        press(&mut b, KeyCode::Char('M'));
+        draw(&mut b, 120);
+        let wheel = |b: &mut Browser, kind| b.on_mouse(MouseEvent { kind, column: 90, row: 5, modifiers: KeyModifiers::NONE });
+        wheel(&mut b, MouseEventKind::ScrollDown);
+        assert_eq!(picked(&b), Some((1, false)), "the second note, not New note");
+        wheel(&mut b, MouseEventKind::ScrollUp);
+        assert_eq!(picked(&b), Some((0, false)));
+        press(&mut b, KeyCode::Delete);
+        draw(&mut b, 120);
+        for (x, y) in [(90, b.body_top + 2), (90, b.body_top + 12), (90, b.body_top + 19)] {
+            b.click(x, y);
+            assert_eq!(picked(&b), Some((0, true)), "{x}, {y}");
+        }
+        wheel(&mut b, MouseEventKind::ScrollDown);
+        assert_eq!(picked(&b), Some((0, true)));
+    }
+
+    #[test]
+    fn the_page_shown_is_one_the_note_still_has() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        b.note_pages.insert(1, 1);
+        b.edit_note(1);
+        ctrl(&mut b, 'x');
+        press(&mut b, KeyCode::Char('y'));
+        ctrl(&mut b, 's');
+        assert_eq!(b.notes[1].pages, ["second"]);
+        assert_eq!(b.note_pages.get(&1), Some(&0));
     }
 }

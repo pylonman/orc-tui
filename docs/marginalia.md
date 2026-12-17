@@ -36,7 +36,8 @@ file and drawn in the margin next to the place they belong to.
     window 136 columns wide", or "Margin notes don't show at Full text width". `+`, `-` and `=` do
     nothing.
   - Choosing Left or Right in the Options menu is allowed, with the same message in the footer.
-  - If the window gets too narrow while the picker is open, the picker closes. If a note is being
+  - If the window gets too narrow while the picker is open, the picker closes (as it does when a
+    resize moves every note off screen). If a note is being
     written, the entry box stays open, drawn over the edge of the text if it has to be, so a resize
     never loses what you typed.
 

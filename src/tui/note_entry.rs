@@ -261,6 +261,11 @@ impl Browser<'_> {
                 Ok(()) => {
                     self.overlay = None;
                     self.status = Some(Status::info("Note saved"));
+                    // Beside the text, the page shown is one it still has.
+                    let last = self.notes[i].pages.len() - 1;
+                    if let Some(page) = self.note_pages.get_mut(&i) {
+                        *page = (*page).min(last);
+                    }
                 }
                 Err(err) => {
                     self.notes[i].pages = old;

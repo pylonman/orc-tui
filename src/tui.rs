@@ -87,9 +87,9 @@ enum Overlay {
     DataLost { why: String },
     /// A margin note being written or changed, over the reader.
     Note(Box<note_entry::NoteEntry>),
-    /// The note picker: the highlighted entry (the notes on screen, then New note), and whether the
-    /// footer asks before deleting the highlighted note.
-    NotePicker { sel: usize, deleting: bool },
+    /// The note picker: the highlighted entry (the notes on screen, then New note), and the note
+    /// (in `Browser::notes`) the footer asks about deleting, if it does.
+    NotePicker { sel: usize, deleting: Option<usize> },
 }
 
 /// A message shown in the footer in place of the key hints until the next key press.
@@ -346,9 +346,15 @@ impl<'a> Browser<'a> {
                 }
             }
         }
-        // The note picker closes when the notes it picks from are hidden.
-        if matches!(self.overlay, Some(Overlay::NotePicker { .. })) && self.notes_side().is_none() {
-            self.overlay = None;
+        // The note picker closes when a resize hides the notes or moves them all off screen, and
+        // stops asking about deleting a note moved off.
+        if let Some(Overlay::NotePicker { deleting, .. }) = self.overlay {
+            let on_screen: Vec<usize> = self.notes_on_screen().iter().map(|b| b.note).collect();
+            if self.notes_side().is_none() || on_screen.is_empty() {
+                self.overlay = None;
+            } else if deleting.is_some_and(|i| !on_screen.contains(&i)) {
+                self.overlay = Some(Overlay::NotePicker { sel: 0, deleting: None });
+            }
         }
         // Only an open window can be clicked, not the screen behind it.
         if self.overlay.is_some() {

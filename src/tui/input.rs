@@ -69,7 +69,7 @@ impl Browser<'_> {
                 return;
             }
             // The notes on screen, then New note.
-            Some(Overlay::NotePicker { deleting: true, .. }) => return,
+            Some(Overlay::NotePicker { deleting: Some(_), .. }) => return,
             Some(Overlay::NotePicker { .. }) => {
                 let count = self.picker_len();
                 if let Some(Overlay::NotePicker { sel, .. }) = &mut self.overlay {
@@ -122,8 +122,8 @@ impl Browser<'_> {
             return self.on_data_folder_key(k);
         }
         // While the note picker asks before deleting, only y and n answer.
-        if let Some(Overlay::NotePicker { sel, deleting: true }) = self.overlay {
-            return self.on_note_picker_key(&k, sel, true);
+        if let Some(Overlay::NotePicker { sel, deleting: Some(i) }) = self.overlay {
+            return self.on_note_picker_key(&k, sel, Some(i));
         }
         let Directions { up, down, .. } = directions(&k);
         if up {

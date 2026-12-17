@@ -188,8 +188,11 @@ impl Browser<'_> {
             b.mouse.chorded = true;
         };
         match m.kind {
-            MouseEventKind::ScrollUp => self.move_by(-3),
-            MouseEventKind::ScrollDown => self.move_by(3),
+            // The note picker has a few entries, so the wheel moves one at a time.
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let notch = if matches!(self.overlay, Some(Overlay::NotePicker { .. })) { 1 } else { 3 };
+                self.move_by(if m.kind == MouseEventKind::ScrollUp { -notch } else { notch });
+            }
             MouseEventKind::Down(MouseButton::Left) if self.mouse.right => page(self, KeyCode::PageUp),
             MouseEventKind::Down(MouseButton::Right) if self.mouse.left => page(self, KeyCode::PageDown),
             MouseEventKind::Down(MouseButton::Left) => {
