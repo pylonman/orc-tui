@@ -1,8 +1,8 @@
 # Margin notes (marginalia): plan
 
-Status: agreed plan. Parts 1 and 2 (showing notes, writing a new note) are built; the rest isn't
-yet. Until part 3, `M` always writes a new note. Last reviewed 2026-12-17. Some of the behavior will need
-trying out; see [To settle by trying it](#to-settle-by-trying-it).
+Status: agreed plan. Parts 1 to 3 (showing notes, writing a new note, room for each note) are
+built; the rest isn't yet. Until part 4, `M` always writes a new note. Last reviewed 2026-12-17.
+Some of the behavior will need trying out; see [To settle by trying it](#to-settle-by-trying-it).
 
 Margin notes are short notes you write beside the text while reading. They're kept in their own
 file and drawn in the margin next to the place they belong to.
@@ -13,19 +13,19 @@ file and drawn in the margin next to the place they belong to.
   setting for the whole app, saved in `settings.toml` and changed in the Options menu.
 - **Off means off:** `m`, `M`, `+`, `-` and `=` do nothing, and the footer doesn't mention them.
 - **Full text width never shows notes.** Notes need a fixed width beside the text.
-- **Note width:** 24 columns whatever the text width, so a page of a note holds the same text at
+- **Note width:** 28 columns whatever the text width, so a page of a note holds the same text at
   any size. With a 4-column gap between them, and the 2 columns the reader already keeps at each
-  outer edge (where the ★ and the ruler go), notes need the text width plus 32 columns:
+  outer edge (where the ★ and the ruler go), notes need the text width plus 36 columns:
 
   | Text width   | Window width needed |
   | ------------ | ------------------- |
-  | Narrow (60)  | 92                  |
-  | Medium (80)  | 112                 |
-  | Wide (100)   | 132                 |
+  | Narrow (60)  | 96                  |
+  | Medium (80)  | 116                 |
+  | Wide (100)   | 136                 |
 
   There's no height rule: the smallest window (75×24) already has 20 rows for the text.
 - **Position:** the text and the notes are centered together as one block, so notes move the text
-  14 columns to one side. The library and chapter list move with it, leaving the margin beside them
+  16 columns to one side. The library and chapter list move with it, leaving the margin beside them
   empty, so the column is in the same place on every screen. The title in the title bar is centered
   on the column on every screen too.
 - **When there's no room** (the window too narrow, or the text width at Full): notes are hidden, and
@@ -33,7 +33,7 @@ file and drawn in the margin next to the place they belong to.
   changes it. While notes are hidden:
   - Every screen is centered as if notes were Off.
   - `m` still opens the notes list. `M` opens nothing, and the footer says why: "Margin notes need a
-    window 132 columns wide", or "Margin notes don't show at Full text width". `+`, `-` and `=` do
+    window 136 columns wide", or "Margin notes don't show at Full text width". `+`, `-` and `=` do
     nothing.
   - Choosing Left or Right in the Options menu is allowed, with the same message in the footer.
   - If the window gets too narrow while the picker is open, the picker closes. If a note is being
@@ -49,14 +49,21 @@ file and drawn in the margin next to the place they belong to.
 
 ### Notes close together
 
+- **Each note takes a full box:** 8 lines and the page-number row, 9 rows whatever its text, with
+  at least one blank row before the next note. Most notes are more than a line or two, and this
+  keeps the margin even and gives every note room to grow.
 - A note starts beside its line. If the note above is in the way, it moves down until there's
-  at least one blank row between them. Notes are never combined.
+  at least one blank row between their boxes. Notes are never combined.
 - Having a lot to say about one place is what pages are for: add a page to the note that's there
   rather than another note beside it. Moving notes down is still needed, because two notes that are
   well apart at one text width or line spacing can be close together at another.
-- A note takes the room of its longest page, so turning pages doesn't move the notes below it.
-- A note counts as on screen while any of its rows are, even if its own line has scrolled off. That's
-  what `+`/`-`, the picker and the notes list go by.
+- Since every note takes the same room, turning pages or editing a note never moves the notes below
+  it.
+- The full box is only for spacing. Everything else goes by the rows a note's text takes: its
+  longest page, plus the page-number row if it has more than one. A note counts as on screen while
+  any of those rows are, even if its own line has scrolled off; that's what `+`/`-`, the picker and
+  the notes list go by. Clicks land on a note only on those rows too, so the empty part of its box
+  is just margin.
 - Notes scroll with the text, partly off the screen at the top and bottom if need be. Their places
   are worked out once for the whole chapter, so they don't shift while scrolling.
 
@@ -113,12 +120,21 @@ on it in the notes list.
 
 ## Writing a new note
 
-1. The text is dimmed and the note's line is highlighted, starting with the first line of text on
-   screen. The empty entry box is in the margin beside it, moved up if it would run off the bottom.
-2. `↑`/`↓` move the line (over blank lines, and scrolling at the edges of the screen). Only the arrow
+1. The text is dimmed and the note's line is highlighted, starting with the first line on screen
+   where a new note fits. The empty entry box is in the margin beside it, moved up if it would run
+   off the bottom.
+2. `↑`/`↓` move the line (over blank lines and lines where a note doesn't fit, scrolling at the
+   edges of the screen). Only the arrow
    keys do: `w` and `s` are typed, so a note can start with them.
 3. Typing, or `Enter`, fixes the line. From then on `↑`/`↓` move the cursor in the box. This first
    `Enter` doesn't add a line to the note.
+
+**Where a new note fits:** on a line with text, where its box, with a blank row above and below it,
+doesn't overlap the box of a note already there. A new note can't be squeezed in between notes or
+just under one; that's what pages are for. If no line on screen fits, the line starts on the
+nearest one that does, above or below, counted from the edge of the screen (the fewest lines to
+scroll), and the text scrolls to it. If none in the chapter fits,
+`M` does nothing and the footer says "No room for another note in this chapter".
 
 In a chapter with no text, `M` does nothing.
 
@@ -132,7 +148,7 @@ highlighted in the text too, so you can see where it belongs.
 | -------------------- | ------------ |
 | `↑` / `↓` (`w` / `s`) | Move the highlight to the previous or next note on screen. It doesn't wrap. |
 | `↓` past the last note | Highlights **New note**, the last entry. |
-| `Enter` / `→` (`d`)  | Edit the highlighted note. On **New note**: write a new note, as when no notes are on screen. |
+| `Enter` / `→` (`d`)  | Edit the highlighted note. On **New note**: write a new note, as when no notes are on screen; with no room in the chapter, the picker closes and the footer says so. |
 | `+` `-` `=`          | Turn the highlighted note's pages, to read it before choosing. |
 | `Esc` / `M`          | Close the picker. |
 
@@ -184,7 +200,7 @@ cross-platform defaults (macOS `Option`/`Alt` types Unicode characters unless co
 ## Building it
 
 The existing text box (`src/tui/widgets.rs`) holds one line. Notes need a new multi-line box with
-word wrap at 24 columns and 8-line pages.
+word wrap at 28 columns and 8-line pages.
 
 Things in today's code to allow for:
 
@@ -197,16 +213,18 @@ Things in today's code to allow for:
 - **`pages`** is the first array in any of the app's files, so reading it is new code. Commas, brackets
   and `#` inside the quotes belong to the note.
 
-Five pull requests, each usable on its own. Each one that adds keys also adds them to the help.
+Six pull requests, each usable on its own. Each one that adds keys also adds them to the help.
 
 1. **Showing notes:** the file, the Off/Left/Right option, the column position on every screen,
    drawing notes beside the text, and turning pages. Tried out with a notes file written by hand.
 2. **Writing a new note:** the entry box, choosing the line, saving and discarding.
-3. **Changing notes:** the picker, editing, deleting by emptying, and clicking notes.
-4. **The notes list**, and the help rearranged into four pages: "Navigation & reading", "Bookmarks &
+3. **Room for each note:** notes 28 columns wide, each taking a full box, and new notes placed only
+   where they fit.
+4. **Changing notes:** the picker, editing, deleting by emptying, and clicking notes.
+5. **The notes list**, and the help rearranged into four pages: "Navigation & reading", "Bookmarks &
    notes" (with the entry box's keys), "Find & options" and "Mouse & text boxes". The second page
    already scrolls in a 24-row window, so notes don't go on the end of it.
-5. **README, screenshot and GIF** (below), once the behavior has settled.
+6. **README, screenshot and GIF** (below), once the behavior has settled.
 
 ### README, screenshot and GIF
 
@@ -218,8 +236,9 @@ Five pull requests, each usable on its own. Each one that adds keys also adds th
   - Project Gutenberg lists *Anthem* as in the public domain in the US. Before recording, compare the
     page with their text, and show a page of the story itself, not an introduction or other matter
     added to the CD's edition. Say under the GIF what the page is from.
-  - The recording is about 115 columns wide, enough for notes at Medium text width (112) but not
-    Wide. The demo's settings need `text_width` set to Medium and notes turned on, and the demo folder
+  - Notes at Medium text width need a window 116 columns wide. The recording (`Set Width 1200`)
+    is only about 115, so it needs to be made a little wider, and the column count checked before
+    recording. Wide text width won't fit. The demo's settings need `text_width` set to Medium and notes turned on, and the demo folder
     needs a sample `marginalia.toml`.
 - **Screenshot:** record it again with the GIF. Both predate the new title bar and the centered
   library and chapter list.
@@ -230,6 +249,7 @@ Five pull requests, each usable on its own. Each one that adds keys also adds th
 These are starting points, expected to change once they're in use:
 
 - The gap between notes (one blank row), and whether notes need a border or rule to stand apart.
+- Whether a full box for every note leaves the margin too sparse, and the 28-column width.
 - The size of a page (8 lines) and the note's color.
 - Where a new note's line starts (the first line on screen, or nearer the middle).
 - Where **New note** is drawn in the picker (first try: the bottom row of the margin).

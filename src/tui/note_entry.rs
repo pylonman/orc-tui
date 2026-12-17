@@ -11,14 +11,14 @@ use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::widgets::Clear;
 use super::{Browser, Overlay, Status};
 use super::mouse::{hint_keys, Target};
-use super::note_editor::{NoteEditor, PAGE_LINES};
-use super::notes::{Side, NOTE_WIDTH};
+use super::note_editor::NoteEditor;
+use super::notes::{NoteBox, Side, BOX_ROWS, NOTE_PITCH, NOTE_WIDTH};
 use super::theme::Theme;
 use super::widgets::{fit_hints, put_line, types_char};
 
 /// The rows the box takes: a full page and the page number, whatever is in it, so it doesn't
 /// grow as you type.
-const BOX_ROWS: u16 = PAGE_LINES as u16 + 1;
+const BOX_HEIGHT: u16 = BOX_ROWS as u16;
 
 /// The footer's question when changes would be lost.
 const DISCARD: &str = " Discard changes?  y discard  n keep editing";
@@ -43,8 +43,16 @@ impl Browser<'_> {
         self.reader.lines.get(i).is_some_and(|l| l.anchor.is_some())
     }
 
-    /// The `M` key while reading: opens the box for a new note, its line the first on screen with
-    /// words. Does nothing with notes off or no text, and says why if notes are hidden.
+    /// Whether a new note fits on line `i`: a line with words, where its box, with a blank row above
+    /// and below, doesn't overlap the box of a note already in `boxes`. Then the notes already there
+    /// stay where they are.
+    fn note_fits(&self, i: usize, boxes: &[NoteBox]) -> bool {
+        self.has_words(i) && boxes.iter().all(|b| i + NOTE_PITCH <= b.top || i >= b.top + NOTE_PITCH)
+    }
+
+    /// The `M` key while reading: opens the box for a new note, its line the first on screen where
+    /// one fits, or else the nearest off screen, counted from the screen's edges. Does nothing with
+    /// notes off or no text, and says why if notes are hidden or there's no room in the chapter.
     pub(super) fn new_note(&mut self) {
         if self.prefs.margin_notes == Side::Off || self.reader.lines.is_empty() {
             return;
@@ -53,10 +61,20 @@ impl Browser<'_> {
             self.status = Some(Status::info(why));
             return;
         }
-        let scroll = self.reader.scroll;
-        let Some(line) =
-            (scroll..self.reader.lines.len()).find(|&i| self.has_words(i)).or_else(|| (0..scroll).rev().find(|&i| self.has_words(i)))
-        else {
+        let boxes = self.note_boxes();
+        let fits = |i: usize| self.note_fits(i, &boxes);
+        let (scroll, len) = (self.reader.scroll, self.reader.lines.len());
+        let bottom = (scroll + self.body_height).min(len);
+        let line = (scroll..bottom).find(|&i| fits(i)).or_else(|| {
+            let above = (0..scroll).rev().find(|&i| fits(i));
+            let below = (bottom..len).find(|&i| fits(i));
+            match (above, below) {
+                (Some(a), Some(b)) => Some(if scroll - a < b + 1 - bottom { a } else { b }),
+                (a, b) => b.or(a),
+            }
+        });
+        let Some(line) = line else {
+            self.status = Some(Status::info("No room for another note in this chapter"));
             return;
         };
         let anchor = self.reader.lines[line].anchor.unwrap_or_default();
@@ -82,14 +100,15 @@ impl Browser<'_> {
         }
     }
 
-    /// Moves the note's line to the next or previous line with words.
+    /// Moves the note's line to the next or previous line where a new note fits.
     fn move_note_line(&mut self, down: bool) {
         let Some(Overlay::Note(e)) = &self.overlay else { return };
         let line = self.line_of(e.anchor);
+        let boxes = self.note_boxes();
         let next = if down {
-            (line + 1..self.reader.lines.len()).find(|&i| self.has_words(i))
+            (line + 1..self.reader.lines.len()).find(|&i| self.note_fits(i, &boxes))
         } else {
-            (0..line).rev().find(|&i| self.has_words(i))
+            (0..line).rev().find(|&i| self.note_fits(i, &boxes))
         };
         let Some(next) = next else { return };
         let anchor = self.reader.lines[next].anchor.unwrap_or_default();
@@ -207,8 +226,8 @@ impl Browser<'_> {
             _ => i32::from(column.right()) + 4,
         };
         let x = x.clamp(1, (i32::from(area.width) - i32::from(NOTE_WIDTH) - 1).max(1));
-        let top = row.min(height.saturating_sub(BOX_ROWS));
-        let rect = Rect::new(u16::try_from(x).unwrap_or(0), column.y + top, NOTE_WIDTH, BOX_ROWS.min(height)).intersection(area);
+        let top = row.min(height.saturating_sub(BOX_HEIGHT));
+        let rect = Rect::new(u16::try_from(x).unwrap_or(0), column.y + top, NOTE_WIDTH, BOX_HEIGHT.min(height)).intersection(area);
         f.render_widget(Clear, rect);
         let buf = f.buffer_mut();
         buf.set_style(rect, theme.popup);
@@ -349,7 +368,7 @@ mod tests {
         assert_eq!(entry(&b).anchor, Anchor::new(6, 0));
         assert_eq!(entry(&b).editor.pages(), ["was"]);
         let buf = draw(&mut b);
-        assert_eq!(row(&buf, b.body_top + 6 - 2)[90..].trim_end(), "was", "beside its line");
+        assert_eq!(row(&buf, b.body_top + 6 - 2)[88..].trim_end(), "was", "beside its line");
         assert_eq!(row(&buf, 23).trim_end(), " Ctrl+S save  Esc cancel  PgDn new page", "the reader's keys are gone");
         press_with(&mut b, KeyCode::Char('s'), KeyModifiers::CONTROL);
         assert!(b.overlay.is_none());
@@ -359,7 +378,7 @@ mod tests {
         // Saved to the file, and shown beside its line.
         assert_eq!(crate::marginalia::load(), b.notes);
         let buf = draw(&mut b);
-        assert_eq!(row(&buf, b.body_top + 6 - 2)[90..].trim_end(), "was");
+        assert_eq!(row(&buf, b.body_top + 6 - 2)[88..].trim_end(), "was");
     }
 
     #[test]
@@ -401,6 +420,47 @@ mod tests {
         let (scroll, height) = (b.reader.scroll, b.body_height);
         assert!(height < 25, "the window has to shrink past the line");
         assert!(scroll > 0 && (scroll..scroll + height).contains(&25), "line 25 in {scroll}..{}", scroll + height);
+    }
+
+    /// A saved one-line note on line `i`.
+    fn saved(i: usize) -> Note {
+        Note {
+            place: Place { book: "ANTHEM".into(), topic: 1, anchor: Anchor::new(i, 0) },
+            excerpt: String::new(),
+            pages: vec!["n".into()],
+        }
+    }
+
+    #[test]
+    fn a_new_note_goes_only_where_its_box_fits() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        assert_eq!(b.body_height, 20);
+        // Each note takes 9 rows and a blank one: with notes on 10 and 30, a new one fits on 0
+        // (just above the first), 20 (between them) or from 40 on.
+        b.notes = vec![saved(10), saved(30)];
+        press(&mut b, KeyCode::Char('M'));
+        assert_eq!(entry(&b).anchor, Anchor::new(0, 0));
+        let mut lines = Vec::new();
+        for code in [KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Up, KeyCode::Up] {
+            press(&mut b, code);
+            lines.push(entry(&b).anchor.paragraph);
+        }
+        assert_eq!(lines, [20, 40, 41, 40, 20]);
+        press(&mut b, KeyCode::Esc);
+        // None fits on screen (25 to 44): the nearest off it, counted from its edges, so 55 (11
+        // below the bottom) rather than 5 (20 above the top).
+        b.notes = [15, 25, 35, 45].map(saved).to_vec();
+        b.reader.scroll = 25;
+        press(&mut b, KeyCode::Char('M'));
+        assert_eq!(entry(&b).anchor, Anchor::new(55, 0));
+        assert_eq!(b.reader.scroll, 36, "scrolled to it");
+        press(&mut b, KeyCode::Esc);
+        // No room anywhere in the chapter.
+        b.notes = [0, 10, 20, 30, 40, 50].map(saved).to_vec();
+        press(&mut b, KeyCode::Char('M'));
+        assert!(b.overlay.is_none());
+        assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("No room for another note in this chapter"));
     }
 
     #[test]
@@ -491,7 +551,7 @@ mod tests {
         draw(&mut b);
         press(&mut b, KeyCode::Char('M'));
         assert!(b.overlay.is_none());
-        assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("Margin notes need a window 132 columns wide"));
+        assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("Margin notes need a window 136 columns wide"));
         // In a chapter with no text, nothing.
         b.prefs.text_width = 1;
         b.reader.lines.clear();

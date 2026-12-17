@@ -328,21 +328,21 @@ mod tests {
         assert_eq!(wrap("", 4), [""]);
         // Wide characters take two columns.
         assert_eq!(wrap("日本語の", 5), ["日本", "語の"]);
-        assert_eq!(page_lines("one two three four five six seven eight  \n"), ["one two three four five", "six seven eight"]);
+        assert_eq!(page_lines("one two three four five six seven eight  \n"), ["one two three four five six", "seven eight"]);
     }
 
     #[test]
     fn typing_past_the_last_line_goes_to_a_new_page() {
         let mut e = NoteEditor::new(&[]);
         typed(&mut e, &"line\n".repeat(7));
-        typed(&mut e, "eighth line goes on and ");
+        typed(&mut e, "the eighth line goes on and ");
         assert_eq!(e.page(), (0, 1));
         // The word that no longer fits goes to a new page, and the cursor with it.
         typed(&mut e, "on");
         assert_eq!(e.page(), (1, 2));
         assert_eq!(e.lines(), ["on"]);
         assert_eq!(e.cursor_at(), (0, 2));
-        assert!(e.pages()[0].ends_with("line\neighth line goes on and"), "{:?}", e.pages());
+        assert!(e.pages()[0].ends_with("line\nthe eighth line goes on and"), "{:?}", e.pages());
         // An Enter on a full page starts the next page's text.
         let mut e = NoteEditor::new(&[]);
         typed(&mut e, &"line\n".repeat(7));
