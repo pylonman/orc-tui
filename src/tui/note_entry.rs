@@ -14,7 +14,7 @@ use super::mouse::{hint_keys, Target};
 use super::note_editor::{NoteEditor, PAGE_LINES};
 use super::notes::{Side, NOTE_WIDTH};
 use super::theme::Theme;
-use super::widgets::{fit_hints, put_line};
+use super::widgets::{fit_hints, put_line, types_char};
 
 /// The rows the box takes: a full page and the page number, whatever is in it, so it doesn't
 /// grow as you type.
@@ -72,6 +72,13 @@ impl Browser<'_> {
             self.reader.scroll_to(line);
         } else if line >= scroll + height {
             self.reader.scroll_to(line + 1 - height);
+        }
+    }
+
+    /// Scrolls the note's line back on screen if a resize moved it off.
+    pub(super) fn keep_note_on_screen(&mut self) {
+        if let Some(Overlay::Note(e)) = &self.overlay {
+            self.keep_line_on_screen(self.line_of(e.anchor));
         }
     }
 
@@ -133,12 +140,14 @@ impl Browser<'_> {
                     self.move_note_line(k.code == KeyCode::Down);
                     return false;
                 }
-                // Enter only chooses the line; other keys choose it and then edit.
+                // Enter only chooses the line; typing chooses it and then types. Other keys do
+                // nothing yet, so a stray one doesn't settle the line.
                 KeyCode::Enter => {
                     e.chosen = true;
                     return false;
                 }
-                _ => e.chosen = true,
+                KeyCode::Char(_) if types_char(&k) => e.chosen = true,
+                _ => return false,
             }
         }
         e.editor.edit(&k);
@@ -213,11 +222,18 @@ impl Browser<'_> {
             let number = format!("{}/{}", page + 1, pages);
             buf.set_stringn(rect.x, rect.bottom().saturating_sub(1), &number, usize::from(NOTE_WIDTH), theme.popup.patch(theme.footer));
         }
+        // After a line that fills the box the cursor would be just outside it; it stays inside.
         let (cur_row, cur_col) = e.editor.cursor_at();
-        let cursor = Position::new(rect.x + u16::try_from(cur_col).unwrap_or(0), rect.y + u16::try_from(cur_row).unwrap_or(0));
+        let cursor = Position::new(
+            (rect.x + u16::try_from(cur_col).unwrap_or(u16::MAX).min(NOTE_WIDTH - 1)).min(rect.right().saturating_sub(1)),
+            (rect.y + u16::try_from(cur_row).unwrap_or(u16::MAX).min(rect.height)).min(rect.bottom().saturating_sub(1)),
+        );
         let on_last_page = page + 1 == pages;
         self.clicks.add(rect, Target::Text);
-        f.set_cursor_position(cursor);
+        // The cursor shows only while typing, not while choosing the line or answering.
+        if chosen && asking.is_none() {
+            f.set_cursor_position(cursor);
+        }
         // The footer, over the dimmed one: what went wrong, the question, or the keys.
         let (text, style) = match (&self.status, asking) {
             (Some(status), _) => (format!(" {}", status.text), if status.error { theme.error } else { theme.footer }),
@@ -238,7 +254,9 @@ impl Browser<'_> {
         };
         f.render_widget(Clear, footer);
         put_line(f.buffer_mut(), footer, &text, style, Alignment::Left);
-        self.clicks.add_keys(&hint_keys(&text, "  "), footer);
+        if self.status.is_none() {
+            self.clicks.add_keys(&hint_keys(&text, "  "), footer);
+        }
     }
 }
 
@@ -270,10 +288,20 @@ mod tests {
     }
 
     fn draw(b: &mut Browser) -> Buffer {
-        let mut term = Terminal::new(TestBackend::new(120, 24)).expect("test terminal");
-        b.reader.layout = Some(b.prefs.layout_key(b.reader_width(120)));
+        draw_at(b, 120, 24).backend().buffer().clone()
+    }
+
+    fn draw_at(b: &mut Browser, width: u16, height: u16) -> Terminal<TestBackend> {
+        let mut term = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        b.reader.layout = Some(b.prefs.layout_key(b.reader_width(width)));
         term.draw(|f| b.render(f)).expect("draw");
-        term.backend().buffer().clone()
+        term
+    }
+
+    /// Where the cursor is drawn, if it shows.
+    fn cursor(b: &mut Browser) -> Option<Position> {
+        let term = draw_at(b, 120, 24);
+        term.backend().cursor_visible().then(|| term.backend().cursor_position())
     }
 
     fn row(buf: &Buffer, y: u16) -> String {
@@ -332,6 +360,44 @@ mod tests {
         assert_eq!(crate::marginalia::load(), b.notes);
         let buf = draw(&mut b);
         assert_eq!(row(&buf, b.body_top + 6 - 2)[90..].trim_end(), "was");
+    }
+
+    #[test]
+    fn the_cursor_shows_only_while_typing_and_stays_in_the_box() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        press(&mut b, KeyCode::Char('M'));
+        assert_eq!(cursor(&mut b), None, "not while choosing the line");
+        // Keys that don't type leave the line still to be chosen.
+        for code in [KeyCode::Left, KeyCode::Tab, KeyCode::Home, KeyCode::Backspace, KeyCode::PageDown] {
+            press(&mut b, code);
+        }
+        press_with(&mut b, KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert!(!entry(&b).chosen);
+        press(&mut b, KeyCode::Down);
+        assert_eq!(entry(&b).anchor, Anchor::new(1, 0), "the arrows still move the line");
+        // A line that fills the box: the cursor stays on its last column.
+        type_text(&mut b, &"x".repeat(usize::from(NOTE_WIDTH)));
+        let shown = cursor(&mut b);
+        let area = entry(&b).area;
+        assert_eq!(shown, Some(Position::new(area.right() - 1, area.y)));
+        press(&mut b, KeyCode::Esc);
+        assert_eq!(cursor(&mut b), None, "not while asking");
+    }
+
+    #[test]
+    fn a_resize_keeps_the_notes_line_on_screen() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        press(&mut b, KeyCode::Char('M'));
+        for _ in 0..15 {
+            press(&mut b, KeyCode::Down);
+        }
+        assert_eq!(entry(&b).anchor, Anchor::new(17, 0));
+        assert_eq!(b.reader.scroll, 0);
+        draw_at(&mut b, 120, 12);
+        let (scroll, height) = (b.reader.scroll, b.body_height);
+        assert!((scroll..scroll + height).contains(&17), "line 17 in {scroll}..{}", scroll + height);
     }
 
     #[test]

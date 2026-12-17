@@ -268,6 +268,7 @@ impl<'a> Browser<'a> {
                 if self.reader.layout != Some(key) {
                     self.relayout(key);
                 }
+                self.keep_note_on_screen();
                 let (text, bookmark_shown) = self.render_reader(f, body, width, &theme);
                 title_column = text;
                 let (line, lines) = ((self.reader.scroll + 1).min(self.reader.lines.len()), self.reader.lines.len());
