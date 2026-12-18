@@ -29,10 +29,16 @@ pub(super) fn library_order(entries: &[LibraryEntry]) -> HashMap<String, usize> 
 /// The bookmarks (indexes into `bookmarks`) in the order the list shows them: by book in library
 /// order, then chapter, then place in the chapter.
 pub(super) fn bookmark_order(library: &[LibraryEntry], bookmarks: &[Bookmark]) -> Vec<usize> {
+    place_order(library, &bookmarks.iter().map(|b| &b.place).collect::<Vec<_>>())
+}
+
+/// Indexes into `places` in reading order: by book in library order (books it doesn't list last),
+/// then chapter, then place in the chapter. For the bookmarks and notes lists.
+pub(super) fn place_order(library: &[LibraryEntry], places: &[&Place]) -> Vec<usize> {
     let books = library_order(library);
-    let mut order: Vec<usize> = (0..bookmarks.len()).collect();
+    let mut order: Vec<usize> = (0..places.len()).collect();
     order.sort_by_cached_key(|&i| {
-        let p = &bookmarks[i].place;
+        let p = places[i];
         (books.get(&p.book).copied().unwrap_or(usize::MAX), p.book.as_str(), p.topic, p.anchor)
     });
     order
@@ -183,10 +189,10 @@ impl Browser<'_> {
         }
     }
 
-    /// The 1-based line a bookmark is on when its chapter is shown `width` columns wide, matching
+    /// The 1-based line a bookmark or note is on when its chapter is shown `width` columns wide, matching
     /// the reader's footer, or None if the chapter couldn't be read (see `read_failed`; this runs
     /// while the list is drawn). Chapter layouts are cached until a layout setting changes.
-    fn bookmark_line_number(&mut self, p: &Place, width: usize) -> Option<usize> {
+    pub(super) fn place_line_number(&mut self, p: &Place, width: usize) -> Option<usize> {
         // Once a read has failed this frame, the rest would too.
         if self.read_error.is_some() {
             return None;
@@ -253,7 +259,7 @@ impl Browser<'_> {
             };
             let b = self.bookmarks[order[i]].clone();
             let line = match self.title.topic(b.place.topic) {
-                Some(_) => self.bookmark_line_number(&b.place, reader_width).map(|n| format!("line {n}")).unwrap_or_default(),
+                Some(_) => self.place_line_number(&b.place, reader_width).map(|n| format!("line {n}")).unwrap_or_default(),
                 None => String::new(),
             };
             // A chapter's only bookmark: the chapter's name and the line, as the excerpt mostly

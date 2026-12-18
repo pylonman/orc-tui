@@ -94,6 +94,12 @@ impl Browser<'_> {
                 *scroll = (*scroll as i64 + delta).max(0) as usize;
                 return;
             }
+            Some(Overlay::Notes { deleting: Some(_) }) => return,
+            Some(Overlay::Notes { .. }) => {
+                let rows = self.note_list_rows();
+                self.note_tree.sel = step(self.note_tree.sel, delta, rows);
+                return;
+            }
             Some(Overlay::Bookmarks) => {
                 let order = self.listed_bookmarks();
                 let rows = self.bookmark_tree.rows(&bookmark_keys(&self.bookmarks, &order)).len();
@@ -125,6 +131,9 @@ impl Browser<'_> {
         if let Some(Overlay::NotePicker { sel, deleting: Some(i) }) = self.overlay {
             return self.on_note_picker_key(&k, sel, Some(i));
         }
+        if let Some(Overlay::Notes { deleting: Some(i) }) = self.overlay {
+            return self.on_notes_key(&k, Some(i));
+        }
         let Directions { up, down, .. } = directions(&k);
         if up {
             return self.move_by(-1);
@@ -144,6 +153,7 @@ impl Browser<'_> {
             Some(Overlay::About { .. }) => self.on_about_key(&k),
             Some(Overlay::Help { .. }) => self.on_help_key(&k),
             Some(Overlay::Bookmarks) => self.on_bookmarks_key(&k),
+            Some(Overlay::Notes { deleting }) => self.on_notes_key(&k, deleting),
             Some(Overlay::Results) => self.on_results_key(&k),
             Some(Overlay::DataFound { .. }) => self.on_data_found_key(&k),
             Some(Overlay::DataLost { .. }) => self.on_data_lost_key(&k),
@@ -233,6 +243,11 @@ impl Browser<'_> {
         // 'f' then searches the chapter in view.
         if escape && self.view == View::Reader && self.search.is_some() {
             self.search = None;
+            return false;
+        }
+        // 'm' lists the margin notes, as 'b' does bookmarks; 'M' while reading writes or picks one.
+        if ch('m') && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            self.open_notes();
             return false;
         }
         // 'b' lists the bookmarks (all in the library, this book's elsewhere), and 'B' while

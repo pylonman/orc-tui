@@ -53,19 +53,40 @@ pub(super) const HELP_PAGES: &[(&str, &[HelpSection])] = &[
         ],
     ),
     (
-        "Bookmarks, find & options",
+        "Bookmarks & notes",
         &[
             (
-                "Bookmarks and margin notes",
+                "Bookmarks",
                 &[
                     ("b", "The bookmarks: all in the library, this book's in a book"),
                     ("B", "While reading: add a bookmark here"),
                     ("Del  r", "Remove the highlighted bookmark (b while reading highlights it)"),
-                    ("M", "While reading: write or change a margin note (on in Options)"),
-                    ("+  -", "While reading: turn the pages of a margin note"),
-                    ("Del", "In the note picker (M): delete the highlighted note"),
                 ],
             ),
+            (
+                "Margin notes (turned on in Options)",
+                &[
+                    ("m", "The notes: all in the library, this book's in a book"),
+                    ("M", "While reading: write a note, or pick one on screen to change"),
+                    ("+  -", "While reading: turn the pages of a note"),
+                    ("Del  r", "Delete the highlighted note (Del in the picker, both in the list)"),
+                ],
+            ),
+            (
+                "Writing a note",
+                &[
+                    ("↑ ↓  Enter", "Choose the line a new note goes beside, then start writing"),
+                    ("Ctrl+S  Alt+M", "Save the note and close it"),
+                    ("Esc", "Close it, asking first if anything changed"),
+                    ("PgUp  PgDn", "The note's pages; PgDn on the last adds one"),
+                    ("Ctrl+X", "Delete the page shown"),
+                ],
+            ),
+        ],
+    ),
+    (
+        "Find & options",
+        &[
             (
                 "Find",
                 &[
@@ -85,7 +106,7 @@ pub(super) const HELP_PAGES: &[(&str, &[HelpSection])] = &[
                     ("o", "Options (← → or Space change a setting)"),
                     ("t", "Choose a theme"),
                     ("i", "About ORC-TUI"),
-                    ("h", "This help (← → or 1–3 turn pages)"),
+                    ("h", "This help (← → or 1–4 turn pages)"),
                     ("q  Ctrl+C", "Close a window (q), or quit (saving your place)"),
                 ],
             ),
@@ -114,9 +135,6 @@ pub(super) const HELP_PAGES: &[(&str, &[HelpSection])] = &[
                     ("Alt+B  Alt+F", "Back or forward a word (also Ctrl+←→)"),
                     ("Ctrl+W  Alt+D", "Delete the word before or after the cursor"),
                     ("Ctrl+U  Ctrl+K", "Delete to the start or end"),
-                    ("Ctrl+S  Alt+M", "Save a margin note and close it"),
-                    ("PgUp  PgDn", "A margin note's pages; PgDn on the last adds one"),
-                    ("Ctrl+X", "Delete the margin note's page shown"),
                 ],
             ),
         ],
@@ -265,7 +283,7 @@ impl Browser<'_> {
         }
     }
 
-    /// Keys in the help window, after ↑/↓ scrolling: ←/→ (a/d), PgUp/PgDn (z/x) and 1–3 turn
+    /// Keys in the help window, after ↑/↓ scrolling: ←/→ (a/d), PgUp/PgDn (z/x) and 1–4 turn
     /// pages; Home/End (e/c) scroll within the page; Esc, Backspace, q, h and Enter close it.
     pub(super) fn on_help_key(&mut self, k: &KeyEvent) {
         let Directions { left, right, .. } = directions(k);

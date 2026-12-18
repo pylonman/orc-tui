@@ -16,6 +16,7 @@ mod locate;
 mod mouse;
 mod note_editor;
 mod note_entry;
+mod note_list;
 mod note_picker;
 mod notes;
 mod options;
@@ -72,6 +73,9 @@ enum Overlay {
     Help { page: usize, scroll: usize },
     /// The bookmarks list (state in `Browser::bookmark_tree`).
     Bookmarks,
+    /// The margin notes list (state in `Browser::note_tree` and `Browser::note_book`), and the
+    /// note (in `Browser::notes`) it asks about deleting, if it does.
+    Notes { deleting: Option<usize> },
     /// The find prompt (state in `Browser::find`).
     Find,
     /// The list of matches from the last search (state in `Browser::search`).
@@ -140,6 +144,11 @@ struct Browser<'a> {
     notes: Vec<Note>,
     /// The page shown of each note that has been turned, by index into `notes`.
     note_pages: HashMap<usize, usize>,
+    /// The notes list, grouped by book and chapter.
+    note_tree: Tree,
+    /// The book the notes list shows, when opened from a book's chapter list or reader; None for
+    /// every book.
+    note_book: Option<String>,
     find: FindPrompt,
     search: Option<SearchResults>,
     view: View,
@@ -193,6 +202,8 @@ impl<'a> Browser<'a> {
             bookmark_book: None,
             notes: marginalia::load(),
             note_pages: HashMap::new(),
+            note_tree: Tree::default(),
+            note_book: None,
             history: JumpHistory::default(),
             find: FindPrompt::default(),
             search: None,
@@ -261,11 +272,19 @@ impl<'a> Browser<'a> {
         let keys: Vec<&'static str> = match self.view {
             View::Library => {
                 self.render_library(f, body, width, &theme);
-                vec!["↑↓ move", "Enter open", "b bookmarks", "f find", "o options", "h help", "q quit"]
+                let mut keys = vec!["↑↓ move", "Enter open", "b bookmarks", "f find", "o options", "h help", "q quit"];
+                if self.prefs.margin_notes != notes::Side::Off {
+                    keys.insert(3, "m notes");
+                }
+                keys
             }
             View::Chapters => {
                 self.render_chapters(f, body, width, &theme);
-                vec!["↑↓ move", "Enter read", "Esc library", "b bookmarks", "f find", "o options", "h help", "q quit"]
+                let mut keys = vec!["↑↓ move", "Enter read", "Esc library", "b bookmarks", "f find", "o options", "h help", "q quit"];
+                if self.prefs.margin_notes != notes::Side::Off {
+                    keys.insert(4, "m notes");
+                }
+                keys
             }
             View::Reader => {
                 let key = self.prefs.layout_key(width);
@@ -370,6 +389,7 @@ impl<'a> Browser<'a> {
             Some(Overlay::About { .. }) => self.render_about(f, area, &theme),
             Some(Overlay::Help { .. }) => self.render_help(f, area, &theme),
             Some(Overlay::Bookmarks) => self.render_bookmarks(f, area, &theme),
+            Some(Overlay::Notes { .. }) => self.render_notes(f, area, &theme),
             Some(Overlay::Find) => self.render_find(f, area, &theme),
             Some(Overlay::Results) => self.render_results(f, area, &theme),
             Some(Overlay::DataFolder { .. }) => self.render_data_folder(f, area, &theme),
@@ -748,14 +768,18 @@ mod tests {
         for close in [KeyCode::Char('h'), KeyCode::Esc, KeyCode::Char('q'), KeyCode::Backspace] {
             b.on_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
             assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
-            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (1/3)")));
+            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (1/4)")));
             // Right / PgDn turns pages without leaving; Left turns back without closing.
             b.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
             assert!(matches!(b.overlay, Some(Overlay::Help { page: 1, scroll: 0 })));
-            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (2/3)")));
+            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (2/4)")));
             b.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
             assert!(matches!(b.overlay, Some(Overlay::Help { page: 2, scroll: 0 })));
-            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (3/3)")));
+            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (3/4)")));
+            b.on_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 3, scroll: 0 })));
+            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (4/4)")));
+            b.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
             b.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
             assert!(matches!(b.overlay, Some(Overlay::Help { page: 1, scroll: 0 })));
             b.on_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
@@ -1091,6 +1115,7 @@ mod tests_with_data {
             ("help", vec![key(KeyCode::Char('h'))]),
             ("help page 2", vec![key(KeyCode::Char('h')), right]),
             ("help page 3", vec![key(KeyCode::Char('h')), right, right]),
+            ("help page 4", vec![key(KeyCode::Char('h')), right, right, right]),
             ("help at the end", vec![key(KeyCode::Char('h')), end]),
             ("bookmarks", vec![key(KeyCode::Char('b'))]),
             ("bookmarks opened", vec![key(KeyCode::Char('b')), right, down, right, down]),
@@ -1099,6 +1124,10 @@ mod tests_with_data {
             ("results opened", vec![key(KeyCode::Char('f')), key(KeyCode::Char('x')), enter, right, down, right, down]),
             ("chapters", vec![end, enter]),
             ("bookmarks in a book", vec![end, enter, key(KeyCode::Char('b'))]),
+            ("notes", vec![key(KeyCode::Char('m'))]),
+            ("notes opened", vec![key(KeyCode::Char('m')), right, down, right, down]),
+            ("notes in a book", vec![end, enter, key(KeyCode::Char('m'))]),
+            ("notes, asking", vec![key(KeyCode::Char('m')), right, down, right, down, key(KeyCode::Delete)]),
             ("reader", reader.clone()),
             ("reader at the end", reader_end),
             ("reader, a note's page turned", [reader.clone(), vec![key(KeyCode::Char('+'))]].concat()),
@@ -1354,6 +1383,44 @@ mod tests_with_data {
         press(&mut b, KeyCode::Delete);
         assert_eq!(b.bookmarks.len(), 1);
         assert_eq!(b.bookmarks[0].place.topic, second, "Del removed the one on screen");
+    }
+
+    /// m lists the book's margin notes; Enter goes to one, and Tab comes back.
+    #[test]
+    #[ignore]
+    fn m_lists_notes_and_enter_goes_to_one() {
+        let (loc, title) = orc::test_data();
+        let mut b = data_browser(&loc, &title);
+        (b.prefs.margin_notes, b.prefs.text_width) = (notes::Side::Right, 1);
+        // Drawn before each key too, as the app is, so the notes on screen are known.
+        let mut term = Terminal::new(TestBackend::new(120, 30)).expect("test terminal");
+        let mut press = |b: &mut Browser, code| {
+            term.draw(|f| b.render(f)).expect("draw");
+            b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+            term.draw(|f| b.render(f)).expect("draw");
+        };
+        let group = books(&b.library.entries).next().expect("a book").group.clone();
+        let g = title.group(&group).expect("book");
+        let mut chapters = (g.first..=g.last).filter(|&t| title.topic(t).is_some());
+        let (first, second) = (chapters.next().expect("a chapter"), chapters.next().expect("two chapters"));
+        let note = |topic, page: &str| Note {
+            place: Place { book: group.clone(), topic, anchor: Anchor::default() },
+            excerpt: String::new(),
+            pages: vec![page.into()],
+        };
+        b.notes = vec![note(second, "In the second chapter"), note(first, "In the first chapter")];
+        assert!(b.go_to(&group, first, Anchor::default()));
+        press(&mut b, KeyCode::Char('m'));
+        assert!(matches!(b.overlay, Some(Overlay::Notes { .. })));
+        let order = b.listed_notes();
+        let keys = note_list::note_keys(&b.notes, &order);
+        assert_eq!(b.note_tree.selected_item(&keys).map(|i| order[i]), Some(1), "the note on screen starts highlighted");
+        press(&mut b, KeyCode::Down);
+        press(&mut b, KeyCode::Enter);
+        assert!(b.overlay.is_none());
+        assert_eq!(b.book.chapters[b.reader.chapter], second);
+        press(&mut b, KeyCode::Tab);
+        assert_eq!(b.book.chapters[b.reader.chapter], first, "Tab comes back");
     }
 
     /// Follows every link as Enter does: each lands with its word on screen, and each page

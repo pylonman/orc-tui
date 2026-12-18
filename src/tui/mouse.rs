@@ -273,6 +273,7 @@ impl Browser<'_> {
             // Highlighting a theme previews it, as moving to it does.
             Some(Overlay::Themes { .. }) => &mut self.prefs.theme,
             Some(Overlay::Bookmarks) => &mut self.bookmark_tree.sel,
+            Some(Overlay::Notes { deleting: None }) => &mut self.note_tree.sel,
             Some(Overlay::Results) => match &mut self.search {
                 Some(s) => &mut s.tree.sel,
                 None => return,

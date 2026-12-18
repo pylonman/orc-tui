@@ -1,7 +1,7 @@
 # Margin notes (marginalia): plan
 
-Status: agreed plan. Parts 1 to 4 (showing notes, writing a new note, room for each note, changing
-notes) are built; the rest isn't yet. Last reviewed 2026-12-17.
+Status: agreed plan. Parts 1 to 5 (showing notes, writing a new note, room for each note, changing
+notes, the notes list) are built; part 6 (README, screenshot and GIF) isn't yet. Last reviewed 2026-12-17.
 Some of the behavior will need trying out; see [To settle by trying it](#to-settle-by-trying-it).
 
 Margin notes are short notes you write beside the text while reading. They're kept in their own
@@ -203,7 +203,9 @@ cross-platform defaults (macOS `Option`/`Alt` types Unicode characters unless co
 - Each row shows the note's first line, not a piece of the book's text (for a chapter's only note,
   `Chapter — first line`, so the note's text still shows).
 - `Enter` goes to the note and records the jump, so `Tab` comes back. `Del` or `r` deletes it, after
-  a `y/n`. `m` or `Esc` closes the list and returns to where it was opened.
+  "Delete this note? · y delete · n keep" in the list's bottom border; the list stays open. `m` or
+  `Esc` closes the list and returns to where it was opened.
+- The library's and chapter list's footers offer `m notes` while notes are on.
 
 ## Building it
 
