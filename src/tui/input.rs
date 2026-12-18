@@ -68,6 +68,15 @@ impl Browser<'_> {
                 *sel = step(*sel, delta, OPTIONS.len());
                 return;
             }
+            // The notes on screen, then New note.
+            Some(Overlay::NotePicker { deleting: Some(_), .. }) => return,
+            Some(Overlay::NotePicker { .. }) => {
+                let count = self.picker_len();
+                if let Some(Overlay::NotePicker { sel, .. }) = &mut self.overlay {
+                    *sel = step((*sel).min(count - 1), delta, count);
+                }
+                return;
+            }
             Some(Overlay::Find) => {
                 let n = self.find.items.len();
                 self.find.sel = step(self.find.sel, delta, n);
@@ -112,6 +121,10 @@ impl Browser<'_> {
         if matches!(self.overlay, Some(Overlay::DataFolder { .. })) {
             return self.on_data_folder_key(k);
         }
+        // While the note picker asks before deleting, only y and n answer.
+        if let Some(Overlay::NotePicker { sel, deleting: Some(i) }) = self.overlay {
+            return self.on_note_picker_key(&k, sel, Some(i));
+        }
         let Directions { up, down, .. } = directions(&k);
         if up {
             return self.move_by(-1);
@@ -134,6 +147,7 @@ impl Browser<'_> {
             Some(Overlay::Results) => self.on_results_key(&k),
             Some(Overlay::DataFound { .. }) => self.on_data_found_key(&k),
             Some(Overlay::DataLost { .. }) => self.on_data_lost_key(&k),
+            Some(Overlay::NotePicker { sel, deleting }) => self.on_note_picker_key(&k, sel, deleting),
             // The prompts with text boxes are handled above, and a note being written in `on_key`.
             Some(Overlay::Find | Overlay::DataFolder { .. } | Overlay::Note(_)) | None => {}
         }
@@ -234,7 +248,7 @@ impl Browser<'_> {
 
         if self.view == View::Reader {
             if ch('M') && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
-                self.new_note();
+                self.note_key();
                 return false;
             }
             // + (or =, the same key without Shift) and - turn the pages of the top margin note.
