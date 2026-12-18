@@ -3,3 +3,5 @@ data_folder = "@ORC_DATA@"
 
 [ui]
 theme = "Midnight"
+text_width = "medium"
+margin_notes = "right"
