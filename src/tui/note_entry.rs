@@ -110,21 +110,22 @@ impl Browser<'_> {
         self.overlay = Some(Overlay::Note(Box::new(entry)));
     }
 
-    /// Deletes note `i` and saves the notes file, closing whatever is open. If the file can't be
-    /// written the note is kept, and the footer says why.
-    pub(super) fn delete_note(&mut self, i: usize) {
+    /// Deletes note `i` and saves the notes file. If the file can't be written the note is kept,
+    /// the footer says why, and it returns false.
+    pub(super) fn delete_note(&mut self, i: usize) -> bool {
         let note = self.notes.remove(i);
         match self.save_notes() {
             Ok(()) => {
-                self.overlay = None;
                 self.status = Some(Status::info("Note deleted"));
                 // The pages shown stay with their notes, which have moved up one.
                 self.note_pages =
                     self.note_pages.drain().filter(|&(k, _)| k != i).map(|(k, v)| (if k > i { k - 1 } else { k }, v)).collect();
+                true
             }
             Err(err) => {
                 self.notes.insert(i, note);
                 self.status = Some(Status::error(format!("Couldn't delete the note: {err}")));
+                false
             }
         }
     }
@@ -181,11 +182,10 @@ impl Browser<'_> {
                     e.asking = None;
                 }
                 (KeyCode::Char('y' | 'Y'), Question::DeleteNote) => {
-                    if let Some(i) = e.editing {
-                        self.delete_note(i);
-                    }
-                    // Still open if it couldn't be deleted.
-                    if let Some(Overlay::Note(e)) = &mut self.overlay {
+                    if e.editing.is_some_and(|i| self.delete_note(i)) {
+                        self.overlay = None;
+                    } else if let Some(Overlay::Note(e)) = &mut self.overlay {
+                        // Still open if it couldn't be deleted.
                         e.asking = None;
                     }
                 }

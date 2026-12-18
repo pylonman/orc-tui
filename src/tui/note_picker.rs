@@ -44,7 +44,11 @@ impl Browser<'_> {
         if let Some(i) = deleting {
             match k.code {
                 // Closes the picker, unless the note couldn't be deleted.
-                KeyCode::Char('y' | 'Y') => self.delete_note(i),
+                KeyCode::Char('y' | 'Y') => {
+                    if self.delete_note(i) {
+                        self.overlay = None;
+                    }
+                }
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => {}
                 _ => return,
             }
