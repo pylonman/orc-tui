@@ -201,7 +201,8 @@ cross-platform defaults (macOS `Option`/`Alt` types Unicode characters unless co
 - Grouped by book, then chapter, in reading order. Opened while reading, it starts with the top note
   on screen highlighted.
 - Each row shows the note's first line, not a piece of the book's text (for a chapter's only note,
-  `Chapter — first line`, so the note's text still shows).
+  `Chapter — first line`, so the note's text still shows). That's the first line as written, up to
+  its first line break, cut to the row's width, not the note's first line as wrapped in the margin.
 - `Enter` goes to the note and records the jump, so `Tab` comes back. `Del` or `r` deletes it, after
   "Delete this note? · y delete · n keep" in the list's bottom border; the list stays open. `m` or
   `Esc` closes the list and returns to where it was opened.

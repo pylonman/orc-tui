@@ -11,7 +11,6 @@ use super::{Browser, Overlay, Status, View};
 use super::bookmark_list::place_order;
 use super::input::{closes, directions, Directions};
 use super::mouse::Target;
-use super::note_editor::page_lines;
 use super::notes::Side;
 use super::theme::Theme;
 use super::tree::{TREE_ITEM_INDENT, TREE_SINGLE_INDENT, Tree, TreeKey, TreeRow};
@@ -22,9 +21,12 @@ pub(super) fn note_keys<'n>(notes: &'n [Note], order: &[usize]) -> Vec<(&'n str,
     order.iter().map(|&i| (notes[i].place.book.as_str(), notes[i].place.topic)).collect()
 }
 
-/// A note's first line, as drawn in the margin: what the list shows for it.
+/// A note's first line as written (up to its first line break, past any blank ones), with runs
+/// of spaces made one: what the list shows for it, cut to the row's width. Not its first line in
+/// the margin, which wraps at the note's width and would leave most of a row empty.
 fn first_line(note: &Note) -> String {
-    note.pages.first().and_then(|p| page_lines(p).into_iter().next()).unwrap_or_default()
+    let page = note.pages.first().map_or("", String::as_str);
+    page.lines().find(|l| !l.trim().is_empty()).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl Browser<'_> {
@@ -270,12 +272,29 @@ mod tests {
         let shown = screen(&draw(&mut b));
         assert!(shown.contains("Margin notes (4)") && shown.contains("Anthem") && shown.contains("Atlas"), "{shown}");
         // Opening Anthem shows its chapters; a chapter's only note is on its chapter's row, by its
-        // first line.
+        // first line, as wide as the row allows rather than as the margin wraps it.
         press(&mut b, KeyCode::Right);
         let shown = screen(&draw(&mut b));
-        assert!(shown.contains("Topic 2 — Gamma, a note long enough to  ") && !shown.contains("wrap"), "{shown}");
+        assert!(shown.contains("Topic 2 — Gamma, a note long enough to wrap onto a second line  "), "{shown}");
         press(&mut b, KeyCode::Char('m'));
         assert!(b.overlay.is_none(), "m closes it");
+    }
+
+    #[test]
+    fn a_row_shows_the_notes_first_line_as_written_cut_to_the_row() {
+        let title = Title::empty();
+        let mut b = browser_with_notes(&title);
+        let gamma = b.listed_notes()[2];
+        // Up to the first line break, past blank lines, with runs of spaces made one.
+        b.notes[gamma].pages[0] = "\n  Gamma,   first line\nsecond line".into();
+        press(&mut b, KeyCode::Char('m'));
+        press(&mut b, KeyCode::Right);
+        let shown = screen(&draw(&mut b));
+        assert!(shown.contains("Topic 2 — Gamma, first line  ") && !shown.contains("second"), "{shown}");
+        // Too long for the row: cut, ending in "…".
+        b.notes[gamma].pages[0] = format!("Gamma {}", "word ".repeat(30));
+        let shown = screen(&draw(&mut b));
+        assert!(shown.contains("Topic 2 — Gamma word word") && shown.contains("word…"), "{shown}");
     }
 
     #[test]
