@@ -18,6 +18,10 @@ own copy of the CD.
 - Find words or phrases in the whole library, in the books you tick, or in the chapter you're
   reading, with match case and whole word only. Step through the matches with `n` and `N`.
 - Bookmark any place, and pick up where you left off, even after quitting (`l`).
+- Write margin notes beside the text: short notes of one or more pages, kept beside the line they
+  belong to. Turn them on in Options › Margin notes (Left or Right). `M` while reading writes a
+  note, or picks one on screen to change or delete, and `m` lists them. Notes need a window wider
+  than the text: 96, 116 or 136 columns at Narrow, Medium or Wide text width.
 - Follow the page numbers in a book's index or contents to that page: `r`/`R` selects one and
   `Enter` (or a click) goes there. `Tab`/`Shift+Tab` go back and forward through the places you've
   been this session.
@@ -30,7 +34,10 @@ own copy of the CD.
   shown in the footer or at the bottom of a window to press them. Right click goes back.
 - Runs on Linux, macOS and Windows.
 
-![ORC-TUI in use: the library, bookmarks, Find, themes and help](docs/demo.gif)
+![ORC-TUI in use: reading Anthem with margin notes, the library, bookmarks, Find, themes and help](docs/demo.gif)
+
+The page shown is the opening of *Anthem*, Part One, which Project Gutenberg lists as in the public
+domain in the US. The margin notes are examples.
 
 ## Running
 
@@ -59,7 +66,8 @@ allows its use "for your own personal research and enjoyment".
 
 Press `h` for a list of all the keyboard and mouse shortcuts, `o` for Options (themes, text width,
 line spacing and more) and `i` for About. Arrow keys or WASD move, `z`/`x` page, `e`/`c` go to the
-top or bottom, `f` finds, `b` lists bookmarks (`B` adds one while reading), `Tab`/`Shift+Tab` go
+top or bottom, `f` finds, `b` lists bookmarks (`B` adds one while reading), `m` lists margin notes (`M` writes
+or changes one while reading), `Tab`/`Shift+Tab` go
 back and forward through the places you've been this session, `l` returns to where you left off (even after
 quitting), `Esc` goes back. With the mouse, holding one button and clicking the other pages down
 (hold left) or up (hold right).
@@ -83,7 +91,8 @@ data: one checks that the whole CD still decodes exactly as before, and one draw
 [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild); see the comments at its top.
 
 `docs/demo/demo.tape` re-records the demo GIF and screenshot above with
-[vhs](https://github.com/charmbracelet/vhs); see the comments at its top.
+[vhs](https://github.com/charmbracelet/vhs), using the sample settings, bookmarks and margin notes
+beside it; see the comments at its top.
 
 ## License
 

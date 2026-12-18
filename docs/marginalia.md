@@ -1,7 +1,7 @@
 # Margin notes (marginalia): plan
 
-Status: agreed plan. Parts 1 to 5 (showing notes, writing a new note, room for each note, changing
-notes, the notes list) are built; part 6 (README, screenshot and GIF) isn't yet. Last reviewed 2026-12-17.
+Status: built. All six parts are in, the README, screenshot and GIF included. Last reviewed
+2026-12-18.
 Some of the behavior will need trying out; see [To settle by trying it](#to-settle-by-trying-it).
 
 Margin notes are short notes you write beside the text while reading. They're kept in their own
@@ -246,10 +246,9 @@ Six pull requests, each usable on its own. Each one that adds keys also adds the
   - Project Gutenberg lists *Anthem* as in the public domain in the US. Before recording, compare the
     page with their text, and show a page of the story itself, not an introduction or other matter
     added to the CD's edition. Say under the GIF what the page is from.
-  - Notes at Medium text width need a window 116 columns wide. The recording (`Set Width 1200`)
-    is only about 115, so it needs to be made a little wider, and the column count checked before
-    recording. Wide text width won't fit. The demo's settings need `text_width` set to Medium and notes turned on, and the demo folder
-    needs a sample `marginalia.toml`.
+  - Notes at Medium text width need a window 116 columns wide. `Set Width 1200` gave 115 columns,
+    so the recording is now 1240 pixels wide (119 columns). The demo's settings set `text_width` to
+    Medium and notes to Right, and `docs/demo/marginalia.toml` holds a sample note.
 - **Screenshot:** record it again with the GIF. Both predate the new title bar and the centered
   library and chapter list.
 - Recording needs `vhs` and `ttyd`.

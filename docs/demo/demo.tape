@@ -4,15 +4,17 @@
 #     cargo build --release
 #     ORC_DATA=/path/to/ORC vhs docs/demo/demo.tape
 #
-# It runs with a throwaway copy of the sample settings and bookmarks in this folder, so your own
-# are never used or changed. It never opens a chapter: the only text from the CD it shows is a few
-# short lines in the Find results.
+# It runs with a throwaway copy of the sample settings, bookmarks and margin notes in this folder,
+# so your own are never used or changed. The only chapter it opens is Part One of Anthem, which
+# Project Gutenberg lists as in the public domain in the US (eBook #1250); the only other text from
+# the CD it shows is a few short lines in the Find results. Margin notes need the window at least
+# 116 columns wide at Medium text width: Width 1240 gives 119.
 Output docs/demo.gif
 
 Set Shell "bash"
 Set FontFamily "MesloLGS Nerd Font Mono"
 Set FontSize 16
-Set Width 1200
+Set Width 1240
 Set Height 720
 Set Padding 12
 Set TypingSpeed 90ms
@@ -20,7 +22,7 @@ Set Framerate 24
 Set PlaybackSpeed 1.0
 
 Hide
-Type `cfg=$(mktemp -d) && mkdir $cfg/orc-tui && cp docs/demo/bookmarks.toml $cfg/orc-tui/`
+Type `cfg=$(mktemp -d) && mkdir $cfg/orc-tui && cp docs/demo/bookmarks.toml docs/demo/marginalia.toml $cfg/orc-tui/`
 Enter
 Type `sed "s|@ORC_DATA@|$ORC_DATA|" docs/demo/settings.toml > $cfg/orc-tui/settings.toml`
 Enter
@@ -32,14 +34,42 @@ Enter
 Sleep 1.5s
 Show
 
-# The library: look at a book's chapter list, without opening a chapter.
+# The library: open Anthem at Part One, with a margin note beside it.
 Sleep 1.5s
-Down@400ms 3
+Down
 Sleep 500ms
 Enter
 Sleep 1s
-Down@300ms 6
-Sleep 1.5s
+Down
+Sleep 500ms
+Enter
+Sleep 2.5s
+
+# Turn the note's page, then write another note beside the next paragraph.
+Type "+"
+Sleep 2s
+Type "+"
+Sleep 800ms
+Type "M"
+Sleep 1.2s
+Down
+Sleep 800ms
+Enter
+Sleep 1s
+Down
+Sleep 1s
+Type 'Alone is "a fearful word": to be alone is the great transgression.'
+Sleep 800ms
+Ctrl+S
+Sleep 2.5s
+
+# The book's notes, listed with m.
+Type "m"
+Sleep 2.5s
+Escape
+Sleep 800ms
+Escape
+Sleep 800ms
 Escape
 Sleep 800ms
 
