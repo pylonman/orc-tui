@@ -22,6 +22,15 @@ signal-hook = { version = "0.3", default-features = false, features = ["iterator
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { version = "0.1.52", default-features = false }
 
+# Checks beyond clippy's defaults. CI turns every warning into an error.
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+# A panic closes the app and loses a margin note being typed. Allowed in tests (clippy.toml).
+unwrap_used = "warn"
+# dbg! would also write over the screen.
+dbg_macro = "warn"
+todo = "warn"
+
 [profile.release]
 lto = true
 # Smaller binary (about 21%) with no measurable speed cost. Panics abort instead of unwinding
