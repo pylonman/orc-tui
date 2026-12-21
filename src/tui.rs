@@ -583,7 +583,6 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
     }
 }
 
-/// How the browser ends.
 /// Where the browser goes when it's left other than by quitting (`Browser::exit`).
 enum Exit {
     /// Other data, opened from the options menu: the app switches to it.
@@ -595,6 +594,7 @@ enum Exit {
     DataLost,
 }
 
+/// How the browser ends.
 enum Next {
     Quit,
     /// Switch to other data, opened from the options menu or copied from the CD.
