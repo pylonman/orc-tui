@@ -8,6 +8,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use std::collections::HashMap;
+use std::io;
 use unicode_width::UnicodeWidthStr;
 use super::{Browser, Overlay, Status, View};
 use super::browse::{line_of, reader_lines, LayoutKey};
@@ -104,6 +105,10 @@ impl Browser<'_> {
         if self.book.chapters.is_empty() {
             return;
         }
+        if let Err(e) = self.refresh_bookmarks() {
+            self.bookmarks_not_saved(&e);
+            return;
+        }
         if !self.visible_bookmarks().is_empty() {
             self.status = Some(Status::info("Already bookmarked · b to manage"));
             return;
@@ -111,19 +116,41 @@ impl Browser<'_> {
         let place = Place { book: self.book.group.clone(), topic: self.book.chapters[self.reader.chapter], anchor: self.current_anchor() };
         let mark = Bookmark { place, excerpt: self.excerpt() };
         self.bookmarks.insert(0, mark);
-        self.status = Some(match bookmarks::save(&self.bookmarks) {
-            Ok(()) => Status::info("Bookmark added; b lists this book's bookmarks"),
-            Err(e) => Status::error(format!("Couldn't save bookmarks: {e}")),
-        });
+        match bookmarks::save(&self.bookmarks) {
+            Ok(()) => self.status = Some(Status::info("Bookmark added; b lists this book's bookmarks")),
+            Err(e) => {
+                self.bookmarks.remove(0);
+                self.bookmarks_not_saved(&e);
+            }
+        }
     }
 
+    fn bookmarks_not_saved(&mut self, e: &io::Error) {
+        self.status = Some(Status::error(format!("Couldn't save bookmarks: {e}")));
+    }
+
+    /// Reads the bookmarks again if another window has changed the file, before a change to them is
+    /// saved. Indexes into `bookmarks` may then be out of date.
+    fn refresh_bookmarks(&mut self) -> io::Result<()> {
+        if let Some(bookmarks) = bookmarks::reload()? {
+            self.bookmarks = bookmarks;
+        }
+        Ok(())
+    }
+
+    /// Removes a bookmark and saves the file. If the file can't be written the bookmark is kept.
     fn remove_bookmark(&mut self, index: usize) {
-        if index >= self.bookmarks.len() {
+        let Some(mark) = self.bookmarks.get(index).cloned() else { return };
+        if let Err(e) = self.refresh_bookmarks() {
+            self.bookmarks_not_saved(&e);
             return;
         }
+        // If it's not there, it was removed in another window.
+        let Some(index) = self.bookmarks.iter().position(|b| *b == mark) else { return };
         self.bookmarks.remove(index);
         if let Err(e) = bookmarks::save(&self.bookmarks) {
-            self.status = Some(Status::error(format!("Couldn't save bookmarks: {e}")));
+            self.bookmarks.insert(index, mark);
+            self.bookmarks_not_saved(&e);
         }
     }
 

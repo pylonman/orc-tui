@@ -5,7 +5,7 @@ use crate::marginalia::{self, Note};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use std::io;
-use super::{Browser, View};
+use super::{Browser, Overlay, View};
 use super::mouse::Target;
 use super::bookmark_list::library_order;
 use super::note_editor::{page_lines, PAGE_LINES};
@@ -95,6 +95,21 @@ impl Browser<'_> {
         let order = library_order(&self.library.entries);
         let book = |b: &str| (order.get(b).copied().unwrap_or(usize::MAX), self.label_for(b));
         marginalia::save(&self.notes, book, |topic| self.chapter_name(topic))
+    }
+
+    /// Reads the notes again if another window has changed the file, before a change to them is
+    /// saved. The pages shown and the note being edited stay with their notes. A note being edited
+    /// that was changed or deleted in the other window becomes a new one, so saving it keeps both.
+    /// Other indexes into `notes` may be out of date.
+    pub(super) fn refresh_notes(&mut self) -> io::Result<()> {
+        let Some(notes) = marginalia::reload()? else { return Ok(()) };
+        let old = std::mem::replace(&mut self.notes, notes);
+        let now = |i: usize| self.notes.iter().position(|n| Some(n) == old.get(i));
+        self.note_pages = self.note_pages.iter().filter_map(|(&i, &page)| Some((now(i)?, page))).collect();
+        if let Some(Overlay::Note(e)) = &mut self.overlay {
+            e.editing = e.editing.and_then(now);
+        }
+        Ok(())
     }
 
     /// The side notes are shown on, or None when they're off or there's no room for them.

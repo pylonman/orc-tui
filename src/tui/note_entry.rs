@@ -46,7 +46,7 @@ pub(super) struct NoteEntry {
     /// Where the note goes: the first word of its line.
     anchor: Anchor,
     /// The note being changed (in `Browser::notes`), or None for a new one.
-    editing: Option<usize>,
+    pub(super) editing: Option<usize>,
     /// Whether the line is chosen. Until then ↑/↓ move it; typing or Enter chooses it. A note
     /// being changed keeps its line.
     chosen: bool,
@@ -111,9 +111,23 @@ impl Browser<'_> {
     }
 
     /// Deletes note `i` and saves the notes file. If the file can't be written the note is kept,
-    /// the footer says why, and it returns false.
+    /// the footer says why, and it returns false. A note changed in another window is kept too, as
+    /// its new text hasn't been seen here; the footer says so.
     pub(super) fn delete_note(&mut self, i: usize) -> bool {
-        let note = self.notes.remove(i);
+        let Some(note) = self.notes.get(i).cloned() else { return true };
+        if let Err(err) = self.refresh_notes() {
+            self.status = Some(Status::error(format!("Couldn't delete the note: {err}")));
+            return false;
+        }
+        let Some(i) = self.notes.iter().position(|n| *n == note) else {
+            self.status = Some(if self.notes.iter().any(|n| n.place == note.place) {
+                Status::info("Not deleted: the note was changed in another window")
+            } else {
+                Status::info("Note deleted")
+            });
+            return true;
+        };
+        self.notes.remove(i);
         match self.save_notes() {
             Ok(()) => {
                 self.status = Some(Status::info("Note deleted"));
@@ -246,16 +260,21 @@ impl Browser<'_> {
     /// the footer says why.
     fn save_note(&mut self) {
         let Some(Overlay::Note(e)) = &mut self.overlay else { return };
-        let (pages, anchor) = (e.editor.pages(), e.anchor);
+        let (pages, anchor, was_editing) = (e.editor.pages(), e.anchor, e.editing.is_some());
+        if was_editing && pages.is_empty() {
+            e.asking = Some(Question::DeleteNote);
+            return;
+        }
+        if pages.is_empty() || (was_editing && !e.editor.changed()) {
+            self.overlay = None;
+            return;
+        }
+        if let Err(err) = self.refresh_notes() {
+            self.status = Some(Status::error(format!("Couldn't save the note: {err}")));
+            return;
+        }
+        let Some(Overlay::Note(e)) = &self.overlay else { return };
         if let Some(i) = e.editing {
-            if pages.is_empty() {
-                e.asking = Some(Question::DeleteNote);
-                return;
-            }
-            if !e.editor.changed() {
-                self.overlay = None;
-                return;
-            }
             let old = std::mem::replace(&mut self.notes[i].pages, pages);
             match self.save_notes() {
                 Ok(()) => {
@@ -274,17 +293,17 @@ impl Browser<'_> {
             }
             return;
         }
-        if pages.is_empty() {
-            self.overlay = None;
-            return;
-        }
         let Some(&topic) = self.book.chapters.get(self.reader.chapter) else { return };
         let place = Place { book: self.book.group.clone(), topic, anchor };
         self.notes.push(Note { place, excerpt: self.excerpt_at(self.line_of(anchor)), pages });
         match self.save_notes() {
             Ok(()) => {
                 self.overlay = None;
-                self.status = Some(Status::info("Note saved"));
+                self.status = Some(Status::info(if was_editing {
+                    "Saved as a new note: the old one was changed or deleted in another window"
+                } else {
+                    "Note saved"
+                }));
             }
             Err(err) => {
                 self.notes.pop();
@@ -660,6 +679,91 @@ mod tests {
         let status = b.status.as_ref().expect("a message");
         assert_eq!(status.text, "Couldn't save the note: marginalia.toml couldn't be read when ORC-TUI started, so it isn't replaced");
         assert_eq!(std::fs::read(&path).expect("read"), b"[[note]]\npages = [\"caf\xe9\"]\n");
+    }
+
+    /// What another window saves, given its notes.
+    fn other_window_saves(notes: &[Note]) {
+        let title = Title::empty();
+        let mut other = browser(&title, Vec::new());
+        other.notes = notes.to_vec();
+        other.save_notes().expect("saves");
+    }
+
+    /// Makes the notes file differ from what `b` last saw, as another process would: the record of
+    /// what was seen is shared by the test's windows.
+    fn other_process_saves(b: &Browser, notes: &[Note]) {
+        let path = crate::marginalia::path().expect("config folder");
+        let before = std::fs::read(&path).unwrap_or_default();
+        other_window_saves(notes);
+        let after = std::fs::read(&path).expect("read");
+        std::fs::write(&path, before).expect("write");
+        crate::marginalia::load().expect("loads");
+        std::fs::write(&path, after).expect("write");
+        assert_ne!(b.notes, notes);
+    }
+
+    fn paged(line: usize, pages: &[&str]) -> Note {
+        let place = Place { book: "ANTHEM".into(), topic: 1, anchor: Anchor::new(line, 0) };
+        Note { place, excerpt: String::new(), pages: pages.iter().map(|p| p.to_string()).collect() }
+    }
+
+    fn message<'a>(b: &'a Browser) -> &'a str {
+        b.status.as_ref().map_or("", |s| s.text.as_str())
+    }
+
+    /// Editing, adding and deleting notes keeps what another window saved meanwhile.
+    #[test]
+    fn changes_from_another_window_are_kept() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        let (mine, theirs) = (paged(30, &["mine", "two"]), paged(5, &["theirs"]));
+        b.notes = vec![mine.clone()];
+        b.save_notes().expect("saves");
+        b.note_pages.insert(0, 1);
+        b.edit_note(0);
+        type_text(&mut b, "!");
+        other_process_saves(&b, &[theirs.clone(), mine]);
+        press_with(&mut b, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert_eq!(message(&b), "Note saved");
+        assert_eq!(b.notes[0], theirs);
+        assert_eq!(b.notes.len(), 2);
+        assert!(b.notes[1].pages.concat().contains('!'), "{:?}", b.notes);
+        assert_eq!(b.note_pages.get(&1), Some(&1), "the page shown stays with its note");
+        assert_eq!(crate::marginalia::load().expect("loads"), b.notes);
+        // Deleting one leaves the note the other window added.
+        let edited = b.notes[1].clone();
+        let added = paged(50, &["added"]);
+        other_process_saves(&b, &[theirs.clone(), edited, added.clone()]);
+        assert!(b.delete_note(1));
+        assert_eq!(b.notes, [theirs.clone(), added.clone()]);
+        assert_eq!(crate::marginalia::load().expect("loads"), b.notes);
+        // One the other window changed isn't deleted, and one it deleted is just gone.
+        let changed = paged(5, &["theirs, longer"]);
+        other_process_saves(&b, &[changed.clone(), added]);
+        assert!(b.delete_note(0));
+        assert_eq!(message(&b), "Not deleted: the note was changed in another window");
+        assert_eq!(b.notes.len(), 2);
+        other_process_saves(&b, std::slice::from_ref(&changed));
+        assert!(b.delete_note(1));
+        assert_eq!((message(&b), &b.notes[..]), ("Note deleted", &[changed][..]));
+    }
+
+    /// The same note changed in two windows is kept as both saved it.
+    #[test]
+    fn a_note_changed_in_both_windows_is_kept_twice() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        b.notes = vec![paged(5, &["note"])];
+        b.save_notes().expect("saves");
+        b.edit_note(0);
+        type_text(&mut b, "mine");
+        let theirs = paged(5, &["note, theirs"]);
+        other_process_saves(&b, std::slice::from_ref(&theirs));
+        press_with(&mut b, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert_eq!(message(&b), "Saved as a new note: the old one was changed or deleted in another window");
+        assert_eq!((b.notes.len(), &b.notes[0]), (2, &theirs));
+        assert!(b.notes[1].pages[0].contains("mine") && b.notes[1].place == theirs.place);
+        assert_eq!(crate::marginalia::load().expect("loads"), b.notes);
     }
 
     /// AltGr+S, C and X (ś, ć and ź on a Polish keyboard), which Windows reports as Ctrl+Alt,

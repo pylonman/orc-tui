@@ -11,7 +11,8 @@
 //! The bookmarks and notes files are read and written here too (`load_config`, `save_config`). A
 //! file that can't be read, such as one an editor saved in another encoding, is never written over.
 //! A malformed bookmark or note is turned into a comment at the end of its file (`set_aside`), so
-//! it neither gets in the way nor is lost.
+//! it neither gets in the way nor is lost. Before a change is saved, the app reads the file again if
+//! another window has changed it (`config_changed`), so the other window's changes are kept.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -131,16 +132,39 @@ fn read_text(path: &Path) -> io::Result<String> {
     })
 }
 
+/// The text of each config file as it was last loaded or saved here, for `config_changed`.
+static LAST_SEEN: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+
+fn last_seen() -> MutexGuard<'static, BTreeMap<PathBuf, String>> {
+    LAST_SEEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Reads a config file to load it: empty if there's no file yet or no config folder. A file that
 /// can't be read is remembered, and `save_config` won't replace it for the rest of the session.
 pub fn load_config(path: Option<PathBuf>) -> io::Result<String> {
     let Some(path) = path else { return Ok(String::new()) };
-    read_text(&path).inspect_err(|e| {
-        let mut list = unreadable_list();
-        if !list.iter().any(|(p, _)| *p == path) {
-            list.push((path, e.to_string()));
+    match read_text(&path) {
+        Ok(text) => {
+            last_seen().insert(path, text.clone());
+            Ok(text)
         }
-    })
+        Err(e) => {
+            let mut list = unreadable_list();
+            if !list.iter().any(|(p, _)| *p == path) {
+                list.push((path, e.to_string()));
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Whether a config file has changed since it was last loaded or saved here, as when the app is
+/// open in another window too. A file that's gone, or was never loaded, counts as unchanged: there's
+/// nothing in it to keep.
+pub fn config_changed(path: Option<PathBuf>) -> io::Result<bool> {
+    let Some(path) = path else { return Ok(false) };
+    let Some(seen) = last_seen().get(&path).cloned() else { return Ok(false) };
+    Ok(path.try_exists()? && read_text(&path)? != seen)
 }
 
 fn no_config_folder() -> io::Error {
@@ -211,10 +235,13 @@ pub fn save_config(path: Option<PathBuf>, text: &str) -> io::Result<()> {
         return Err(io::Error::other(format!("{name} couldn't be read when ORC-TUI started, so it isn't replaced")));
     }
     let old = read_text(&path)?;
-    match kept_aside(&old) {
-        aside if aside.is_empty() => write_atomic(&path, text),
-        aside => write_atomic(&path, &with_aside(text, &aside)),
-    }
+    let text = match kept_aside(&old) {
+        aside if aside.is_empty() => text.to_string(),
+        aside => with_aside(text, &aside),
+    };
+    write_atomic(&path, &text)?;
+    last_seen().insert(path, text);
+    Ok(())
 }
 
 /// Held while the settings file is written. The reading place can be saved from another thread

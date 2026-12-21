@@ -158,6 +158,16 @@ pub fn load() -> io::Result<Vec<Bookmark>> {
     Ok(parse(&settings::load_config(path())?).0)
 }
 
+/// The bookmarks in the file, if it has changed since it was last loaded or saved here (see
+/// `settings::config_changed`).
+pub fn reload() -> io::Result<Option<Vec<Bookmark>>> {
+    if !settings::config_changed(path())? {
+        return Ok(None);
+    }
+    set_aside_malformed()?;
+    load().map(Some)
+}
+
 pub fn save(bookmarks: &[Bookmark]) -> io::Result<()> {
     settings::save_config(path(), &format(bookmarks))
 }
