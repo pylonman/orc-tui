@@ -8,6 +8,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use std::collections::HashMap;
+use unicode_width::UnicodeWidthStr;
 use super::{Browser, Overlay, Status, View};
 use super::browse::{line_of, reader_lines, LayoutKey};
 use super::input::{closes, directions, Directions};
@@ -234,8 +235,8 @@ impl Browser<'_> {
         let inner = self.popup(f, area, &title, hint, width, height + 2);
         if n == 0 {
             let msg = match self.bookmark_book {
-                Some(_) => "  No bookmarks in this book yet. Press b while reading to add one.",
-                None => "  No bookmarks yet. Press b while reading to add one.",
+                Some(_) => "  No bookmarks in this book yet. Press B while reading to add one.",
+                None => "  No bookmarks yet. Press B while reading to add one.",
             };
             f.render_widget(Paragraph::new(msg).style(theme.popup.patch(theme.footer)), row_rect(inner, 1));
             return;
@@ -265,16 +266,16 @@ impl Browser<'_> {
             // A chapter's only bookmark: the chapter's name and the line, as the excerpt mostly
             // repeats the chapter's title.
             if let TreeRow::Single(_) = row {
-                let name = cut_end(&self.chapter_name(b.place.topic), text_width.saturating_sub(line.len() + 2));
-                let pad = text_width.saturating_sub(name.chars().count() + line.chars().count());
+                let name = cut_end(&self.chapter_name(b.place.topic), text_width.saturating_sub(line.width() + 2));
+                let pad = text_width.saturating_sub(name.width() + line.width());
                 let text = format!("{}{name}{}{line}  ", " ".repeat(TREE_SINGLE_INDENT), " ".repeat(pad + 2));
                 f.render_widget(Paragraph::new(text).style(base), row_rect(inner, k - top));
                 continue;
             }
-            let room = text_width.saturating_sub(line.chars().count() + 4);
+            let room = text_width.saturating_sub(line.width() + 4);
             let excerpt = cut_end(&b.excerpt, room);
             let excerpt = if excerpt.is_empty() { String::new() } else { format!("“{excerpt}”") };
-            let pad = text_width.saturating_sub(excerpt.chars().count() + line.chars().count());
+            let pad = text_width.saturating_sub(excerpt.width() + line.width());
             let text = format!("{}{excerpt}{}{line}  ", " ".repeat(TREE_ITEM_INDENT), " ".repeat(pad));
             let muted = if k == sel { base } else { base.patch(theme.footer) };
             f.render_widget(Paragraph::new(text).style(muted), row_rect(inner, k - top));

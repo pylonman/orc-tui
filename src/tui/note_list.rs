@@ -7,6 +7,7 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 use super::{Browser, Overlay, Status, View};
 use super::bookmark_list::place_order;
 use super::input::{closes, directions, Directions};
@@ -167,13 +168,13 @@ impl Browser<'_> {
                 Some(_) => self.place_line_number(&place, reader_width).map(|n| format!("line {n}")).unwrap_or_default(),
                 None => String::new(),
             };
-            let room = text_width.saturating_sub(line.chars().count() + 2);
+            let room = text_width.saturating_sub(line.width() + 2);
             // A chapter's only note: the chapter's name, then the note's first line.
             let (indent, text) = match row {
                 TreeRow::Single(_) => (TREE_SINGLE_INDENT, cut_end(&format!("{} — {first}", self.chapter_name(place.topic)), room)),
                 _ => (TREE_ITEM_INDENT, cut_end(&first, room)),
             };
-            let pad = (text_width + TREE_ITEM_INDENT - indent).saturating_sub(text.chars().count() + line.chars().count());
+            let pad = (text_width + TREE_ITEM_INDENT - indent).saturating_sub(text.width() + line.width());
             let text = format!("{}{text}{}{line}  ", " ".repeat(indent), " ".repeat(pad));
             f.render_widget(Paragraph::new(text).style(base), row_rect(inner, k - top));
         }
