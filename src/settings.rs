@@ -9,7 +9,8 @@
 //! kept when the file is rewritten.
 //!
 //! The bookmarks and notes files are read and written here too (`load_config`, `save_config`). A
-//! file that can't be read, such as one an editor saved in another encoding, is never written over.
+//! file that can't be read, such as one an editor saved in another encoding, is never written over,
+//! nor is a bookmarks or notes file with something in it that isn't understood (`Problem`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -95,8 +96,8 @@ pub fn config_file(name: &str) -> Option<PathBuf> {
     Some(config_dir()?.join(name))
 }
 
-/// Config files that couldn't be read when they were loaded, and why. `save_config` doesn't
-/// replace them: what was loaded in their place is empty, and saving it would lose what they hold.
+/// Config files that couldn't be read when they were loaded, or not all of them, and why.
+/// `save_config` doesn't replace them: that would lose what wasn't loaded.
 static UNREADABLE: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 
 fn unreadable_list() -> MutexGuard<'static, Vec<(PathBuf, String)>> {
@@ -132,12 +133,35 @@ fn read_text(path: &Path) -> io::Result<String> {
 /// can't be read is remembered, and `save_config` won't replace it for the rest of the session.
 pub fn load_config(path: Option<PathBuf>) -> io::Result<String> {
     let Some(path) = path else { return Ok(String::new()) };
-    read_text(&path).inspect_err(|e| {
-        let mut list = unreadable_list();
-        if !list.iter().any(|(p, _)| *p == path) {
-            list.push((path, e.to_string()));
+    read_text(&path).inspect_err(|e| set_unreadable(path, e.to_string()))
+}
+
+/// Remembers that the config file at `path` couldn't be read, or not all of it, and why, so
+/// `save_config` won't replace it for the rest of the session. The first reason is kept.
+pub fn set_unreadable(path: PathBuf, why: String) {
+    let mut list = unreadable_list();
+    if !list.iter().any(|(p, _)| *p == path) {
+        list.push((path, why));
+    }
+}
+
+/// The first thing in a config file that couldn't be understood, and its line. Saving the file
+/// would lose it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Problem(Option<String>);
+
+impl Problem {
+    /// Records a problem on line `line` (from 1), unless there's one already.
+    pub fn add(&mut self, line: usize, what: &str) {
+        self.0.get_or_insert_with(|| format!("line {line}: {what}"));
+    }
+
+    /// Stops the file at `path` from being replaced this session, if there was a problem.
+    pub fn protect(self, path: Option<PathBuf>) {
+        if let (Some(why), Some(path)) = (self.0, path) {
+            set_unreadable(path, why);
         }
-    })
+    }
 }
 
 fn no_config_folder() -> io::Error {

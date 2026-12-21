@@ -85,6 +85,9 @@ file and drawn in the margin next to the place they belong to.
   each save writes the whole list with `settings::write_atomic`, so it's never left half written.
   There are no locks, backups or merging. Two copies of the app open at once, or editing the file
   by hand while the app is open, means the last save wins.
+- **Mistakes in a file edited by hand**, such as a mistyped number or a missing quote, never cost a
+  note: the other notes are shown, the footer names the line at startup, and the file isn't written
+  over until it's fixed and ORC-TUI is started again. Bookmarks work the same way.
 - **If a save fails**, the footer says why and the entry box stays open with your text.
 - **Find** doesn't search notes for now. A toggle could come later.
 
