@@ -553,8 +553,9 @@ impl Title {
         // Text offsets count the text of the paragraphs and table rows since the first one that
         // starts in the block.
         let (mut block, mut text_count) = (usize::MAX, 0);
-        // Records go forward in the stream as well as in the file. A damaged position could point
-        // back, and in reduced memory mode a topic's records are read as one stretch of the stream.
+        // Records go forward in the stream as well as in the file, each after the end of the one
+        // before. A damaged position could point back, and in reduced memory mode a topic's records
+        // are read as one stretch of the stream.
         let mut last_at = 0;
         let mut title = Vec::new(); // each topic's title, expanded
         let mut pos = first_record;
@@ -565,7 +566,6 @@ impl Title {
             if at < last_at {
                 return err("corrupt topic record");
             }
-            last_at = at;
             stream.forget_before(at);
             let Some(header) = stream.get(at..at + 21)? else { break };
             // Record header (21 bytes): i32 record size, i32 text length once expanded, i32
@@ -584,6 +584,7 @@ impl Title {
             }
             let (size, commands_end, text_len) = (size as usize, commands_end as usize, text_len.max(0) as usize);
             let Some(r) = stream.get(at..at + size)? else { return err("corrupt topic record") };
+            last_at = at + size;
             if pos as usize / BLOCK_SPAN != block {
                 block = pos as usize / BLOCK_SPAN;
                 text_count = 0;
