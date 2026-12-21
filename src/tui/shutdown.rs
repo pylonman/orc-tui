@@ -37,7 +37,8 @@ pub(super) fn set_copy(progress: Option<Arc<Progress>>) {
 
 /// Writes the place on screen, if any, to the settings file, and abandons any copy being made.
 fn save() {
-    if let Some(progress) = copy().take() {
+    let progress = copy().take();
+    if let Some(progress) = progress {
         progress.abandon();
     }
     let Some(place) = current().take() else { return };
