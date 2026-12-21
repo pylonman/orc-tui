@@ -41,7 +41,7 @@ use std::path::Path;
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
 use browse::{chapter_label, Book, JumpHistory, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
-use locate::{data_search_folders, locate_screen, on_disc, remember_data_folder};
+use locate::{data_search_folders, locate_screen, on_disc, remember_data_folder, search_for_data};
 use mouse::{hint_keys, Clicks, MouseButtons};
 use options::Prefs;
 use tree::Tree;
@@ -84,8 +84,9 @@ enum Overlay {
     /// last one tried didn't open.
     DataFolder { input: TextInput, message: Option<String>, on_cd: bool },
     /// Where the data was found and why, shown once when it was found by searching (see
-    /// `locate::found_reason`), and why the folder couldn't be remembered, if it couldn't.
-    DataFound { source: orc::Source, not_remembered: Option<String> },
+    /// `locate::found_reason`), with why data found before it wouldn't open (`failed`) and why the
+    /// folder couldn't be remembered, if so.
+    DataFound { source: orc::Source, failed: Option<String>, not_remembered: Option<String> },
     /// In reduced memory mode, OBJ.aaa couldn't be read, and why. Closing it goes to the locate
     /// screen (`Next::DataLost`).
     DataLost { why: String },
@@ -536,16 +537,16 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
     let reduced = Prefs::load(&settings).reduced_memory;
     // Data on a CD is offered on the locate screen rather than opened, unless it was chosen before.
     let discs = orc::disc_folders();
-    let found = data_search_folders(&settings).filter(|(f, source)| source.is_none() || !on_disc(f, &discs)).find_map(|(f, source)| {
-        let loc = orc::locate_title(&f)?;
-        Some((Title::open(&loc.title, reduced).ok()?, loc, source))
-    });
+    let folders = data_search_folders(&settings).filter(|(f, source)| source.is_none() || !on_disc(f, &discs));
+    let search = search_for_data(folders, reduced);
+    // Why data that was there wouldn't open: said where it's found instead, or by the locate screen.
+    let mut failed = search.failed;
     // Found by searching rather than in the folder chosen before: remember it, and say where.
     let mut found_by = None;
-    let mut data = found.map(|(title, loc, source)| {
+    let mut data = search.found.map(|(title, loc, source)| {
         if let Some(source) = source {
             let not_remembered = remember_data_folder(&mut settings, &loc).err().map(|e| e.to_string());
-            found_by = Some(Overlay::DataFound { source, not_remembered });
+            found_by = Some(Overlay::DataFound { source, failed: failed.take(), not_remembered });
         }
         (title, loc)
     });
@@ -553,7 +554,7 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
     loop {
         let (title, loc) = match data.take() {
             Some(d) => d,
-            None => match locate_screen(terminal, &settings)? {
+            None => match locate_screen(terminal, &settings, failed.take())? {
                 Some(d) => {
                     if let Err(e) = remember_data_folder(&mut settings, &d.1) {
                         status = Some(Status::error(format!("Opened, but couldn't remember the folder: {e}")));
