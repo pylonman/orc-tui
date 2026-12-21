@@ -268,7 +268,7 @@ mod tests {
         ctrl(&mut b, 's');
         assert_eq!(status(&b), Some("Note saved"));
         assert_eq!(b.notes[1].pages, ["second", "its page two too"]);
-        assert_eq!(marginalia::load(), b.notes);
+        assert_eq!(marginalia::load().unwrap(), b.notes);
         // Ctrl+X asks before deleting a page with text, then the next page shows.
         b.note_pages.clear();
         press(&mut b, KeyCode::Char('M'));
@@ -287,7 +287,7 @@ mod tests {
         press(&mut b, KeyCode::Char('n'));
         ctrl(&mut b, 's');
         assert_eq!(b.notes[1].pages, ["its page two too"]);
-        assert_eq!(marginalia::load(), b.notes);
+        assert_eq!(marginalia::load().unwrap(), b.notes);
     }
 
     #[test]
@@ -308,7 +308,7 @@ mod tests {
         assert!(b.overlay.is_none());
         assert_eq!(status(&b), Some("Note deleted"));
         assert_eq!(b.notes, [note(12, &["second", "its page two"])]);
-        assert_eq!(marginalia::load(), b.notes);
+        assert_eq!(marginalia::load().unwrap(), b.notes);
     }
 
     #[test]
@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(status(&b), Some("Note deleted"));
         assert_eq!(b.notes, [note(12, &["second", "its page two"])]);
         assert_eq!(b.note_page(0), 1);
-        assert_eq!(marginalia::load(), b.notes);
+        assert_eq!(marginalia::load().unwrap(), b.notes);
         // On New note, Del does nothing.
         press(&mut b, KeyCode::Char('M'));
         press(&mut b, KeyCode::End);

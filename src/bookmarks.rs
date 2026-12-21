@@ -16,7 +16,6 @@
 
 use crate::layout::Anchor;
 use crate::settings::{self, quote, unquote, without_comment};
-use std::fs;
 use std::io;
 use std::path::PathBuf;
 
@@ -30,6 +29,48 @@ pub struct Place {
     pub anchor: Anchor,
 }
 
+impl Place {
+    /// The place's lines in the bookmarks and notes files.
+    pub fn to_toml(&self) -> String {
+        format!(
+            "book = {}\ntopic = {}\nparagraph = {}\nword = {}\n",
+            quote(&self.book),
+            self.topic,
+            self.anchor.paragraph,
+            self.anchor.word
+        )
+    }
+}
+
+/// A place being read from the bookmarks or notes file, a line at a time.
+#[derive(Default)]
+pub struct PlaceFields {
+    book: Option<String>,
+    topic: Option<i32>,
+    paragraph: usize,
+    word: usize,
+}
+
+impl PlaceFields {
+    /// Takes the value `v` (as written, quoted or not) if `key` is one of a place's fields, and
+    /// returns whether it was.
+    pub fn read(&mut self, key: &str, v: &str) -> bool {
+        match key {
+            "book" => self.book = Some(unquote(v)),
+            "topic" => self.topic = unquote(v).parse().ok(),
+            "paragraph" => self.paragraph = unquote(v).parse().unwrap_or(0),
+            "word" => self.word = unquote(v).parse().unwrap_or(0),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The place, if it has a book and a topic.
+    pub fn place(self) -> Option<Place> {
+        Some(Place { book: self.book?, topic: self.topic?, anchor: Anchor::new(self.paragraph, self.word) })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bookmark {
     pub place: Place,
@@ -38,41 +79,28 @@ pub struct Bookmark {
 }
 
 pub fn path() -> Option<PathBuf> {
-    Some(settings::config_dir()?.join("bookmarks.toml"))
+    settings::config_file("bookmarks.toml")
 }
 
 /// Parses the bookmarks file format; entries missing a book or topic are skipped.
 fn parse(text: &str) -> Vec<Bookmark> {
-    #[derive(Default)]
-    struct Partial {
-        book: Option<String>,
-        topic: Option<i32>,
-        paragraph: usize,
-        word: usize,
-        excerpt: String,
-    }
     let mut out = Vec::new();
-    let mut cur: Option<Partial> = None;
-    let mut flush = |cur: &mut Option<Partial>| {
-        if let Some(Partial { book: Some(book), topic: Some(topic), paragraph, word, excerpt }) = cur.take() {
-            out.push(Bookmark { place: Place { book, topic, anchor: Anchor::new(paragraph, word) }, excerpt });
+    let mut cur: Option<(PlaceFields, String)> = None;
+    let mut flush = |cur: &mut Option<(PlaceFields, String)>| {
+        if let Some((place, excerpt)) = cur.take() {
+            out.extend(place.place().map(|place| Bookmark { place, excerpt }));
         }
     };
     for line in text.lines().map(|l| without_comment(l).trim()) {
         if line == "[[bookmark]]" {
             flush(&mut cur);
-            cur = Some(Partial::default());
+            cur = Some(Default::default());
             continue;
         }
-        let (Some(entry), Some((k, v))) = (cur.as_mut(), line.split_once('=')) else { continue };
-        let v = unquote(v);
-        match k.trim() {
-            "book" => entry.book = Some(v),
-            "topic" => entry.topic = v.parse().ok(),
-            "paragraph" => entry.paragraph = v.parse().unwrap_or(0),
-            "word" => entry.word = v.parse().unwrap_or(0),
-            "excerpt" => entry.excerpt = v,
-            _ => {}
+        let (Some((place, excerpt)), Some((k, v))) = (cur.as_mut(), line.split_once('=')) else { continue };
+        let k = k.trim();
+        if !place.read(k, v) && k == "excerpt" {
+            *excerpt = unquote(v);
         }
     }
     flush(&mut cur);
@@ -82,26 +110,21 @@ fn parse(text: &str) -> Vec<Bookmark> {
 fn format(bookmarks: &[Bookmark]) -> String {
     let mut text = String::from("# orc-tui bookmarks, newest first\n");
     for b in bookmarks {
-        text.push_str(&format!(
-            "\n[[bookmark]]\nbook = {}\ntopic = {}\nparagraph = {}\nword = {}\nexcerpt = {}\n",
-            quote(&b.place.book),
-            b.place.topic,
-            b.place.anchor.paragraph,
-            b.place.anchor.word,
-            quote(&b.excerpt)
-        ));
+        text.push_str("\n[[bookmark]]\n");
+        text.push_str(&b.place.to_toml());
+        text.push_str(&format!("excerpt = {}\n", quote(&b.excerpt)));
     }
     text
 }
 
-/// Loads the bookmarks; a missing or unreadable file gives an empty list.
-pub fn load() -> Vec<Bookmark> {
-    path().and_then(|p| fs::read_to_string(p).ok()).map(|t| parse(&t)).unwrap_or_default()
+/// Loads the bookmarks; none if there's no file yet. A file that can't be read is an error, and
+/// `save` then leaves it alone.
+pub fn load() -> io::Result<Vec<Bookmark>> {
+    Ok(parse(&settings::load_config(path())?))
 }
 
 pub fn save(bookmarks: &[Bookmark]) -> io::Result<()> {
-    let path = path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config folder found"))?;
-    settings::write_atomic(&path, &format(bookmarks))
+    settings::save_config(path(), &format(bookmarks))
 }
 
 #[cfg(test)]

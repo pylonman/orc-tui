@@ -29,7 +29,7 @@ use crate::bookmarks::{self, Bookmark, Place};
 use crate::layout::Anchor;
 use crate::marginalia::{self, Note};
 use crate::orc::{self, LibraryEntry, Title, TitleLocation};
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 use ratatui::{DefaultTerminal, Frame};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEvent, KeyEventKind, MouseEventKind};
@@ -110,6 +110,18 @@ impl Status {
 
     fn error(text: impl Into<String>) -> Status {
         Status { text: text.into(), error: true }
+    }
+}
+
+/// What the footer says at startup about config files that couldn't be read (`files`: name, why).
+fn unreadable_message(files: &[(String, String)]) -> Option<String> {
+    match files {
+        [] => None,
+        [(name, why)] => Some(format!("Couldn't read {name} ({why}); it won't be changed until it's fixed")),
+        _ => {
+            let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+            Some(format!("Couldn't read {}; they won't be changed until they're fixed", names.join(", ")))
+        }
     }
 }
 
@@ -197,10 +209,11 @@ impl<'a> Browser<'a> {
             copy_cd: false,
             read_error: None,
             data_lost: false,
-            bookmarks: bookmarks::load(),
+            // A file that can't be read gives none, and isn't written over (see the status below).
+            bookmarks: bookmarks::load().unwrap_or_default(),
             bookmark_tree: Tree::default(),
             bookmark_book: None,
-            notes: marginalia::load(),
+            notes: marginalia::load().unwrap_or_default(),
             note_pages: HashMap::new(),
             note_tree: Tree::default(),
             note_book: None,
@@ -228,6 +241,10 @@ impl<'a> Browser<'a> {
         if let Some(place) = b.saved_place() {
             let chapter = title.topic(place.topic).map(chapter_label).unwrap_or_default();
             b.status = Some(Status::info(format!("Press l to return to {} — {}", b.label_for(&place.book), chapter)));
+        }
+        // Said first: nothing is lost from such a file, but changes to it can't be saved.
+        if let Some(why) = unreadable_message(&settings::unreadable()) {
+            b.status = Some(Status::error(why));
         }
         // The title is opened in reduced memory mode when it's chosen (`Title::open`), which this
         // leaves as it is; one opened otherwise (in tests) is switched.
@@ -650,6 +667,24 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// A notes file that can't be read is said so at startup, ahead of the reading-place hint.
+    #[test]
+    fn a_file_that_cant_be_read_is_reported() {
+        let path = marginalia::path().expect("config folder");
+        std::fs::create_dir_all(path.parent().expect("config folder")).expect("config folder");
+        std::fs::write(&path, b"\xff").expect("write");
+        let title = Title::empty();
+        let b = browser(&title, Vec::new());
+        let status = b.status.as_ref().expect("a message");
+        assert!(status.error);
+        assert_eq!(status.text, "Couldn't read marginalia.toml (it isn't UTF-8 text); it won't be changed until it's fixed");
+        let two = [("bookmarks.toml".to_string(), "x".to_string()), ("marginalia.toml".to_string(), "y".to_string())];
+        assert_eq!(
+            unreadable_message(&two).as_deref(),
+            Some("Couldn't read bookmarks.toml, marginalia.toml; they won't be changed until they're fixed")
+        );
+    }
 
     fn screen_row(b: &mut Browser, y: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(100, 24)).expect("test terminal");
