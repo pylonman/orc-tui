@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use super::shutdown;
 use super::theme::Theme;
 use super::widgets::{display_path, draw_frame, draw_title_bar, row_rect, too_small, wrap_plain, TitleBar};
 use super::APP_NAME;
@@ -255,6 +256,40 @@ impl CopyScreen<'_> {
     }
 }
 
+/// A copy running on its own thread. If the app is told to stop, `shutdown` deletes what it had
+/// copied; if the screen is left before it ends (the terminal failing), it's cancelled, and
+/// waited for while it deletes what it had copied.
+struct Job {
+    progress: Arc<Progress>,
+    thread: Option<JoinHandle<io::Result<TitleLocation>>>,
+}
+
+impl Job {
+    fn start(progress: Arc<Progress>, copy: impl FnOnce() -> io::Result<TitleLocation> + Send + 'static) -> Job {
+        shutdown::set_copy(Some(progress.clone()));
+        Job { progress, thread: Some(std::thread::spawn(copy)) }
+    }
+
+    fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// The copy's result, once it has ended; None if it panicked.
+    fn result(mut self) -> Option<io::Result<TitleLocation>> {
+        self.thread.take()?.join().ok()
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        shutdown::set_copy(None);
+        if let Some(thread) = self.thread.take() {
+            self.progress.cancel();
+            let _ = thread.join();
+        }
+    }
+}
+
 /// Shows what copying the CD in `from` involves, with a choice between just the data and an exact
 /// copy, and copies it to this computer on Enter (see `copy::copy_data`), then opens the copy (in
 /// reduced memory mode if `reduced`). Esc goes back before the copy starts and cancels it after.
@@ -282,7 +317,7 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
         cancelling: false,
         choice_rows: Cell::default(),
     };
-    let mut job: Option<JoinHandle<io::Result<TitleLocation>>> = None;
+    let mut job: Option<Job> = None;
     let (mut redraw, mut next_tick) = (true, Instant::now());
     loop {
         if let Some(progress) = &screen.copying {
@@ -299,8 +334,8 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
         if std::mem::take(&mut redraw) {
             terminal.draw(|f| screen.render(f, theme))?;
         }
-        if job.as_ref().is_some_and(JoinHandle::is_finished) {
-            let result = job.take().and_then(|j| j.join().ok());
+        if job.as_ref().is_some_and(Job::is_finished) {
+            let result = job.take().and_then(Job::result);
             return Ok(match result {
                 Some(Ok(copied)) => match Title::open(&copied.title, reduced) {
                     Ok(title) => Copied::Done(Box::new((title, copied))),
@@ -343,7 +378,7 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
                     screen.title_length(),
                     progress.clone(),
                 );
-                job = Some(std::thread::spawn(move || copy::copy_data(&from, &to, length, &shared)));
+                job = Some(Job::start(progress.clone(), move || copy::copy_data(&from, &to, length, &shared)));
                 screen.copying = Some(progress);
             }
         }
@@ -493,5 +528,25 @@ mod tests {
         assert!(!screen.cancelling, "Backspace doesn't cancel the copy");
         assert_eq!(screen.on_key(&key(KeyCode::Esc)), CopyKey::Stay);
         assert!(screen.cancelling);
+    }
+
+    /// A copy whose screen is left before it ends is cancelled, and waited for.
+    #[test]
+    fn a_copy_left_unfinished_is_cancelled() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let progress = Arc::new(Progress::default());
+        let (shared, ended) = (progress.clone(), Arc::new(AtomicBool::new(false)));
+        let ended_too = ended.clone();
+        let job = Job::start(progress, move || {
+            // The copy's loop, until cancelled.
+            while !shared.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            ended_too.store(true, Ordering::Relaxed);
+            Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
+        });
+        assert!(!job.is_finished());
+        drop(job);
+        assert!(ended.load(Ordering::Relaxed), "cancelled, and waited for");
     }
 }
