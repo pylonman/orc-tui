@@ -2,12 +2,14 @@
 //! closed (SIGHUP), logging out or `kill` (SIGTERM), or Ctrl+C sent from outside (SIGINT; typed in
 //! the app, Ctrl+C is a key and quits like `q`). On Windows: the console window closed, logging
 //! off or shutting down. Crashes, `kill -9` and power cuts aren't covered; the place is then the
-//! one saved when the reader was last left.
+//! one saved when the reader was last left. A copy of the CD being made is cancelled, and what it
+//! had copied deleted.
 
 use super::store_place;
 use crate::bookmarks::Place;
+use crate::copy::Progress;
 use crate::settings::Settings;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The place on screen, updated by the event loop after each frame; None outside the reader.
 static PLACE: Mutex<Option<Place>> = Mutex::new(None);
@@ -21,8 +23,24 @@ pub(super) fn set_place(place: Option<Place>) {
     *current() = place;
 }
 
-/// Writes the place on screen, if any, to the settings file.
+/// The copy of the CD being made, if any.
+static COPY: Mutex<Option<Arc<Progress>>> = Mutex::new(None);
+
+fn copy() -> MutexGuard<'static, Option<Arc<Progress>>> {
+    COPY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Records the copy being made, to be abandoned if the app is told to stop.
+pub(super) fn set_copy(progress: Option<Arc<Progress>>) {
+    *copy() = progress;
+}
+
+/// Writes the place on screen, if any, to the settings file, and abandons any copy being made.
 fn save() {
+    let progress = copy().take();
+    if let Some(progress) = progress {
+        progress.abandon();
+    }
     let Some(place) = current().take() else { return };
     let _ = Settings::update(|s| store_place(s, &place));
 }

@@ -554,6 +554,29 @@ fn copy_cd(
     })
 }
 
+/// The folder chosen last time, watched so it's opened when it turns up (a CD put back in), but
+/// not tried again and again if it's there but won't open.
+struct SavedFolder {
+    folder: Option<String>,
+    /// Whether it had the data at the last look.
+    there: bool,
+}
+
+impl SavedFolder {
+    fn new(folder: Option<String>) -> SavedFolder {
+        let mut saved = SavedFolder { folder, there: false };
+        saved.look();
+        saved
+    }
+
+    /// Looks for the data again: whether it has turned up since the last look.
+    fn look(&mut self) -> bool {
+        let there = self.folder.as_deref().is_some_and(|f| orc::locate_title(&expand_home(f)).is_some());
+        let was_there = std::mem::replace(&mut self.there, there);
+        there && !was_there
+    }
+}
+
 /// Shown when the data can't be found: offers a CD with the data, if one is in a drive, and asks
 /// for a folder, until one opens (for the caller to remember) or the user quits. Every few seconds
 /// it looks again for a CD, and opens the folder chosen last time if it has turned up (a CD put
@@ -563,24 +586,20 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &Settings)
     let theme = prefs.current_theme();
     let reduced = prefs.reduced_memory;
     let mut screen = LocateScreen::new(settings);
-    let saved = settings.data_folder().map(str::to_owned);
-    let saved_there = |saved: &Option<String>| saved.as_deref().is_some_and(|s| orc::locate_title(&expand_home(s)).is_some());
-    // Whether the saved folder has the data, so it's opened when it turns up, not tried again
-    // and again if it's there but won't open.
-    let mut was_there = saved_there(&saved);
+    let mut saved = SavedFolder::new(settings.data_folder().map(str::to_owned));
     let mut redraw = true;
     let mut next_check = Instant::now() + CHECK_EVERY;
     loop {
         if Instant::now() >= next_check {
-            let there = saved_there(&saved);
             // Not while a folder is being typed, which would be cut off.
-            if there && !was_there && !screen.typed {
-                if let Ok(data) = open_showing(terminal, &mut screen, theme, saved.as_deref().unwrap_or_default(), reduced)? {
-                    return Ok(Some(data));
+            if saved.look() && !screen.typed {
+                let folder = saved.folder.clone().unwrap_or_default();
+                match open_showing(terminal, &mut screen, theme, &folder, reduced)? {
+                    Ok(data) => return Ok(Some(data)),
+                    Err(msg) => screen.message = Some(msg),
                 }
                 redraw = true;
             }
-            was_there = there;
             redraw |= screen.found_discs(orc::disc_folders(), orc::unmounted_discs());
             next_check = Instant::now() + CHECK_EVERY;
         }
@@ -620,6 +639,9 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &Settings)
                     continue;
                 }
                 screen.found_discs(orc::disc_folders(), orc::unmounted_discs());
+                // The disc may be the folder chosen last time: it's read or copied as asked here,
+                // not opened again by the next look (after a copy is cancelled, say).
+                saved.look();
                 // Mounted: read or copy it straight away if it's the ORC CD; if not, the CD row says so.
                 if let Some(cd) = screen.cd.clone() {
                     if then_copy {
@@ -926,5 +948,29 @@ mod tests {
         assert_eq!(expand_home("~"), home);
         assert_eq!(expand_home("/mnt/cdrom"), std::path::PathBuf::from("/mnt/cdrom"));
         assert_eq!(expand_home("~user/x"), std::path::PathBuf::from("~user/x"));
+    }
+
+    /// The folder chosen last time counts as turning up once, when the data appears in it, and
+    /// not at all if it appears before a look that isn't acted on (a disc mounted by the screen).
+    #[test]
+    fn the_saved_folder_turns_up_once() {
+        let cd = std::env::temp_dir().join(format!("orc-tui-saved-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cd);
+        let mut saved = SavedFolder::new(Some(cd.to_string_lossy().into_owned()));
+        assert!(!saved.look());
+        std::fs::create_dir_all(&cd).expect("folder");
+        std::fs::write(cd.join("OBJ.aaa"), "").expect("OBJ.aaa");
+        std::fs::write(cd.join("CNT.IDX"), "").expect("CNT.IDX");
+        assert!(saved.look(), "turned up");
+        assert!(!saved.look(), "once");
+        // Already there at the start: not opened by a look.
+        assert!(!SavedFolder::new(saved.folder.clone()).look());
+        // Gone (the disc taken out) and back, but looked at in between, as after a mount.
+        std::fs::remove_file(cd.join("OBJ.aaa")).expect("remove");
+        assert!(!saved.look());
+        std::fs::write(cd.join("OBJ.aaa"), "").expect("OBJ.aaa");
+        assert!(saved.look());
+        let _ = std::fs::remove_dir_all(&cd);
+        assert!(!SavedFolder::new(None).look());
     }
 }

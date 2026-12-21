@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The files copied, under the names they're given in the copy, small one first.
 const FILES: [&str; 2] = ["CNT.IDX", "OBJ.aaa"];
@@ -20,6 +21,9 @@ const CHUNK: usize = 256 << 10;
 pub struct Progress {
     copied: AtomicU64,
     cancel: AtomicBool,
+    /// The files being written under temporary names, for `abandon` to delete. Held while one is
+    /// made or the files are renamed, so `abandon` comes before or after, never in the middle.
+    partials: Mutex<Vec<PathBuf>>,
 }
 
 impl Progress {
@@ -31,6 +35,55 @@ impl Progress {
     /// Asks the copy to stop; it deletes what it had copied and fails with `ErrorKind::Interrupted`.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Cancels the copy and deletes what it had copied now, rather than waiting for it to: for
+    /// when the app is about to end. A file still open is deleted once it's closed.
+    pub fn abandon(&self) {
+        let mut partials = self.partials();
+        self.cancel();
+        for path in partials.drain(..) {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn cancelled(&self) -> io::Result<()> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        Ok(())
+    }
+
+    fn partials(&self) -> MutexGuard<'_, Vec<PathBuf>> {
+        self.partials.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Makes the file `path`, to be written and then renamed by `keep`, unless the copy has
+    /// been cancelled.
+    fn create_partial(&self, path: PathBuf) -> io::Result<(Partial, fs::File)> {
+        let mut partials = self.partials();
+        self.cancelled()?;
+        let file = fs::File::create(&path)?;
+        partials.push(path.clone());
+        Ok((Partial(path), file))
+    }
+
+    /// Gives each partial file its real name, unless the copy has been cancelled.
+    fn keep(&self, files: Vec<(Partial, PathBuf)>) -> io::Result<()> {
+        let mut partials = self.partials();
+        self.cancelled()?;
+        for (mut partial, target) in files {
+            fs::rename(&partial.0, &target)?;
+            // Renamed: nothing left to delete.
+            partials.retain(|p| *p != partial.0);
+            partial.0 = PathBuf::new();
+        }
+        Ok(())
     }
 }
 
@@ -103,16 +156,13 @@ impl Drop for Partial {
     }
 }
 
-/// Copies `from` to `to` in chunks, only its first `length` bytes if given, adding to `progress`
-/// as it goes, and flushes it to disk.
-fn copy_file(from: &Path, to: &Path, length: Option<u64>, progress: &Progress) -> io::Result<()> {
+/// Copies `from` to `target` in chunks, only its first `length` bytes if given, adding to
+/// `progress` as it goes, and flushes it to disk.
+fn copy_file(from: &Path, mut target: fs::File, length: Option<u64>, progress: &Progress) -> io::Result<()> {
     let mut source = fs::File::open(from)?.take(length.unwrap_or(u64::MAX));
-    let mut target = fs::File::create(to)?;
     let mut buffer = vec![0; CHUNK];
     loop {
-        if progress.cancel.load(Ordering::Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-        }
+        progress.cancelled()?;
         let n = match source.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => n,
@@ -133,19 +183,15 @@ pub fn copy_data(from: &TitleLocation, to: &Path, title_length: Option<u64>, pro
     fs::create_dir_all(to)?;
     let mut partials = Vec::new();
     for ((source, name), length) in sources(from).into_iter().zip(FILES).zip([None, title_length]) {
-        let partial = Partial(to.join(format!("{name}.part")));
-        copy_file(source, &partial.0, length, progress)?;
+        let (partial, file) = progress.create_partial(to.join(format!("{name}.part")))?;
+        copy_file(source, file, length, progress)?;
         let (want, got) = (length.map_or_else(|| fs::metadata(source).map(|m| m.len()), Ok)?, fs::metadata(&partial.0)?.len());
         if want != got {
             return Err(io::Error::other(format!("{name} came out {got} bytes long instead of {want}")));
         }
         partials.push((partial, to.join(name)));
     }
-    for (mut partial, target) in partials {
-        fs::rename(&partial.0, &target)?;
-        // Renamed: nothing left to delete.
-        partial.0 = PathBuf::new();
-    }
+    progress.keep(partials)?;
     orc::locate_title(to).ok_or_else(|| io::Error::other("the copied files can't be found"))
 }
 
@@ -218,6 +264,45 @@ mod tests {
         let error = copy_data(&from, &to, None, &progress).err().expect("cancelled");
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+    }
+
+    /// `abandon` deletes the files being written at once, and none are made or renamed after.
+    #[test]
+    fn an_abandoned_copy_leaves_nothing() {
+        let to = crate::settings::data_dir().unwrap();
+        fs::create_dir_all(&to).unwrap();
+        let progress = Progress::default();
+        let (partial, mut file) = progress.create_partial(to.join("OBJ.aaa.part")).unwrap();
+        file.write_all(b"half").unwrap();
+        // Dropped later, as the copying thread would be when it next looks.
+        progress.abandon();
+        // Windows may list a file deleted while open until it's closed.
+        if cfg!(not(windows)) {
+            assert_eq!(fs::read_dir(&to).unwrap().count(), 0, "deleted with the file still open");
+        }
+        let error = progress.create_partial(to.join("CNT.IDX.part")).err().expect("cancelled");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        let error = progress.keep(vec![(partial, to.join("OBJ.aaa"))]).expect_err("cancelled");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        drop(file);
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+    }
+
+    /// Cancelled once both files are copied, the copy is still cancelled: nothing is renamed.
+    #[test]
+    fn a_copy_cancelled_before_the_renames_leaves_nothing() {
+        let to = crate::settings::data_dir().unwrap();
+        fs::create_dir_all(&to).unwrap();
+        fs::write(to.join("OBJ.aaa"), "an earlier copy").unwrap();
+        let progress = Progress::default();
+        let (partial, file) = progress.create_partial(to.join("OBJ.aaa.part")).unwrap();
+        drop(file);
+        progress.cancel();
+        let error = progress.keep(vec![(partial, to.join("OBJ.aaa"))]).expect_err("cancelled");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        let left: Vec<_> = fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["OBJ.aaa"]);
+        assert_eq!(fs::read(to.join("OBJ.aaa")).unwrap(), b"an earlier copy");
     }
 
     #[test]
