@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(b.notes.len(), 1);
         assert_eq!((b.notes[0].place.anchor, b.notes[0].pages.clone()), (Anchor::new(6, 0), vec!["was".to_string()]));
         // Saved to the file, and shown beside its line.
-        assert_eq!(crate::marginalia::load(), b.notes);
+        assert_eq!(crate::marginalia::load().unwrap(), b.notes);
         let buf = draw(&mut b);
         assert_eq!(row(&buf, b.body_top + 6 - 2)[88..].trim_end(), "was");
     }
@@ -624,7 +624,7 @@ mod tests {
         assert!(!press(&mut b, KeyCode::Char('n')));
         press_with(&mut b, KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert!(press(&mut b, KeyCode::Char('y')), "yes quits");
-        assert!(b.notes.is_empty() && crate::marginalia::load().is_empty(), "and nothing was saved");
+        assert!(b.notes.is_empty() && crate::marginalia::load().unwrap().is_empty(), "and nothing was saved");
         assert_eq!(crate::settings::Settings::load().get("last_place.book"), Some("ANTHEM"), "but the place was");
     }
 
@@ -642,6 +642,24 @@ mod tests {
         assert!(b.notes.is_empty());
         assert!(b.status.as_ref().is_some_and(|s| s.error && s.text.starts_with("Couldn't save the note")));
         assert!(row(&draw(&mut b), 23).contains("Couldn't save the note"));
+    }
+
+    /// A notes file that couldn't be read isn't replaced: saving keeps the note open, and says why.
+    #[test]
+    fn a_notes_file_that_couldnt_be_read_is_left_alone() {
+        let path = config_dir().expect("config folder").join("marginalia.toml");
+        std::fs::create_dir_all(path.parent().expect("config folder")).expect("folder");
+        std::fs::write(&path, b"[[note]]\npages = [\"caf\xe9\"]\n").expect("write");
+        let title = Title::empty();
+        let mut b = reading(&title);
+        press(&mut b, KeyCode::Char('M'));
+        type_text(&mut b, "kept");
+        press_with(&mut b, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert_eq!(entry(&b).editor.pages(), ["kept"]);
+        assert!(b.notes.is_empty());
+        let status = b.status.as_ref().expect("a message");
+        assert_eq!(status.text, "Couldn't save the note: marginalia.toml couldn't be read when ORC-TUI started, so it isn't replaced");
+        assert_eq!(std::fs::read(&path).expect("read"), b"[[note]]\npages = [\"caf\xe9\"]\n");
     }
 
     #[test]

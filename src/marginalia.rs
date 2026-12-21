@@ -23,10 +23,8 @@
 //! text is skipped. Notes are written in reading order under comments naming their books and
 //! chapters; notes of books or chapters the data doesn't have are kept.
 
-use crate::bookmarks::Place;
-use crate::layout::Anchor;
+use crate::bookmarks::{Place, PlaceFields};
 use crate::settings::{self, quote, unquote, without_comment};
-use std::fs;
 use std::io;
 use std::path::PathBuf;
 
@@ -40,7 +38,7 @@ pub struct Note {
 }
 
 pub fn path() -> Option<PathBuf> {
-    Some(settings::config_dir()?.join("marginalia.toml"))
+    settings::config_file("marginalia.toml")
 }
 
 /// Reads the strings of a TOML array from `text`, which starts inside the array, onto `out`.
@@ -72,21 +70,17 @@ fn array_strings(text: &str, out: &mut Vec<String>) -> bool {
 fn parse(text: &str) -> Vec<Note> {
     #[derive(Default)]
     struct Partial {
-        book: Option<String>,
-        topic: Option<i32>,
-        paragraph: usize,
-        word: usize,
+        place: PlaceFields,
         excerpt: String,
         pages: Vec<String>,
     }
     let mut out = Vec::new();
     let mut cur: Option<Partial> = None;
     let mut flush = |cur: &mut Option<Partial>| {
-        if let Some(Partial { book: Some(book), topic: Some(topic), paragraph, word, excerpt, mut pages }) = cur.take() {
-            pages.retain(|p| !p.trim().is_empty());
-            if !pages.is_empty() {
-                out.push(Note { place: Place { book, topic, anchor: Anchor::new(paragraph, word) }, excerpt, pages });
-            }
+        let Some(Partial { place, excerpt, mut pages }) = cur.take() else { return };
+        pages.retain(|p| !p.trim().is_empty());
+        if let (Some(place), false) = (place.place(), pages.is_empty()) {
+            out.push(Note { place, excerpt, pages });
         }
     };
     // Inside a `pages` array that goes on over more lines.
@@ -105,10 +99,7 @@ fn parse(text: &str) -> Vec<Note> {
         }
         let Some((k, v)) = line.split_once('=') else { continue };
         match k.trim() {
-            "book" => entry.book = Some(unquote(v)),
-            "topic" => entry.topic = unquote(v).parse().ok(),
-            "paragraph" => entry.paragraph = unquote(v).parse().unwrap_or(0),
-            "word" => entry.word = unquote(v).parse().unwrap_or(0),
+            k if entry.place.read(k, v) => {}
             "excerpt" => entry.excerpt = unquote(v),
             "pages" => {
                 if let Some(rest) = v.trim().strip_prefix('[') {
@@ -141,14 +132,9 @@ fn format(notes: &[Note], book: impl Fn(&str) -> (usize, String), chapter: impl 
         } else {
             text.push('\n');
         }
-        text.push_str(&format!(
-            "[[note]]\nbook = {}\ntopic = {}\nparagraph = {}\nword = {}\nexcerpt = {}\npages = [\n",
-            quote(&p.book),
-            p.topic,
-            p.anchor.paragraph,
-            p.anchor.word,
-            quote(&n.excerpt)
-        ));
+        text.push_str("[[note]]\n");
+        text.push_str(&p.to_toml());
+        text.push_str(&format!("excerpt = {}\npages = [\n", quote(&n.excerpt)));
         for page in &n.pages {
             text.push_str(&format!("  {},\n", quote(page)));
         }
@@ -158,20 +144,22 @@ fn format(notes: &[Note], book: impl Fn(&str) -> (usize, String), chapter: impl 
     text
 }
 
-/// Writes all the notes to the file, replacing it. See `format` for `book` and `chapter`.
+/// Writes all the notes to the file, replacing it, unless it couldn't be read when it was loaded.
+/// See `format` for `book` and `chapter`.
 pub fn save(notes: &[Note], book: impl Fn(&str) -> (usize, String), chapter: impl Fn(i32) -> String) -> io::Result<()> {
-    let path = path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config folder found"))?;
-    settings::write_atomic(&path, &format(notes, book, chapter))
+    settings::save_config(path(), &format(notes, book, chapter))
 }
 
-/// Loads the notes; a missing or unreadable file gives none.
-pub fn load() -> Vec<Note> {
-    path().and_then(|p| fs::read_to_string(p).ok()).map(|t| parse(&t)).unwrap_or_default()
+/// Loads the notes; none if there's no file yet. A file that can't be read is an error, and
+/// `save` then leaves it alone.
+pub fn load() -> io::Result<Vec<Note>> {
+    Ok(parse(&settings::load_config(path())?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::Anchor;
 
     fn note(book: &str, topic: i32, paragraph: usize, word: usize, pages: &[&str]) -> Note {
         Note {

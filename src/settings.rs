@@ -7,6 +7,9 @@
 //! value, but not inside a quoted one) are understood. Settings are named by group and
 //! key, as in `ui.theme`; `data_folder` comes before any group. Keys this version doesn't use are
 //! kept when the file is rewritten.
+//!
+//! The bookmarks and notes files are read and written here too (`load_config`, `save_config`). A
+//! file that can't be read, such as one an editor saved in another encoding, is never written over.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -84,7 +87,71 @@ pub fn data_dir() -> Option<PathBuf> {
 
 /// Location of the settings file, or None if no config folder can be determined.
 pub fn path() -> Option<PathBuf> {
-    Some(config_dir()?.join("settings.toml"))
+    config_file("settings.toml")
+}
+
+/// The file `name` in the config folder, or None if no config folder can be determined.
+pub fn config_file(name: &str) -> Option<PathBuf> {
+    Some(config_dir()?.join(name))
+}
+
+/// Config files that couldn't be read when they were loaded, and why. `save_config` doesn't
+/// replace them: what was loaded in their place is empty, and saving it would lose what they hold.
+static UNREADABLE: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+fn unreadable_list() -> MutexGuard<'static, Vec<(PathBuf, String)>> {
+    UNREADABLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The config files that couldn't be read when they were loaded, by name, with why.
+pub fn unreadable() -> Vec<(String, String)> {
+    let dir = config_dir();
+    unreadable_list()
+        .iter()
+        .filter(|(path, _)| path.parent() == dir.as_deref())
+        .map(|(path, why)| (path.file_name().unwrap_or_default().to_string_lossy().into_owned(), why.clone()))
+        .collect()
+}
+
+/// A config file's text: empty if there's no file yet. A byte order mark at the start, which
+/// some editors add, is dropped.
+fn read_text(path: &Path) -> io::Result<String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(e),
+    };
+    let text = String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "it isn't UTF-8 text"))?;
+    Ok(match text.strip_prefix('\u{FEFF}') {
+        Some(rest) => rest.to_string(),
+        None => text,
+    })
+}
+
+/// Reads a config file to load it: empty if there's no file yet or no config folder. A file that
+/// can't be read is remembered, and `save_config` won't replace it for the rest of the session.
+pub fn load_config(path: Option<PathBuf>) -> io::Result<String> {
+    let Some(path) = path else { return Ok(String::new()) };
+    read_text(&path).inspect_err(|e| {
+        let mut list = unreadable_list();
+        if !list.iter().any(|(p, _)| *p == path) {
+            list.push((path, e.to_string()));
+        }
+    })
+}
+
+fn no_config_folder() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "no config folder found")
+}
+
+/// Writes a config file (see `write_atomic`), unless it couldn't be read when it was loaded.
+pub fn save_config(path: Option<PathBuf>, text: &str) -> io::Result<()> {
+    let path = path.ok_or_else(no_config_folder)?;
+    if unreadable_list().iter().any(|(p, _)| *p == path) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return Err(io::Error::other(format!("{name} couldn't be read when ORC-TUI started, so it isn't replaced")));
+    }
+    write_atomic(&path, text)
 }
 
 /// Held while the settings file is written. The reading place can be saved from another thread
@@ -95,26 +162,19 @@ fn save_lock() -> MutexGuard<'static, ()> {
     SAVE_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn settings_path() -> io::Result<PathBuf> {
-    path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config folder found"))
-}
-
 /// `Settings::update` on the file at `path`. A file that can't be read is left alone rather than
 /// replaced by one holding only the change.
 fn update_at(path: &Path, change: impl FnOnce(&mut Settings)) -> io::Result<()> {
     let _lock = save_lock();
-    let mut settings = match fs::read_to_string(path) {
-        Ok(text) => Settings::parse(&text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
-        Err(e) => return Err(e),
-    };
+    let mut settings = Settings::parse(&read_text(path)?);
     change(&mut settings);
     write_atomic(path, &settings.format())
 }
 
 /// Writes a file in the config folder via a temporary file, flushed to disk before it replaces
-/// the old one, so neither a crash nor a power cut can leave the file half-written.
-pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+/// the old one, so neither a crash nor a power cut can leave the file half-written. If writing
+/// fails, the temporary file is deleted.
+fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -122,12 +182,16 @@ pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     // where one could move the other's half-written file into place.
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
-    {
+    let write = || {
         let mut file = fs::File::create(&tmp)?;
         file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-    } // closed here: Windows can't rename a file that is still open
-    fs::rename(&tmp, path)
+        file.sync_all()
+    }; // closed when it returns: Windows can't rename a file that is still open
+    let result = write().and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// `line` without the `#` comment at its end, if any. A `#` inside a quoted value is part of it.
@@ -191,10 +255,10 @@ pub fn quote(v: &str) -> String {
 }
 
 impl Settings {
-    /// Loads the settings file; a missing or unreadable file gives empty settings.
+    /// Loads the settings file; a missing or unreadable file gives empty settings, and one that
+    /// can't be read isn't replaced by `save` (see `load_config`).
     pub fn load() -> Settings {
-        let Some(text) = path().and_then(|p| fs::read_to_string(p).ok()) else { return Settings::default() };
-        Settings::parse(&text)
+        Settings::parse(&load_config(path()).unwrap_or_default())
     }
 
     fn parse(text: &str) -> Settings {
@@ -233,19 +297,19 @@ impl Settings {
         self.set("data_folder", folder);
     }
 
-    /// Writes the settings file (with `write_atomic`, so it's never left half-written) and returns
-    /// its path.
+    /// Writes the settings file (with `save_config`, so it's never left half-written, nor written
+    /// over if it couldn't be read) and returns its path.
     pub fn save(&self) -> io::Result<PathBuf> {
-        let path = settings_path()?;
+        let path = path().ok_or_else(no_config_folder)?;
         let _lock = save_lock();
-        write_atomic(&path, &self.format())?;
+        save_config(Some(path.clone()), &self.format())?;
         Ok(path)
     }
 
     /// Reads the settings file, applies `change` and writes it back, with no other write in
     /// between. Used to save the reading place when the app is told to stop (see `tui::shutdown`).
     pub fn update(change: impl FnOnce(&mut Settings)) -> io::Result<()> {
-        update_at(&settings_path()?, change)
+        update_at(&path().ok_or_else(no_config_folder)?, change)
     }
 
     /// The settings file's text, laid out as in `LAYOUT`. Numbers and true/false are written
@@ -358,5 +422,43 @@ mod tests {
         let dir = path.parent().expect("config folder");
         let names: Vec<_> = fs::read_dir(dir).expect("config folder").map(|e| e.expect("entry").file_name()).collect();
         assert_eq!(names, ["settings.toml"], "no temporary file left");
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_isnt_replaced() {
+        let path = config_file("bookmarks.toml").expect("config folder");
+        fs::create_dir_all(path.parent().expect("config folder")).expect("config folder");
+        // Saved by an editor in Windows-1252: é is one byte, not UTF-8.
+        let text = b"[[bookmark]]\nexcerpt = \"caf\xe9\"\n";
+        fs::write(&path, text).expect("write");
+        let err = load_config(Some(path.clone())).expect_err("not UTF-8");
+        assert_eq!(err.to_string(), "it isn't UTF-8 text");
+        assert_eq!(unreadable(), [("bookmarks.toml".to_string(), "it isn't UTF-8 text".to_string())]);
+        let err = save_config(Some(path.clone()), "").expect_err("not replaced");
+        assert_eq!(err.to_string(), "bookmarks.toml couldn't be read when ORC-TUI started, so it isn't replaced");
+        assert_eq!(fs::read(&path).expect("read"), text, "left as it was");
+        // Other files still save.
+        save_config(config_file("marginalia.toml"), "x").expect("other files save");
+    }
+
+    #[test]
+    fn a_missing_file_is_empty_and_a_byte_order_mark_is_dropped() {
+        assert_eq!(load_config(path()).expect("no file yet"), "");
+        let path = path().expect("config folder");
+        fs::create_dir_all(path.parent().expect("config folder")).expect("config folder");
+        fs::write(&path, "\u{FEFF}data_folder = \"/ORC\"\n").expect("write");
+        assert_eq!(Settings::load().data_folder(), Some("/ORC"));
+        assert!(unreadable().is_empty());
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_temporary_file() {
+        // A folder where the file goes can't be replaced by it.
+        let path = path().expect("config folder");
+        fs::create_dir_all(&path).expect("folder");
+        Settings::default().save().expect_err("can't replace a folder");
+        let dir = path.parent().expect("config folder");
+        let names: Vec<_> = fs::read_dir(dir).expect("config folder").map(|e| e.expect("entry").file_name()).collect();
+        assert_eq!(names, ["settings.toml"]);
     }
 }

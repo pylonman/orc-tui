@@ -320,7 +320,7 @@ mod tests {
         assert_eq!(b.notes.len(), 3);
         assert!(b.notes.iter().all(|n| n.pages[0] != "Beta"));
         // Saved, in reading order.
-        let saved: Vec<String> = marginalia::load().into_iter().map(|n| n.pages[0].clone()).collect();
+        let saved: Vec<String> = marginalia::load().unwrap().into_iter().map(|n| n.pages[0].clone()).collect();
         assert_eq!(saved, ["Alpha", "Gamma, a note long enough to wrap onto a second line", "Delta"]);
         assert!(matches!(b.overlay, Some(Overlay::Notes { deleting: None })), "the list stays open");
         assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("Note deleted"));
