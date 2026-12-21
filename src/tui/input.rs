@@ -49,6 +49,12 @@ pub(super) fn plain_letter(k: &KeyEvent, c: char) -> bool {
     matches!(k.code, KeyCode::Char(x) if x.eq_ignore_ascii_case(&c)) && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
 }
 
+/// Whether `k` is a character with Ctrl or Alt, which no shortcut outside a text box uses (but
+/// Ctrl+C, handled first). Ignored, so Ctrl+R, say, doesn't remove a bookmark as r does.
+pub(super) fn modified_char(k: &KeyEvent) -> bool {
+    matches!(k.code, KeyCode::Char(_)) && k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
 /// Keys that close a popup: ← (and A), Esc, Backspace and q.
 pub(super) fn closes(k: &KeyEvent) -> bool {
     directions(k).left || matches!(k.code, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q'))
@@ -127,6 +133,9 @@ impl Browser<'_> {
         if matches!(self.overlay, Some(Overlay::DataFolder { .. })) {
             return self.on_data_folder_key(k);
         }
+        if modified_char(&k) {
+            return;
+        }
         // While the note picker asks before deleting, only y and n answer.
         if let Some(Overlay::NotePicker { sel, deleting: Some(i) }) = self.overlay {
             return self.on_note_picker_key(&k, sel, Some(i));
@@ -179,6 +188,9 @@ impl Browser<'_> {
         }
         if self.overlay.is_some() {
             self.on_overlay_key(k);
+            return false;
+        }
+        if modified_char(&k) {
             return false;
         }
         let Directions { up, down, left, right } = directions(&k);
@@ -246,7 +258,7 @@ impl Browser<'_> {
             return false;
         }
         // 'm' lists the margin notes, as 'b' does bookmarks; 'M' while reading writes or picks one.
-        if ch('m') && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        if ch('m') {
             self.open_notes();
             return false;
         }
@@ -262,12 +274,12 @@ impl Browser<'_> {
         }
 
         if self.view == View::Reader {
-            if ch('M') && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            if ch('M') {
                 self.note_key();
                 return false;
             }
             // + (or =, the same key without Shift) and - turn the pages of the top margin note.
-            if matches!(k.code, KeyCode::Char('+' | '=' | '-')) && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            if matches!(k.code, KeyCode::Char('+' | '=' | '-')) {
                 self.turn_note_page(if ch('-') { -1 } else { 1 });
                 return false;
             }
@@ -338,7 +350,7 @@ impl Browser<'_> {
 mod tests {
     use super::*;
     use crate::bookmarks::{Bookmark, Place};
-    use crate::layout::Anchor;
+    use crate::layout::{Anchor, TextLine};
     use crate::orc::{LibraryEntry, Title};
     use crate::tui::options::{option_index, Opt};
     use crate::tui::test_support::{browser, folder};
@@ -536,5 +548,34 @@ mod tests {
         assert_eq!(b.library.rows[i].id, "A.1.1");
         assert!(b.library.collapsed.contains("B"), "other folders stay as they were");
         assert_eq!(b.book_row("NOPE"), None);
+    }
+
+    /// Letters with Ctrl or Alt aren't the shortcuts the letters are: Ctrl+D doesn't turn to the
+    /// next chapter, nor Ctrl+R remove a bookmark.
+    #[test]
+    fn letters_with_ctrl_or_alt_do_nothing() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        (b.book.group, b.book.chapters) = ("A".into(), vec![1, 2, 3]);
+        b.reader.chapter = 1;
+        b.reader.lines = (0..60).map(|i| TextLine { anchor: Some(Anchor::new(i, 0)), ..TextLine::default() }).collect();
+        b.body_height = 20;
+        b.bookmarks = vec![Bookmark { place: Place { book: "A".into(), topic: 2, anchor: Anchor::default() }, excerpt: String::new() }];
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT, KeyModifiers::CONTROL | KeyModifiers::ALT] {
+            for view in [View::Library, View::Chapters, View::Reader] {
+                b.view = view;
+                for c in ('a'..='z').chain('A'..='Z').filter(|c| !c.eq_ignore_ascii_case(&'c')) {
+                    assert!(!b.on_key(KeyEvent::new(KeyCode::Char(c), modifiers)), "{modifiers:?} {c} quits");
+                    assert!(b.view == view && b.overlay.is_none(), "{modifiers:?} {c}");
+                    assert_eq!((b.reader.chapter, b.reader.scroll), (1, 0), "{modifiers:?} {c}");
+                }
+            }
+            b.open_bookmarks();
+            for c in ['r', 'R', 'b', 'q', 'a'] {
+                b.on_key(KeyEvent::new(KeyCode::Char(c), modifiers));
+                assert!(matches!(b.overlay, Some(Overlay::Bookmarks)) && b.bookmarks.len() == 1, "{modifiers:?} {c}");
+            }
+            b.overlay = None;
+        }
     }
 }

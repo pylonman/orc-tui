@@ -10,6 +10,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::widgets::Clear;
 use super::{Browser, Overlay, Status};
+use super::input::modified_char;
 use super::mouse::{hint_keys, Target};
 use super::note_editor::NoteEditor;
 use super::notes::{NoteBox, Side, BOX_ROWS, NOTE_PITCH, NOTE_WIDTH};
@@ -185,6 +186,9 @@ impl Browser<'_> {
         let ctrl = ctrl(&k);
         let quit = ctrl && matches!(k.code, KeyCode::Char('c' | 'C'));
         if let Some(question) = e.asking {
+            if modified_char(&k) {
+                return false;
+            }
             match (k.code, question) {
                 (KeyCode::Char('y' | 'Y'), Question::Discard { quit: true }) => {
                     self.save_place();

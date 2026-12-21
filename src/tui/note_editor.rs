@@ -186,11 +186,13 @@ impl NoteEditor {
         let to = to.min(self.text().len());
         self.pages[self.page].drain(from..to);
         self.cursor = from;
+        // Joining two words can make one too long for its line, and so the page a line longer.
+        self.reflow();
     }
 
     /// Moves the lines past `PAGE_LINES` on each page, from the one shown on, to the top of the
     /// next page, on a line of their own, adding a page after the last if need be. The cursor goes
-    /// with its text. Nothing moves back when text is deleted.
+    /// with its text. Nothing moves back to the page before when text is deleted.
     fn reflow(&mut self) {
         let mut i = self.page;
         while i < self.pages.len() {
@@ -437,5 +439,19 @@ mod tests {
         assert_eq!(e.pages(), ["aaaa bbbb cccc dddd eeee"]);
         press(&mut e, KeyCode::Char('w'), KeyModifiers::CONTROL);
         assert_eq!(e.pages(), ["aaaa bbbb cccc dddd"]);
+    }
+
+    /// Deleting the space between two words can make the page a line longer; the line past the
+    /// eighth goes to the next page.
+    #[test]
+    fn deleting_can_push_a_line_to_the_next_page() {
+        let words = [("a", 17), ("b", 10), ("c", 10), ("d", 17)].map(|(c, n)| c.repeat(n)).join(" ");
+        let mut e = NoteEditor::new(&[format!("{words}\n1\n2\n3\n4\n5\n6")]);
+        assert_eq!(e.lines().len(), PAGE_LINES);
+        e.cursor = 28;
+        press(&mut e, KeyCode::Delete, KeyModifiers::NONE);
+        assert_eq!(e.lines().len(), PAGE_LINES);
+        assert_eq!((e.page().1, e.cursor), (2, 28));
+        assert_eq!(e.pages()[1], "6");
     }
 }

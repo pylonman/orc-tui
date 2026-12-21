@@ -2,7 +2,7 @@
 //! **New note** to write another, and `Del` deletes the highlighted note.
 
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::widgets::Clear;
 use super::{Browser, Overlay};
@@ -58,7 +58,6 @@ impl Browser<'_> {
             return;
         }
         let note = self.picked_note(sel);
-        let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         if k.code == KeyCode::Enter || directions(k).right {
             match note {
                 Some(i) => self.edit_note(i),
@@ -67,7 +66,7 @@ impl Browser<'_> {
                     self.new_note();
                 }
             }
-        } else if plain && matches!(k.code, KeyCode::Char('+' | '=' | '-')) {
+        } else if matches!(k.code, KeyCode::Char('+' | '=' | '-')) {
             if let Some(i) = note {
                 let delta = if k.code == KeyCode::Char('-') { -1 } else { 1 };
                 let page = step_round(self.note_page(i), delta, self.notes[i].pages.len());
@@ -77,7 +76,7 @@ impl Browser<'_> {
             if let (Some(i), Some(Overlay::NotePicker { deleting, .. })) = (note, &mut self.overlay) {
                 *deleting = Some(i);
             }
-        } else if closes(k) || (plain && k.code == KeyCode::Char('M')) {
+        } else if closes(k) || k.code == KeyCode::Char('M') {
             self.overlay = None;
         }
     }
@@ -145,6 +144,7 @@ impl Browser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::crossterm::event::KeyModifiers;
     use crate::bookmarks::Place;
     use crate::layout::{Anchor, TextLine};
     use crate::marginalia::{self, Note};

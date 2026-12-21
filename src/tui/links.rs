@@ -4,7 +4,7 @@
 use crate::layout::{columns, word_at, Anchor, TextLine};
 use crate::orc::books;
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use super::{Browser, Status};
 use super::find::JUMP_CONTEXT;
@@ -62,10 +62,9 @@ impl Browser<'_> {
     /// `r` and `R` select the next or previous link; Enter follows the selected link while it's on
     /// screen. Returns false for other keys, and for Enter with no link on screen selected.
     pub(super) fn on_link_key(&mut self, k: &KeyEvent) -> bool {
-        let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match k.code {
-            KeyCode::Char('r') if plain => self.step_link(true),
-            KeyCode::Char('R') if plain => self.step_link(false),
+            KeyCode::Char('r') => self.step_link(true),
+            KeyCode::Char('R') => self.step_link(false),
             KeyCode::Enter => match self.selected_link() {
                 Some(i) => self.follow_link(i),
                 None => return false,
@@ -188,6 +187,7 @@ impl Browser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::crossterm::event::KeyModifiers;
     use crate::layout::layout;
     use crate::orc::{Paragraph, Span, Title};
 
