@@ -10,10 +10,13 @@
 //!
 //! The bookmarks and notes files are read and written here too (`load_config`, `save_config`). A
 //! file that can't be read, such as one an editor saved in another encoding, is never written over.
+//! A malformed bookmark or note is turned into a comment at the end of its file (`set_aside`), so
+//! it neither gets in the way nor is lost.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -144,14 +147,74 @@ fn no_config_folder() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "no config folder found")
 }
 
-/// Writes a config file (see `write_atomic`), unless it couldn't be read when it was loaded.
+/// The line over the entries `set_aside` has turned into comments, at the end of their file.
+const SET_ASIDE: &str = "# Entries ORC-TUI couldn't read:";
+
+/// The entries set aside in a config file's text: the comments after `SET_ASIDE`.
+fn kept_aside(text: &str) -> Vec<&str> {
+    text.lines().skip_while(|l| *l != SET_ASIDE).skip(1).filter(|l| l.starts_with('#')).collect()
+}
+
+/// `text` with the comments `aside` at its end, under `SET_ASIDE`.
+fn with_aside(text: &str, aside: &[impl AsRef<str>]) -> String {
+    let mut out = text.trim_end().to_string() + "\n";
+    if !aside.is_empty() {
+        out.push_str(&format!("\n{SET_ASIDE}\n"));
+        for line in aside {
+            out.push_str(line.as_ref());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Turns the malformed entries of a config file into comments at its end, which `save_config`
+/// keeps there, and returns how many there were. `malformed` finds them in the file's text, as
+/// ranges of lines. A file that can't be read is left for `load_config` to report. If the file
+/// can't be written, it isn't replaced this session, as that would lose them.
+pub fn set_aside(path: Option<PathBuf>, malformed: impl Fn(&str) -> Vec<Range<usize>>) -> io::Result<usize> {
+    let Some(path) = path else { return Ok(0) };
+    let Ok(text) = read_text(&path) else { return Ok(0) };
+    let found = malformed(&text);
+    if found.is_empty() {
+        return Ok(0);
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let mut aside: Vec<String> = kept_aside(&text).into_iter().map(str::to_string).collect();
+    let mut moved = vec![false; lines.len()];
+    for range in &found {
+        // Comments after an entry are headings of the next one.
+        let entry = &lines[range.clone()];
+        let len = entry.iter().rposition(|l| !l.trim().is_empty() && !l.trim().starts_with('#')).map_or(0, |i| i + 1);
+        moved[range.start..range.start + len].fill(true);
+        if !aside.is_empty() {
+            aside.push("#".into());
+        }
+        aside.extend(entry[..len].iter().map(|l| format!("# {l}")));
+    }
+    // What's left, without the comments set aside before, which are in `aside`.
+    let old = lines.iter().position(|l| *l == SET_ASIDE).unwrap_or(lines.len());
+    let left = lines.iter().enumerate().filter(|&(i, l)| !moved[i] && (i < old || !l.starts_with('#')));
+    let left: Vec<&str> = left.map(|(_, &l)| l).collect();
+    write_atomic(&path, &with_aside(&left.join("\n"), &aside)).inspect_err(|e| {
+        unreadable_list().push((path, e.to_string()));
+    })?;
+    Ok(found.len())
+}
+
+/// Writes a config file (see `write_atomic`), unless it couldn't be read when it was loaded. The
+/// entries set aside in it are kept (see `set_aside`).
 pub fn save_config(path: Option<PathBuf>, text: &str) -> io::Result<()> {
     let path = path.ok_or_else(no_config_folder)?;
     if unreadable_list().iter().any(|(p, _)| *p == path) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         return Err(io::Error::other(format!("{name} couldn't be read when ORC-TUI started, so it isn't replaced")));
     }
-    write_atomic(&path, text)
+    let old = read_text(&path)?;
+    match kept_aside(&old) {
+        aside if aside.is_empty() => write_atomic(&path, text),
+        aside => write_atomic(&path, &with_aside(text, &aside)),
+    }
 }
 
 /// Held while the settings file is written. The reading place can be saved from another thread

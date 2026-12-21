@@ -20,12 +20,13 @@
 //! `excerpt` is the start of its line, for reading the file by hand. `pages` holds the note's pages
 //! in order, each a string with its line breaks escaped. An array on one line is read too, as
 //! someone editing the file by hand might write it. Empty pages are dropped, and a note with no
-//! text is skipped. Notes are written in reading order under comments naming their books and
+//! text is skipped. A malformed note is turned into a comment at the end of the file. Notes are written in reading order under comments naming their books and
 //! chapters; notes of books or chapters the data doesn't have are kept.
 
 use crate::bookmarks::{Place, PlaceFields};
 use crate::settings::{self, quote, unquote, without_comment};
 use std::io;
+use std::ops::Range;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,12 +44,15 @@ pub fn path() -> Option<PathBuf> {
 
 /// Reads the strings of a TOML array from `text`, which starts inside the array, onto `out`.
 /// Returns true if the array ends in `text`. Commas, brackets and `#` inside the quotes are the
-/// note's text.
-fn array_strings(text: &str, out: &mut Vec<String>) -> bool {
+/// note's text; anything else outside them sets `malformed`.
+fn array_strings(text: &str, out: &mut Vec<String>, malformed: &mut bool) -> bool {
     let mut chars = text.char_indices();
     while let Some((start, c)) = chars.next() {
         match c {
-            ']' => return true,
+            ']' => {
+                *malformed |= !text[start + 1..].trim().is_empty();
+                return true;
+            }
             '"' => {
                 let mut escaped = false;
                 let end = chars.by_ref().find_map(|(i, c)| {
@@ -57,60 +61,77 @@ fn array_strings(text: &str, out: &mut Vec<String>) -> bool {
                     closes.then_some(i)
                 });
                 // No closing quote: not a string, and nothing more on the line is.
-                let Some(end) = end else { return false };
+                let Some(end) = end else {
+                    *malformed = true;
+                    return false;
+                };
                 out.push(unquote(&text[start..=end]));
             }
-            _ => {}
+            c => *malformed |= c != ',' && !c.is_whitespace(),
         }
     }
     false
 }
 
-/// Parses the notes file format; notes missing a book or topic, or with no text, are skipped.
-fn parse(text: &str) -> Vec<Note> {
+/// Parses the notes file format; notes with no text are skipped. Also returns the lines of each
+/// malformed note: one with no book or topic, a number that isn't one, a page without its quotes,
+/// or anything else that isn't part of a note.
+fn parse(text: &str) -> (Vec<Note>, Vec<Range<usize>>) {
     #[derive(Default)]
     struct Partial {
+        /// The line it starts on.
+        start: usize,
         place: PlaceFields,
         excerpt: String,
         pages: Vec<String>,
+        malformed: bool,
     }
-    let mut out = Vec::new();
-    let mut cur: Option<Partial> = None;
-    let mut flush = |cur: &mut Option<Partial>| {
-        let Some(Partial { place, excerpt, mut pages }) = cur.take() else { return };
-        pages.retain(|p| !p.trim().is_empty());
-        if let (Some(place), false) = (place.place(), pages.is_empty()) {
-            out.push(Note { place, excerpt, pages });
+    let (mut out, mut malformed) = (Vec::new(), Vec::new());
+    let mut flush = |cur: Option<Partial>, end: usize| {
+        let Some(mut e) = cur else { return };
+        e.pages.retain(|p| !p.trim().is_empty());
+        if e.pages.is_empty() && !e.malformed {
+            return;
+        }
+        match e.place.place() {
+            Some(place) if !e.malformed => out.push(Note { place, excerpt: e.excerpt, pages: e.pages }),
+            _ => malformed.push(e.start..end),
         }
     };
+    let mut cur: Option<Partial> = None;
     // Inside a `pages` array that goes on over more lines.
     let mut in_pages = false;
-    for line in text.lines().map(|l| without_comment(l).trim()) {
-        if line == "[[note]]" {
-            flush(&mut cur);
-            cur = Some(Partial::default());
+    for (n, line) in text.lines().map(|l| without_comment(l).trim()).enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        // Any heading starts a note, so a mistyped one doesn't spoil the note before it.
+        if line == "[[note]]" || (line.starts_with('[') && !in_pages) || cur.is_none() {
+            flush(cur.take(), n);
+            cur = Some(Partial { start: n, malformed: line != "[[note]]", ..Partial::default() });
             in_pages = false;
             continue;
         }
         let Some(entry) = cur.as_mut() else { continue };
         if in_pages {
-            in_pages = !array_strings(line, &mut entry.pages);
+            in_pages = !array_strings(line, &mut entry.pages, &mut entry.malformed);
             continue;
         }
-        let Some((k, v)) = line.split_once('=') else { continue };
-        match k.trim() {
-            k if entry.place.read(k, v) => {}
-            "excerpt" => entry.excerpt = unquote(v),
-            "pages" => {
-                if let Some(rest) = v.trim().strip_prefix('[') {
-                    in_pages = !array_strings(rest, &mut entry.pages);
-                }
-            }
-            _ => {}
+        match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
+            Some((k, v)) if entry.place.read(k, v) => {}
+            Some(("excerpt", v)) => entry.excerpt = unquote(v),
+            Some(("pages", v)) if v.starts_with('[') => in_pages = !array_strings(&v[1..], &mut entry.pages, &mut entry.malformed),
+            _ => entry.malformed = true,
         }
     }
-    flush(&mut cur);
-    out
+    flush(cur, text.lines().count());
+    (out, malformed)
+}
+
+/// Turns malformed notes in the notes file into comments (see `settings::set_aside`), before it's
+/// loaded, and returns how many there were.
+pub fn set_aside_malformed() -> io::Result<usize> {
+    settings::set_aside(path(), |text| parse(text).1)
 }
 
 /// The notes file's text: the notes in reading order, by `book` (a book's place in the library,
@@ -153,7 +174,7 @@ pub fn save(notes: &[Note], book: impl Fn(&str) -> (usize, String), chapter: imp
 /// Loads the notes; none if there's no file yet. A file that can't be read is an error, and
 /// `save` then leaves it alone.
 pub fn load() -> io::Result<Vec<Note>> {
-    Ok(parse(&settings::load_config(path())?))
+    Ok(parse(&settings::load_config(path())?).0)
 }
 
 #[cfg(test)]
@@ -167,6 +188,13 @@ mod tests {
             excerpt: String::new(),
             pages: pages.iter().map(|p| p.to_string()).collect(),
         }
+    }
+
+    /// The notes in `text`, none of them malformed.
+    fn parsed(text: &str) -> Vec<Note> {
+        let (notes, malformed) = parse(text);
+        assert_eq!(malformed, [], "{text}");
+        notes
     }
 
     #[test]
@@ -194,23 +222,23 @@ pages = [
 "#;
         let mut atlas = note("ATLAS", 1234, 12, 0, &["First line\nSecond line", "A second page"]);
         atlas.excerpt = "Who is John Galt?".into();
-        assert_eq!(parse(text), [atlas, note("ANTHEM", 3, 0, 0, &["Commas, [brackets], # and \"quotes\" are text"]),]);
+        assert_eq!(parsed(text), [atlas, note("ANTHEM", 3, 0, 0, &["Commas, [brackets], # and \"quotes\" are text"]),]);
     }
 
     #[test]
     fn reads_pages_on_one_line() {
         let text = "[[note]]\nbook = \"TF\"\ntopic = 55\npages = [\"one\", \"two ]\"] # done\n";
-        assert_eq!(parse(text), [note("TF", 55, 0, 0, &["one", "two ]"])]);
+        assert_eq!(parsed(text), [note("TF", 55, 0, 0, &["one", "two ]"])]);
         let text = "[[note]]\nbook = \"TF\"\ntopic = 55\npages = [\"a\",\n\"b\", \"c\"]\n";
-        assert_eq!(parse(text), [note("TF", 55, 0, 0, &["a", "b", "c"])]);
+        assert_eq!(parsed(text), [note("TF", 55, 0, 0, &["a", "b", "c"])]);
     }
 
     #[test]
-    fn skips_notes_with_no_text_or_no_place() {
+    fn skips_notes_with_no_text() {
         let text = "[[note]]\nbook = \"TF\"\ntopic = 1\npages = [\"\", \" \\n \"]\n\n\
-                    [[note]]\ntopic = 2\npages = [\"no book\"]\n\n\
+                    [[note]]\n\n\
                     [[note]]\nbook = \"TF\"\ntopic = 3\npages = [\"\", \"kept\", \"\"]\n";
-        assert_eq!(parse(text), [note("TF", 3, 0, 0, &["kept"])]);
+        assert_eq!(parsed(text), [note("TF", 3, 0, 0, &["kept"])]);
     }
 
     /// Notes are written in reading order, books the library doesn't list last, under headings,
@@ -228,7 +256,7 @@ pages = [
         let text = format(&notes, book, |t| format!("Chapter {t}"));
         let headings: Vec<&str> = text.lines().filter(|l| l.starts_with('#')).collect();
         assert_eq!(headings, ["# orc-tui margin notes", "# The Fountainhead", "# Chapter 7", "# Chapter 9", "# LOST", "# Chapter 1"]);
-        let read = parse(&text);
+        let read = parsed(&text);
         assert_eq!(read, [notes[3].clone(), notes[1].clone(), notes[0].clone(), notes[2].clone()]);
         assert!(text.contains("# Chapter 7\n[[note]]\nbook = \"TF\"\ntopic = 7\nparagraph = 1\nword = 0\nexcerpt = \"\"\npages = [\n  \"first\",\n]\n\n[[note]]"), "{text}");
     }
@@ -238,6 +266,45 @@ pages = [
     fn an_unfinished_array_ends_at_the_next_note() {
         let text = "[[note]]\nbook = \"A\"\ntopic = 1\npages = [\n\"one\",\n\
                     [[note]]\nbook = \"B\"\ntopic = 2\npages = [\"two\"]\n";
-        assert_eq!(parse(text), [note("A", 1, 0, 0, &["one"]), note("B", 2, 0, 0, &["two"])]);
+        assert_eq!(parsed(text), [note("A", 1, 0, 0, &["one"]), note("B", 2, 0, 0, &["two"])]);
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)] // One range of lines is meant.
+    fn finds_malformed_notes() {
+        let good = "[[note]]\nbook = \"B\"\ntopic = 2\npages = [\"two\"]\n";
+        let place = "book = \"A\"\ntopic = 1\n";
+        for bad in [
+            "book = \"A\"\ntopic = 1O\npages = [\"a\"]\n".to_string(),
+            "topic = 1\npages = [\"a\"]\n".to_string(),
+            format!("{place}paragraph = 1x\npages = [\"a\"]\n"),
+            format!("{place}pages = [\n\"a,\n\"b\",\n]\n"),
+            format!("{place}pages = ['a']\n"),
+            format!("{place}pages = [\"say \"hi\" twice\"]\n"),
+            format!("{place}pages = [\"a\"], \"b\"]\n"),
+            format!("{place}pages = \"a\"\n"),
+            format!("{place}page = [\"a\"]\n"),
+        ] {
+            let two = note("B", 2, 0, 0, &["two"]);
+            let end = 5 + bad.lines().count();
+            assert_eq!(parse(&format!("{good}[[note]]\n{bad}{good}")), (vec![two.clone(), two], vec![4..end]), "{bad}");
+        }
+    }
+
+    /// A malformed note becomes a comment that later saves keep, leaving the headings of others.
+    #[test]
+    fn malformed_notes_are_set_aside_and_kept() {
+        let file = path().expect("config folder");
+        std::fs::create_dir_all(file.parent().expect("config folder")).expect("config folder");
+        let bad = "[[note]]\nbook = \"A\"\ntopic = 1O\npages = [\n  \"mine\",\n]\n";
+        let good = "\n# Chapter 2\n[[note]]\nbook = \"B\"\ntopic = 2\npages = [\"two\"]\n";
+        std::fs::write(&file, format!("{bad}{good}")).expect("write");
+        assert_eq!(set_aside_malformed().expect("set aside"), 1);
+        let aside = "\n# Entries ORC-TUI couldn't read:\n# [[note]]\n# book = \"A\"\n# topic = 1O\n# pages = [\n#   \"mine\",\n# ]\n";
+        let read = || std::fs::read_to_string(&file).expect("read");
+        assert_eq!(read(), format!("{good}{aside}"));
+        assert_eq!(load().expect("loads"), [note("B", 2, 0, 0, &["two"])]);
+        save(&[], |b| (0, b.to_string()), |t| t.to_string()).expect("saves");
+        assert_eq!(read(), format!("# orc-tui margin notes\n{aside}"));
     }
 }
