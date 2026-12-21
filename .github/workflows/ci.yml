@@ -1,9 +1,13 @@
 name: CI
 
+# Pushes and PRs are tested on Linux only. Windows and macOS runners use up the account's Actions
+# minutes at 2x and 10x the Linux rate, so they run when the workflow is started by hand (Actions >
+# CI > Run workflow): before a release, and for changes to code that differs by platform.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 # A newer push to the same branch or PR replaces a run still going, so it doesn't add another job
 # to the macOS queue.
@@ -16,9 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Intel, as for the release: jobs for the arm64 runners (macos-latest) sat queued until
-        # GitHub cancelled them for lack of capacity.
-        os: [ubuntu-latest, windows-latest, macos-15-intel]
+        # macOS on Intel, as for the release: jobs for the arm64 runners (macos-latest) sat queued
+        # until GitHub cancelled them for lack of capacity.
+        os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["ubuntu-latest", "windows-latest", "macos-15-intel"]') || fromJSON('["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
