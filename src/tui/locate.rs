@@ -45,8 +45,36 @@ fn open_data(input: &str, reduced: bool) -> Result<(Title, TitleLocation), Strin
     // In full, so the folder remembered still points here when started from another folder.
     let path = std::path::absolute(&path).unwrap_or(path);
     let loc = orc::locate_title(&path).ok_or_else(|| format!("No OBJ.aaa / CNT.IDX found in {}", display_path(&path)))?;
-    let title = Title::open(&loc.title, reduced).map_err(|e| format!("Couldn't read {}: {e}", display_path(&loc.title)))?;
+    let title = open_title(&loc, reduced)?;
     Ok((title, loc))
+}
+
+fn open_title(loc: &TitleLocation, reduced: bool) -> Result<Title, String> {
+    Title::open(&loc.title, reduced).map_err(|e| format!("Couldn't read {}: {e}", display_path(&loc.title)))
+}
+
+/// What a search for the data came to.
+pub(super) struct Search {
+    /// The data from the first folder where it opened, and why that folder was searched.
+    pub(super) found: Option<(Title, TitleLocation, Option<Source>)>,
+    /// Why the first data that was there but wouldn't open didn't, if any came before.
+    pub(super) failed: Option<String>,
+}
+
+/// Opens the data in the first of `folders` where it's found and opens, in reduced memory mode if
+/// `reduced`.
+pub(super) fn search_for_data(folders: impl Iterator<Item = (PathBuf, Option<Source>)>, reduced: bool) -> Search {
+    let mut failed = None;
+    for (folder, source) in folders {
+        let Some(loc) = orc::locate_title(&folder) else { continue };
+        match open_title(&loc, reduced) {
+            Ok(title) => return Search { found: Some((title, loc, source)), failed },
+            Err(why) => {
+                failed.get_or_insert(why);
+            }
+        }
+    }
+    Search { found: None, failed }
 }
 
 /// Remembers the folder data was opened from in `settings` (and saves them), so it is found first
@@ -162,15 +190,17 @@ impl Browser<'_> {
         }
     }
 
-    /// The dialog shown once when the data was found by searching rather than chosen: where it
-    /// is, why ORC-TUI looked there, and that the folder is now remembered.
+    /// The dialog shown once when the data was found by searching rather than chosen: why data
+    /// found earlier (in the folder chosen before, say) wouldn't open, if any was, where this is,
+    /// why ORC-TUI looked there, and that the folder is now remembered.
     pub(super) fn render_data_found(&self, f: &mut Frame, area: Rect, theme: &Theme) {
-        let Some(Overlay::DataFound { source, not_remembered }) = &self.overlay else { return };
+        let Some(Overlay::DataFound { source, failed, not_remembered }) = &self.overlay else { return };
         // As in About: 2 border columns plus 2 columns of padding each side.
         let width = usize::from(area.width).saturating_sub(4).clamp(24, 66);
         let text_width = width - 6;
         // Paragraphs, each with a blank line after it but the first: the folder follows it at once.
-        let paragraphs = [
+        let failed = failed.iter().map(|why| (why.clone(), theme.popup.patch(theme.error), true));
+        let paragraphs = failed.chain([
             ("ORC-TUI found the data files (OBJ.aaa and CNT.IDX) in".to_string(), theme.popup, false),
             (self.data_folder.clone(), theme.popup.patch(theme.header), true),
             (found_reason(source), theme.popup, true),
@@ -182,7 +212,7 @@ impl Browser<'_> {
                 ),
                 Some(why) => (format!("It couldn't remember this folder for next time: {why}"), theme.popup.patch(theme.error), true),
             },
-        ];
+        ]);
         let mut lines: Vec<(String, Style)> = vec![(String::new(), theme.popup)];
         for (text, style, gap) in paragraphs {
             lines.extend(wrap_plain(&text, text_width).into_iter().map(|l| (l, style)));
@@ -301,6 +331,8 @@ struct LocateScreen {
     typed: bool,
     /// Why the last choice didn't open; cleared by the next key.
     message: Option<String>,
+    /// Whether the data was found at startup but wouldn't open, rather than not found.
+    wont_open: bool,
     /// The place being opened, shown while it opens: a CD can take seconds to start up.
     opening: Option<String>,
     /// The CD with the data, if one is in a drive.
@@ -320,12 +352,14 @@ struct LocateScreen {
 }
 
 impl LocateScreen {
-    fn new(settings: &Settings) -> LocateScreen {
+    /// `failed` is why data found at startup wouldn't open, if any was.
+    fn new(settings: &Settings, failed: Option<String>) -> LocateScreen {
         let mut screen = LocateScreen {
             choice: Choice::Folder,
             input: TextInput::new(settings.data_folder().unwrap_or_default()),
             typed: false,
-            message: None,
+            wont_open: failed.is_some(),
+            message: failed,
             opening: None,
             cd: None,
             other_discs: Vec::new(),
@@ -449,10 +483,13 @@ impl LocateScreen {
         };
         match &self.cd {
             Some(cd) => para(&format!("Found the Objectivism Research CD-ROM in {}.", display_path(cd)), Style::default()),
-            None => para(
-                "ORC-TUI reads the data files (OBJ.aaa and CNT.IDX) from your own copy of the Objectivism Research CD-ROM, but couldn't find them on this computer.",
-                Style::default(),
-            ),
+            None => {
+                let problem = if self.wont_open { "the ones it found couldn't be opened" } else { "couldn't find them on this computer" };
+                para(
+                    &format!("ORC-TUI reads the data files (OBJ.aaa and CNT.IDX) from your own copy of the Objectivism Research CD-ROM, but {problem}."),
+                    Style::default(),
+                );
+            }
         }
         para(
             "Read them from the CD, copy them to this computer so the CD isn't needed, or enter the folder they were copied to. ORC-TUI remembers your choice for next time.",
@@ -580,12 +617,17 @@ impl SavedFolder {
 /// Shown when the data can't be found: offers a CD with the data, if one is in a drive, and asks
 /// for a folder, until one opens (for the caller to remember) or the user quits. Every few seconds
 /// it looks again for a CD, and opens the folder chosen last time if it has turned up (a CD put
-/// back in) and nothing has been typed meanwhile.
-pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &Settings) -> io::Result<Option<(Title, TitleLocation)>> {
+/// back in) and nothing has been typed meanwhile. `failed` is why data found at startup wouldn't
+/// open, if any was.
+pub(super) fn locate_screen(
+    terminal: &mut DefaultTerminal,
+    settings: &Settings,
+    failed: Option<String>,
+) -> io::Result<Option<(Title, TitleLocation)>> {
     let prefs = Prefs::load(settings);
     let theme = prefs.current_theme();
     let reduced = prefs.reduced_memory;
-    let mut screen = LocateScreen::new(settings);
+    let mut screen = LocateScreen::new(settings, failed);
     let mut saved = SavedFolder::new(settings.data_folder().map(str::to_owned));
     let mut redraw = true;
     let mut next_check = Instant::now() + CHECK_EVERY;
@@ -679,6 +721,44 @@ mod tests {
         assert!(matches!(&b.overlay, Some(Overlay::DataFolder { input, message: None, .. }) if input.text == "no-orc-data-herex"));
     }
 
+    /// Data that's there but won't open isn't just skipped: the search says why, and so do the
+    /// locate screen and, when it's found elsewhere, the found-data window.
+    #[test]
+    fn data_that_wont_open_says_why() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let shown = |t: &Terminal<TestBackend>| -> String {
+            let buffer = t.backend().buffer();
+            let rows = (0..30).map(|y| (0..100).map(|x| buffer[(x, y)].symbol()).collect::<String>());
+            rows.map(|r| r.replace('│', " ").trim().to_string() + " ").collect()
+        };
+        let (bad, other) = (FakeCd::new("wont-open"), FakeCd::new("wont-open-either"));
+        let folders = [PathBuf::from("no-orc-data-here"), bad.0.clone(), other.0.clone()];
+        let search = search_for_data(folders.into_iter().map(|f| (f, None)), false);
+        assert!(search.found.is_none());
+        let why = search.failed.expect("a reason");
+        assert!(why.starts_with(&format!("Couldn't read {}: ", display_path(&bad.0.join("OBJ.aaa")))), "{why}");
+
+        let theme = Prefs::load(&Settings::default());
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut screen = LocateScreen::new(&Settings::default(), Some(why));
+        screen.found_discs(Vec::new(), Vec::new());
+        terminal.draw(|f| screen.render(f, theme.current_theme())).unwrap();
+        let text = shown(&terminal);
+        assert!(text.contains("the ones it found couldn't be opened") && text.contains("Couldn't read "), "{text}");
+        assert!(!text.contains("couldn't find them"), "{text}");
+
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        b.overlay = Some(Overlay::DataFound {
+            source: Source::CurrentFolder,
+            failed: Some("Couldn't read /old/OBJ.aaa: it's damaged".into()),
+            not_remembered: None,
+        });
+        terminal.draw(|f| b.render(f)).unwrap();
+        let text = shown(&terminal);
+        assert!(text.contains("Couldn't read /old/OBJ.aaa: it's damaged") && text.contains("found the data files"), "{text}");
+    }
+
     /// A folder holding (empty) OBJ.aaa and CNT.IDX, standing for a CD; removed when dropped.
     struct FakeCd(PathBuf);
 
@@ -706,7 +786,7 @@ mod tests {
     /// Ctrl+C quits in either case (Caps Lock), but not AltGr+C, which Windows reports as Ctrl+Alt+C.
     #[test]
     fn ctrl_c_quits_but_altgr_c_doesnt() {
-        let mut screen = LocateScreen::new(&Settings::default());
+        let mut screen = LocateScreen::new(&Settings::default(), None);
         let key = |c, modifiers| KeyEvent::new(KeyCode::Char(c), modifiers);
         assert_eq!(screen.on_key(key('c', KeyModifiers::CONTROL)), Action::Quit);
         assert_eq!(screen.on_key(key('C', KeyModifiers::CONTROL | KeyModifiers::SHIFT)), Action::Quit);
@@ -715,7 +795,7 @@ mod tests {
 
     #[test]
     fn without_a_cd_the_cd_choice_says_to_insert_it_and_typing_types_the_folder() {
-        let mut screen = LocateScreen::new(&Settings::default());
+        let mut screen = LocateScreen::new(&Settings::default(), None);
         screen.found_discs(Vec::new(), Vec::new());
         screen.restart_for_cds = false;
         assert_eq!(screen.choice, Choice::Folder);
@@ -741,7 +821,7 @@ mod tests {
     #[test]
     fn a_cd_put_in_becomes_the_choice_unless_a_folder_was_typed() {
         let cd = FakeCd::new("locate-cd");
-        let mut screen = LocateScreen::new(&Settings::default());
+        let mut screen = LocateScreen::new(&Settings::default(), None);
         screen.found_discs(Vec::new(), Vec::new());
         assert!(screen.found_discs(vec![cd.0.clone()], Vec::new()));
         assert!(!screen.found_discs(vec![cd.0.clone()], Vec::new()), "nothing changed");
@@ -751,20 +831,20 @@ mod tests {
         assert!(screen.found_discs(Vec::new(), Vec::new()));
         assert_eq!(screen.choice, Choice::Folder);
 
-        let mut screen = LocateScreen::new(&Settings::default());
+        let mut screen = LocateScreen::new(&Settings::default(), None);
         screen.found_discs(Vec::new(), Vec::new());
         press(&mut screen, KeyCode::Char('/'));
         screen.found_discs(vec![cd.0.clone()], Vec::new());
         assert_eq!(screen.choice, Choice::Folder);
         // A disc without the data isn't offered.
-        let mut screen = LocateScreen::new(&Settings::default());
+        let mut screen = LocateScreen::new(&Settings::default(), None);
         screen.found_discs(vec![std::env::temp_dir()], Vec::new());
         assert_eq!((screen.cd.as_ref(), screen.other_discs.len()), (None, 1));
     }
 
     #[test]
     fn a_disc_not_yet_opened_is_offered_and_enter_opens_it() {
-        let mut screen = LocateScreen::new(&Settings::default());
+        let mut screen = LocateScreen::new(&Settings::default(), None);
         screen.found_discs(Vec::new(), Vec::new());
         assert!(screen.found_discs(Vec::new(), vec!["/dev/sr0".into()]));
         assert_eq!(screen.choice, Choice::Cd);
@@ -781,7 +861,7 @@ mod tests {
     #[test]
     fn a_disc_not_yet_opened_is_offered_beside_another_disc() {
         use ratatui::{backend::TestBackend, Terminal};
-        let mut screen = LocateScreen::new(&Settings::default());
+        let mut screen = LocateScreen::new(&Settings::default(), None);
         screen.found_discs(vec![std::env::temp_dir()], vec!["/dev/sr0".into()]);
         screen.restart_for_cds = false;
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
@@ -795,7 +875,7 @@ mod tests {
     fn clicks_choose_a_row_and_a_second_click_opens_it() {
         use ratatui::{backend::TestBackend, Terminal};
         let cd = FakeCd::new("locate-click");
-        let mut screen = LocateScreen::new(&Settings::default());
+        let mut screen = LocateScreen::new(&Settings::default(), None);
         screen.found_discs(vec![cd.0.clone()], Vec::new());
         screen.restart_for_cds = false;
         let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
@@ -829,7 +909,7 @@ mod tests {
     #[test]
     fn says_to_restart_when_linux_cant_read_cds() {
         use ratatui::{backend::TestBackend, Terminal};
-        let mut screen = LocateScreen::new(&Settings::default());
+        let mut screen = LocateScreen::new(&Settings::default(), None);
         screen.found_discs(Vec::new(), Vec::new());
         screen.restart_for_cds = true;
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
@@ -845,7 +925,7 @@ mod tests {
     #[test]
     fn says_what_it_is_opening_while_it_opens() {
         use ratatui::{backend::TestBackend, Terminal};
-        let mut screen = LocateScreen::new(&Settings::default());
+        let mut screen = LocateScreen::new(&Settings::default(), None);
         screen.message = Some("an earlier error".into());
         screen.opening = Some("/run/media/alice/OBJROM107".into());
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
@@ -859,7 +939,7 @@ mod tests {
         use ratatui::{backend::TestBackend, Terminal};
         let cd = FakeCd::new("locate-sizes");
         for with_cd in [false, true] {
-            let mut screen = LocateScreen::new(&Settings::default());
+            let mut screen = LocateScreen::new(&Settings::default(), None);
             screen.found_discs(if with_cd { vec![cd.0.clone()] } else { Vec::new() }, Vec::new());
             screen.message = Some("No OBJ.aaa / CNT.IDX found in a very long folder name indeed".into());
             screen.restart_for_cds = true;
@@ -890,7 +970,7 @@ mod tests {
         let title = Title::empty();
         let mut b = browser(&title, Vec::new());
         let wine = Setup::Wine(PathBuf::from("/opt/wine-orc"));
-        b.overlay = Some(Overlay::DataFound { source: Source::Installed(wine), not_remembered: None });
+        b.overlay = Some(Overlay::DataFound { source: Source::Installed(wine), failed: None, not_remembered: None });
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|f| b.render(f)).unwrap();
         // The popup's lines, inside its borders, joined up again where they were wrapped.
@@ -911,8 +991,11 @@ mod tests {
         b.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(b.overlay.is_none());
         // When the folder couldn't be remembered, it says so instead.
-        b.overlay =
-            Some(Overlay::DataFound { source: Source::CurrentFolder, not_remembered: Some("Permission denied (os error 13)".into()) });
+        b.overlay = Some(Overlay::DataFound {
+            source: Source::CurrentFolder,
+            failed: None,
+            not_remembered: Some("Permission denied (os error 13)".into()),
+        });
         terminal.draw(|f| b.render(f)).unwrap();
         let buffer = terminal.backend().buffer();
         let text: String = (0..24)
