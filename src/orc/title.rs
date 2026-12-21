@@ -140,7 +140,7 @@ pub struct Title {
     text_offsets: Vec<u32>,
     /// |CONTEXT: link target -> text offset.
     links: BTreeMap<u32, u32>,
-    groups: Vec<Group>,
+    pub(super) groups: Vec<Group>,
 }
 
 /// Where the topics' text is read from.
@@ -553,12 +553,19 @@ impl Title {
         // Text offsets count the text of the paragraphs and table rows since the first one that
         // starts in the block.
         let (mut block, mut text_count) = (usize::MAX, 0);
+        // Records go forward in the stream as well as in the file, each after the end of the one
+        // before. A damaged position could point back, and in reduced memory mode a topic's records
+        // are read as one stretch of the stream.
+        let mut last_at = 0;
         let mut title = Vec::new(); // each topic's title, expanded
         let mut pos = first_record;
         let mut records_left = 10_000_000; // in case a damaged file links records in a loop
         while pos != -1 && records_left > 0 {
             records_left -= 1;
             let at = stream.position(pos)?;
+            if at < last_at {
+                return err("corrupt topic record");
+            }
             stream.forget_before(at);
             let Some(header) = stream.get(at..at + 21)? else { break };
             // Record header (21 bytes): i32 record size, i32 text length once expanded, i32
@@ -577,6 +584,7 @@ impl Title {
             }
             let (size, commands_end, text_len) = (size as usize, commands_end as usize, text_len.max(0) as usize);
             let Some(r) = stream.get(at..at + size)? else { return err("corrupt topic record") };
+            last_at = at + size;
             if pos as usize / BLOCK_SPAN != block {
                 block = pos as usize / BLOCK_SPAN;
                 text_count = 0;
@@ -593,8 +601,10 @@ impl Title {
             } else if kind == 0x20 || kind == 0x23 {
                 // Only records after a topic header belong to a topic.
                 if !self.topic_start.is_empty() {
-                    // The CD's largest count is 15,054.
-                    debug_assert!(text_count <= 0x7FFF, "text offset {text_count} overflows its 15 bits");
+                    // Text offsets keep the count in 15 bits; the CD's largest is 15,054.
+                    if text_count > 0x7FFF {
+                        return err("corrupt topic record");
+                    }
                     self.text_offsets.push((block << 15 | text_count) as u32);
                     let pos = |p: usize| u32::try_from(p).map_err(|_| Error("|TOPIC too large".into()));
                     // A non-negative i32, so it fits beside TABLE_ROW.
@@ -642,7 +652,7 @@ impl Title {
 
     fn load_groups(&mut self, file: &mut DataFile) -> Result<()> {
         let names: Vec<String> =
-            file.directory().keys().filter(|n| n.len() > 4 && n[n.len() - 4..].eq_ignore_ascii_case(".GRP")).cloned().collect();
+            file.directory().keys().filter(|n| n.len() > 4 && n.as_bytes()[n.len() - 4..].eq_ignore_ascii_case(b".GRP")).cloned().collect();
         for name in names {
             let g = file.read(&name)?;
             // u16 magic 0x3333, u16 version, u32 ?, i32 last topic, i32 first topic, u32 count, ...
@@ -860,7 +870,7 @@ impl Title {
 
 #[cfg(test)]
 mod tests {
-    use super::{block_hash, Blocks, Content, Title, BLOCK_SIZE, BLOCK_SPAN};
+    use super::{block_hash, lz77, lz77_into, Blocks, Content, Title, BLOCK_SIZE, BLOCK_SPAN, PHRASE_COPY};
     use crate::orc::container::DataFile;
     use crate::orc::{load_library, test_data, LibraryEntry, Paragraph};
     use std::fmt::Write as _;
@@ -881,6 +891,63 @@ mod tests {
     /// FNV-1a: a 64-bit checksum that, unlike `DefaultHasher`, is fixed across Rust versions.
     fn fnv1a(text: &str) -> u64 {
         text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    }
+
+    /// Literals, a back-reference, and one that overlaps what it writes (a run), from bytes built
+    /// by hand.
+    #[test]
+    fn lz77_decodes_literals_and_back_references() {
+        // Flag bits clear are literals, set are references: four literals, then a reference of
+        // distance 4 (stored 3) and length 6 (stored 3), token 0x3003.
+        let src = [0b0001_0000, b'a', b'b', b'c', b'd', 0x03, 0x30];
+        assert_eq!(lz77(&src, 100), b"abcdabcdab");
+        // Distance 1, length 5: "x" then four more copies of the byte before.
+        let run = [0b0000_0010, b'x', 0x00, 0x20];
+        assert_eq!(lz77(&run, 100), b"xxxxxx");
+        // Output stops at the limit, even mid-reference.
+        assert_eq!(lz77(&src, 6), b"abcdab");
+        // Long enough for the fixed MAX_MATCH copy: 18 literals, then the longest reference.
+        let mut long = vec![0];
+        long.extend(b"abcdefgh");
+        long.push(0);
+        long.extend(b"ijklmnop");
+        long.extend([0b0000_0100, b'q', b'r', 0x11, 0xF0]); // distance 18, length 18
+        let mut out = [0; 64];
+        let n = lz77_into(&long, &mut out);
+        assert_eq!(&out[..n], b"abcdefghijklmnopqrabcdefghijklmnopqr");
+    }
+
+    /// Damaged input stops the output rather than reading out of bounds.
+    #[test]
+    fn lz77_stops_at_damage() {
+        // A reference further back than anything written.
+        assert_eq!(lz77(&[0b0000_0010, b'a', 0x05, 0x00], 100), b"a");
+        // A reference cut off by the end of the input.
+        assert_eq!(lz77(&[0b0000_0010, b'a', 0x00], 100), b"a");
+        // A limit far past what the input could expand to is capped, not allocated.
+        assert_eq!(lz77(&[0, b'a'], usize::MAX), b"a");
+        assert_eq!(lz77(&[], 100), b"");
+    }
+
+    /// Phrase references, with and without the space after, among literal bytes.
+    #[test]
+    fn unphrase_expands_references() {
+        let mut title = Title::empty();
+        title.phrases = b"theRearden Metal".to_vec();
+        title.phrase_offsets = vec![0, 3, 16];
+        title.longest_phrase = 13;
+        title.phrases.resize(title.phrases.len() + PHRASE_COPY, 0);
+        let mut out = Vec::new();
+        // n = 1: phrase 0 and a space; n = 2: phrase 1; n = 0x1FF: no such phrase, so only its
+        // space; a 0x01 as the last byte is a literal.
+        title.unphrase(&[0x01, 0x01, 0x01, 0x02, b'!', 0x02, 0xFF, 0x01], 30, &mut out);
+        assert_eq!(out, b"the Rearden Metal! \x01");
+        // Text already as long as expanded has no references.
+        title.unphrase(&[0x01, 0x02], 2, &mut out);
+        assert_eq!(out, [0x01, 0x02]);
+        // An expanded length too short only means more room is made.
+        title.unphrase(&[0x01, 0x02, 0x01, 0x02, 0x01, 0x02], 7, &mut out);
+        assert_eq!(out, b"Rearden MetalRearden MetalRearden Metal");
     }
 
     /// A damaged file's record can start anywhere in its block, even past the end of the block's
@@ -948,7 +1015,7 @@ mod tests {
                 entries(&e.children, out);
             }
         }
-        entries(&load_library(&loc, &title), &mut library);
+        entries(&load_library(&loc, &title).expect("CNT.IDX"), &mut library);
         let sums = [("text", text), ("topics", topics), ("fonts", fonts), ("groups", groups), ("library", library)]
             .map(|(name, s)| (name, fnv1a(&s)));
         let expected = [

@@ -548,10 +548,14 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 None => return Ok(()),
             },
         };
-        let library = orc::load_library(&loc, &title);
+        // Without CNT.IDX the library is empty, and the footer says why.
+        let (library, no_library) = match orc::load_library(&loc, &title) {
+            Ok(library) => (library, None),
+            Err(e) => (Vec::new(), Some(Status::error(format!("Couldn't read CNT.IDX: {e}")))),
+        };
         let mut browser = Browser::new(&title, &loc.title, library, std::mem::take(&mut settings));
-        if status.is_some() {
-            browser.status = status.take();
+        if let Some(status) = no_library.or(status.take()) {
+            browser.status = Some(status);
         }
         if let Some(found) = found_by.take() {
             browser.overlay = Some(found);
@@ -651,7 +655,7 @@ mod test_support {
 
     /// A browser on the CD's data, from `orc::test_data`.
     pub(super) fn data_browser<'a>(loc: &TitleLocation, title: &'a Title) -> Browser<'a> {
-        Browser::new(title, &loc.title, orc::load_library(loc, title), Settings::default())
+        Browser::new(title, &loc.title, orc::load_library(loc, title).expect("CNT.IDX"), Settings::default())
     }
 
     /// A folder of the library.
@@ -1041,7 +1045,7 @@ mod tests_with_data {
         let copy = dir.join("OBJ.aaa");
         std::fs::copy(&loc.title, &copy).expect("copy OBJ.aaa");
         let title = Title::open(&copy, false).expect("open the copy");
-        let mut b = Browser::new(&title, &copy, orc::load_library(&loc, &title), Settings::default());
+        let mut b = Browser::new(&title, &copy, orc::load_library(&loc, &title).expect("CNT.IDX"), Settings::default());
         for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter] {
             b.on_key(key(c));
         }
