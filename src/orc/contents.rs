@@ -4,6 +4,7 @@ use super::find_files::TitleLocation;
 use super::cp1252::cp1252_to_string;
 use super::title::Title;
 use std::fs;
+use std::io;
 
 /// One entry of the contents tree: a folder or a book backed by a group.
 #[derive(Clone)]
@@ -69,11 +70,11 @@ fn insert(roots: &mut Vec<LibraryEntry>, e: LibraryEntry) {
 }
 
 /// Reads CNT.IDX into a tree.
-pub fn load_library(loc: &TitleLocation, title: &Title) -> Vec<LibraryEntry> {
+pub fn load_library(loc: &TitleLocation, title: &Title) -> io::Result<Vec<LibraryEntry>> {
     let mut roots = Vec::new();
     // Line 1: the data file's name (Obj.aaa). Then records: "@", id, type, group, 3 unused,
     // label, 4 numbers. A line starting with "!" ends the list.
-    let data = fs::read(&loc.index).unwrap_or_default();
+    let data = fs::read(&loc.index)?;
     let lines = lines(&data);
     let text = |i: usize| String::from_utf8_lossy(lines[i]).into_owned();
     let mut i = 1;
@@ -104,5 +105,51 @@ pub fn load_library(loc: &TitleLocation, title: &Title) -> Vec<LibraryEntry> {
         }
         i += 12;
     }
-    roots
+    Ok(roots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orc::title::Group;
+
+    /// A hand-built CNT.IDX: a folder holding two books, one of them under a subfolder, and an
+    /// entry whose group OBJ.aaa doesn't have.
+    #[test]
+    fn the_contents_index_is_read_into_a_tree() {
+        let record = |id: &str, kind: &str, group: &str, label: &[u8]| {
+            let mut r = format!("@\r\n{id}\r\n{kind}\r\n{group}\r\n\r\n\r\n\r\n").into_bytes();
+            r.extend(label);
+            r.extend(b"\r\n0\r\n0\r\n0\r\n0\r\n");
+            r
+        };
+        let mut index = b"Obj.aaa\r\n!\r\n".to_vec();
+        index.extend(record("0010", "+", "", b"Novels"));
+        index.extend(record("0010.0001", "G", "anthem", b"Anthem"));
+        index.extend(record("0010.0002", "+", "", b"Long"));
+        index.extend(record("0010.0002.0001", "G", "ATLAS", b"Atlas Shrugged \x96 1957"));
+        index.extend(record("0010.0003", "G", "LOST", b"Not on this CD"));
+        index.extend(b"!\r\n");
+        index.extend(record("0020", "+", "", b"After the end"));
+        let dir = crate::settings::config_dir().expect("test folder");
+        std::fs::create_dir_all(&dir).expect("test folder");
+        let loc = TitleLocation { title: dir.join("OBJ.aaa"), index: dir.join("CNT.IDX") };
+        std::fs::write(&loc.index, &index).expect("write CNT.IDX");
+
+        let mut title = Title::empty();
+        for name in ["ANTHEM", "ATLAS"] {
+            title.groups.push(Group { name: name.into(), first: 0, last: 0 });
+        }
+        let library = load_library(&loc, &title).expect("CNT.IDX");
+        assert_eq!(library.len(), 1, "one folder, and nothing after the end");
+        let novels = &library[0];
+        assert!(novels.is_folder());
+        let shown: Vec<_> = novels.children.iter().map(|e| (e.id.as_str(), e.label.as_str())).collect();
+        assert_eq!(shown, [("0010.0001", "Anthem"), ("0010.0002", "Long")]);
+        let books: Vec<_> = books(&library).map(|e| (e.group.as_str(), e.label.as_str())).collect();
+        assert_eq!(books, [("ANTHEM", "Anthem"), ("ATLAS", "Atlas Shrugged – 1957")], "OBJ.aaa's spelling");
+
+        std::fs::remove_file(&loc.index).expect("remove CNT.IDX");
+        assert!(load_library(&loc, &title).is_err(), "a missing CNT.IDX is an error");
+    }
 }

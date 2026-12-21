@@ -329,4 +329,79 @@ mod tests {
         let text: String = out.iter().flat_map(|p| &p.spans).map(|s| s.text.as_str()).collect();
         assert_eq!(text, "accomplice, self-made");
     }
+
+    fn text_of(out: &[Paragraph]) -> Vec<String> {
+        out.iter().map(|p| p.spans.iter().map(|s| s.text.as_str()).collect()).collect()
+    }
+
+    /// Paragraph settings, a font change, a hotspot and its end, and two paragraphs.
+    #[test]
+    fn a_paragraph_record_decodes() {
+        let commands = [
+            0x00, 0x80, // topic size 0
+            0x00, // text length 0
+            0, 0, 0, 0, // two unknown bytes and the id
+            0x12, 0x08, // flags: space above (0x02), left indent (0x10), centered (0x0800)
+            0x8C, // space above: 0x8C >> 1 - 0x40 = 6
+            0x94, // left indent: 0x94 >> 1 - 0x40 = 10
+            0x80, 0x03, 0x00, // font 3
+            0xE3, 0x2A, 0x00, 0x00, 0x00, // hotspot to 42
+            0x89, // its end
+            0x82, // end of paragraph
+            0xFF,
+        ];
+        let mut out = Vec::new();
+        // Each command comes after the next string: an empty one before the hotspot starts.
+        decode(&commands, b"Who is \0\0John Galt\0?\0Next\0", false, &mut out, None);
+        assert_eq!(text_of(&out), ["Who is John Galt?", "Next"]);
+        let p = &out[0];
+        assert!(matches!(p.align, Align::Center));
+        assert_eq!((p.left_indent, p.space_above), (10, 6));
+        let spans: Vec<_> = p.spans.iter().map(|s| (s.text.as_str(), s.font, s.link)).collect();
+        assert_eq!(spans, [("Who is ", 0, None), ("John Galt", 3, Some(42)), ("?", 3, None)]);
+    }
+
+    /// A table row of two cells becomes one paragraph, its cells kept apart by non-breaking spaces.
+    #[test]
+    fn a_table_row_decodes() {
+        let cell = |col: u8| [col, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF];
+        let mut commands = vec![
+            0x00, 0x80, 0x00, // topic size, text length
+            2, 1, // two columns, kind 1 (no minimum width)
+            0, 0, 0, 0, 0, 0, 0, 0, // gap and width of each column
+        ];
+        commands.extend(cell(0));
+        commands.extend(cell(1));
+        commands.extend([0xFF, 0xFF]); // column -1: the end
+        let mut out = Vec::new();
+        decode(&commands, b"Part One\x009\0", true, &mut out, None);
+        assert_eq!(text_of(&out), ["Part One\u{A0}\u{A0}\u{A0}9"]);
+        assert!(out[0].table_row);
+    }
+
+    /// A record cut short keeps what was decoded and the rest of its text.
+    #[test]
+    fn a_damaged_record_keeps_its_text() {
+        let mut out = Vec::new();
+        // An unknown command after the first string.
+        decode(&[0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0x99], b"one\0two\0", false, &mut out, None);
+        assert_eq!(text_of(&out), ["onetwo "]);
+        // No commands at all.
+        out.clear();
+        decode(&[], b"text\0", false, &mut out, None);
+        assert_eq!(text_of(&out), ["text "]);
+        // Neither commands nor text: nothing.
+        out.clear();
+        decode(&[], b"", false, &mut out, None);
+        assert!(out.is_empty());
+    }
+
+    /// `mark` finds where a byte of the text lands.
+    #[test]
+    fn a_marked_byte_is_found() {
+        let commands = [0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0x82, 0xFF];
+        let mut out = Vec::new();
+        // Byte 5 is the "w" of "two", the second character of the second paragraph.
+        assert_eq!(decode(&commands, b"one\0two\0", false, &mut out, Some(5)), Some((1, 1)));
+    }
 }
