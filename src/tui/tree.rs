@@ -1,6 +1,7 @@
 //! The book → chapter → entry lists shared by bookmarks and find results.
 
 use std::collections::HashSet;
+use unicode_width::UnicodeWidthStr;
 use super::Browser;
 use super::browse::chapter_label;
 use super::widgets::cut_end;
@@ -182,9 +183,9 @@ impl Browser<'_> {
         let mark = if tree.is_open(keys, row) { "▾" } else { "▸" };
         let lead = format!("{}{mark} ", " ".repeat(1 + 2 * row.depth()));
         let count = format!("{count}  ");
-        let room = width.saturating_sub(lead.chars().count() + count.len() + 1);
+        let room = width.saturating_sub(lead.width() + count.width() + 1);
         let name = cut_end(&name, room);
-        let pad = width.saturating_sub(lead.chars().count() + name.chars().count() + count.len());
+        let pad = width.saturating_sub(lead.width() + name.width() + count.width());
         format!("{lead}{name}{}{count}", " ".repeat(pad))
     }
 }

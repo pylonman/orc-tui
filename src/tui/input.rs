@@ -5,7 +5,7 @@ use super::{Browser, Overlay, View};
 use super::bookmark_list::bookmark_keys;
 use super::find::{hit_keys, FindScope};
 use super::options::{options_menu, Opt, OPTIONS};
-use super::widgets::step;
+use super::widgets::{ctrl, step};
 
 /// Which way a key points, if it's an arrow key or one of WASD, which act alike.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,7 +91,7 @@ impl Browser<'_> {
             }
             // Clamped to the text's length when drawn.
             Some(Overlay::About { scroll, .. } | Overlay::Help { scroll, .. }) => {
-                *scroll = (*scroll as i64 + delta).max(0) as usize;
+                *scroll = scroll.saturating_add_signed(delta as isize);
                 return;
             }
             Some(Overlay::Notes { deleting: Some(_) }) => return,
@@ -173,7 +173,7 @@ impl Browser<'_> {
             return self.on_note_key(k);
         }
         // Either case: a terminal can report Ctrl+C with Caps Lock on as Ctrl+Shift+C.
-        if (ch('c') || ch('C')) && k.modifiers.contains(KeyModifiers::CONTROL) {
+        if (ch('c') || ch('C')) && ctrl(&k) {
             self.save_place();
             return true;
         }
@@ -474,6 +474,8 @@ mod tests {
                 assert_eq!(b.prefs.theme, 0, "{modifier:?}+{c}");
             }
         }
+        // AltGr+C (ć on a Polish keyboard), reported by Windows as Ctrl+Alt+C, doesn't quit.
+        assert!(!b.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL | KeyModifiers::ALT)));
         // Ctrl+C there is quitting, in either case (Caps Lock), not moving.
         assert!(b.on_key(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::CONTROL)));
         press(&mut b, KeyCode::Esc);
@@ -481,6 +483,9 @@ mod tests {
         press(&mut b, KeyCode::Char('h'));
         press(&mut b, KeyCode::Char('c'));
         assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: usize::MAX })));
+        // Moving before a draw has clamped it (the window too small) moves from the bottom.
+        b.move_by(-1);
+        assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: s }) if s == usize::MAX - 1));
         press(&mut b, KeyCode::Char('e'));
         assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
         press(&mut b, KeyCode::Esc);

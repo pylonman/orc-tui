@@ -96,10 +96,10 @@ pub(super) fn draw_title_bar(buf: &mut Buffer, header: Rect, column: Rect, bar: 
     }
     let room = usize::from(right_x.saturating_sub(start)).saturating_sub(usize::from(right_width > 0));
     let title = cut_end(bar.title, room);
-    let title_width = title.chars().count();
+    let title_width = title.width();
     let left_room = room.saturating_sub(title_width + 1);
-    let left = if left_room >= MIN_LEFT.min(bar.left.chars().count()) { cut_end(bar.left, left_room) } else { String::new() };
-    let left_width = left.chars().count();
+    let left = if left_room >= MIN_LEFT.min(bar.left.width()) { cut_end(bar.left, left_room) } else { String::new() };
+    let left_width = left.width();
     if left_width > 0 {
         buf.set_stringn(start, header.y, &left, left_width, theme.footer);
     }
@@ -150,14 +150,27 @@ pub(super) fn dim_background(buf: &mut Buffer, theme: &Theme) {
 /// home folder) tells more about where it is than its last folder, and the full path is shown
 /// when the entry is opened.
 pub(super) fn cut_end(text: &str, room: usize) -> String {
-    if text.chars().count() <= room {
+    if text.width() <= room {
         return text.to_string();
     }
     if room == 0 {
         return String::new();
     }
-    let cut: String = text.chars().take(room - 1).collect();
+    let cut = &text[..split_at_columns(text, room - 1, false)];
     format!("{}…", cut.trim_end_matches(|c: char| c.is_whitespace() || c == '…'))
+}
+
+/// The byte index where the first `room` columns of `text` end, never inside a character. With
+/// `one`, at least one character is taken, even one wider than `room`.
+fn split_at_columns(text: &str, room: usize, one: bool) -> usize {
+    let mut used = 0;
+    for (i, c) in text.char_indices() {
+        used += columns(c);
+        if used > room && (i > 0 || !one) {
+            return i;
+        }
+    }
+    text.len()
 }
 
 /// The footer's key hints in `room` columns. Whole hints are dropped from the right until the
@@ -208,6 +221,12 @@ pub(super) fn row_rect(area: Rect, i: usize) -> Rect {
         Ok(i) if i < area.height => Rect::new(area.x, area.y + i, area.width, 1),
         _ => Rect::new(area.x, area.bottom(), area.width, 0),
     }
+}
+
+/// True for Ctrl without Alt, as a shortcut needs: Windows reports AltGr, which types characters
+/// such as ć (AltGr+C on a Polish keyboard), as Ctrl+Alt.
+pub(super) fn ctrl(k: &KeyEvent) -> bool {
+    k.modifiers.contains(KeyModifiers::CONTROL) && !k.modifiers.contains(KeyModifiers::ALT)
 }
 
 /// True if a character key types its character rather than being a shortcut. Windows reports
@@ -400,22 +419,24 @@ pub(super) fn wrap_plain(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut lines = Vec::new();
     let mut cur = String::new();
-    for word in text.split_whitespace() {
-        let mut word: Vec<char> = word.chars().collect();
-        let cur_len = cur.chars().count();
-        if cur_len > 0 && cur_len + 1 + word.len() > width {
+    for mut word in text.split_whitespace() {
+        if !cur.is_empty() && cur.width() + 1 + word.width() > width {
             lines.push(std::mem::take(&mut cur));
         }
-        while word.len() > width {
+        // Split by columns; a line takes at least one character, so a wide one in a narrower
+        // width still moves on.
+        while word.width() > width {
             if !cur.is_empty() {
                 lines.push(std::mem::take(&mut cur));
             }
-            lines.push(word.drain(..width).collect());
+            let (line, rest) = word.split_at(split_at_columns(word, width, true));
+            lines.push(line.to_string());
+            word = rest;
         }
-        if !cur.is_empty() {
+        if !cur.is_empty() && !word.is_empty() {
             cur.push(' ');
         }
-        cur.extend(word);
+        cur.push_str(word);
     }
     if !cur.is_empty() || lines.is_empty() {
         lines.push(cur);
@@ -533,6 +554,32 @@ mod tests {
         assert_eq!(wrap_plain("an unofficial third-party reader", 14), ["an unofficial", "third-party", "reader"]);
         assert_eq!(wrap_plain("Data: /media/cdrom/ORC/OBJ.aaa", 12), ["Data:", "/media/cdrom", "/ORC/OBJ.aaa"]);
         assert_eq!(wrap_plain("", 10), [""]);
+    }
+
+    /// Wide characters (2 columns each) are measured in columns, and never split.
+    #[test]
+    fn cuts_and_wraps_by_columns() {
+        assert_eq!(cut_end("/home/ユーザー/ORC", 13), "/home/ユーザ…");
+        assert_eq!(cut_end("/home/ユーザー/ORC", 12), "/home/ユー…", "not half a character");
+        assert_eq!(cut_end("/home/ユーザー/ORC", 11), "/home/ユー…");
+        assert_eq!(cut_end("ユーザー", 8), "ユーザー");
+        assert_eq!(wrap_plain("Data: /データ/ORC", 8), ["Data:", "/データ/", "ORC"]);
+        assert_eq!(wrap_plain("データ", 5), ["デー", "タ"]);
+        // Narrower than one character: one a line, rather than none ever.
+        assert_eq!(wrap_plain("データ", 1), ["デ", "ー", "タ"]);
+        for line in wrap_plain("見つからない: /home/ユーザー/ドキュメント/ORC/OBJ.aaa", 10) {
+            assert!(line.width() <= 10, "{line}");
+        }
+    }
+
+    /// Ctrl shortcuts aren't AltGr, which Windows reports as Ctrl+Alt.
+    #[test]
+    fn ctrl_without_alt() {
+        let key = |modifiers| KeyEvent::new(KeyCode::Char('c'), modifiers);
+        assert!(ctrl(&key(KeyModifiers::CONTROL)));
+        assert!(ctrl(&key(KeyModifiers::CONTROL | KeyModifiers::SHIFT)));
+        assert!(!ctrl(&key(KeyModifiers::CONTROL | KeyModifiers::ALT)));
+        assert!(!ctrl(&key(KeyModifiers::ALT)));
     }
 
     #[test]

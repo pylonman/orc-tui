@@ -3,7 +3,7 @@
 
 use crate::copy::{self, Progress};
 use crate::orc::{self, Title, TitleLocation};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::widgets::Paragraph;
@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use super::shutdown;
 use super::theme::Theme;
-use super::widgets::{display_path, draw_frame, draw_title_bar, row_rect, too_small, wrap_plain, TitleBar};
+use super::widgets::{ctrl, display_path, draw_frame, draw_title_bar, row_rect, too_small, wrap_plain, TitleBar};
 use super::APP_NAME;
 
 /// Width of the text on the screen.
@@ -131,7 +131,7 @@ impl CopyScreen<'_> {
     /// Before copying: ↑↓ and Tab choose, Enter starts, and Esc, Backspace or Ctrl+C go back.
     /// While copying, only Esc and Ctrl+C cancel it, so a stray Backspace can't stop a long copy.
     fn on_key(&mut self, k: &KeyEvent) -> CopyKey {
-        let ctrl_c = matches!(k.code, KeyCode::Char('c' | 'C')) && k.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl_c = matches!(k.code, KeyCode::Char('c' | 'C')) && ctrl(k);
         let cancel = k.code == KeyCode::Esc || ctrl_c;
         if let Some(progress) = &self.copying {
             if cancel {
@@ -388,6 +388,7 @@ pub(super) fn copy_screen(terminal: &mut DefaultTerminal, theme: &Theme, from: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::crossterm::event::KeyModifiers;
     use crate::settings::Settings;
     use crate::tui::options::Prefs;
     use ratatui::{backend::TestBackend, Terminal};

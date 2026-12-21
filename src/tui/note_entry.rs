@@ -14,7 +14,7 @@ use super::mouse::{hint_keys, Target};
 use super::note_editor::NoteEditor;
 use super::notes::{NoteBox, Side, BOX_ROWS, NOTE_PITCH, NOTE_WIDTH};
 use super::theme::Theme;
-use super::widgets::{fit_hints, put_line, types_char};
+use super::widgets::{ctrl, fit_hints, put_line, types_char};
 
 /// The rows the box takes: a full page and the page number, whatever is in it, so it doesn't
 /// grow as you type.
@@ -168,7 +168,7 @@ impl Browser<'_> {
     /// Keys while a note is being written; every key comes here, Ctrl+C too. Returns true to quit.
     pub(super) fn on_note_key(&mut self, k: KeyEvent) -> bool {
         let Some(Overlay::Note(e)) = &mut self.overlay else { return false };
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl = ctrl(&k);
         let quit = ctrl && matches!(k.code, KeyCode::Char('c' | 'C'));
         if let Some(question) = e.asking {
             match (k.code, question) {
@@ -660,6 +660,23 @@ mod tests {
         let status = b.status.as_ref().expect("a message");
         assert_eq!(status.text, "Couldn't save the note: marginalia.toml couldn't be read when ORC-TUI started, so it isn't replaced");
         assert_eq!(std::fs::read(&path).expect("read"), b"[[note]]\npages = [\"caf\xe9\"]\n");
+    }
+
+    /// AltGr+S, C and X (ś, ć and ź on a Polish keyboard), which Windows reports as Ctrl+Alt,
+    /// don't save, quit or delete the page.
+    #[test]
+    fn altgr_keys_arent_shortcuts() {
+        let title = Title::empty();
+        let mut b = reading(&title);
+        press(&mut b, KeyCode::Char('M'));
+        type_text(&mut b, "kept");
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        for c in ['s', 'c', 'x'] {
+            assert!(!press_with(&mut b, KeyCode::Char(c), altgr), "{c}");
+            assert!(entry(&b).asking.is_none(), "{c}");
+        }
+        assert!(b.notes.is_empty(), "not saved");
+        assert!(entry(&b).editor.pages()[0].starts_with("kept"));
     }
 
     #[test]

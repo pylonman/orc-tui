@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 use super::{Browser, Overlay, Status, View};
 use super::browse::chapter_label;
 use super::input::{closes, directions, paging, Directions};
@@ -537,7 +538,7 @@ impl Browser<'_> {
                 // The chapter's name, then as much of the match's snippet as fits.
                 TreeRow::Single(i) => {
                     let name = cut_end(&self.chapter_name(s.hits[i].topic), text_width / 2);
-                    let room = text_width.saturating_sub(name.chars().count() + 3);
+                    let room = text_width.saturating_sub(name.width() + 3);
                     let mut spans = vec![Span::raw(format!("{}{name} — ", " ".repeat(TREE_SINGLE_INDENT)))];
                     spans.extend(snippet_spans(&s.hits[i], room, muted, base));
                     Line::from(spans)

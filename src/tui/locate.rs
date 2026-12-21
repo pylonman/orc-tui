@@ -4,7 +4,7 @@
 use crate::orc::{self, Setup, Source, Title, TitleLocation};
 use crate::settings::Settings;
 use ratatui::{DefaultTerminal, Frame};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -13,13 +13,13 @@ use std::cell::Cell;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use super::{APP_NAME, Browser, Overlay, Status};
+use super::{APP_NAME, Browser, Exit, Overlay, Status};
 use super::input::closes;
 use super::copy_screen::{copy_screen, Copied};
 use super::mouse::Target;
 use super::options::{options_menu, Opt, Prefs};
 use super::theme::Theme;
-use super::widgets::{display_path, draw_frame, draw_title_bar, row_rect, too_small, types_char, wrap_plain, TextInput, TitleBar};
+use super::widgets::{ctrl, display_path, draw_frame, draw_title_bar, row_rect, too_small, types_char, wrap_plain, TextInput, TitleBar};
 
 /// Width of the explanatory text on the locate-your-data screen.
 const MAX_PROSE_WIDTH: usize = 76;
@@ -106,7 +106,7 @@ impl Browser<'_> {
             KeyCode::Tab if *on_cd => {
                 // This browser is dropped if the copy is made, so write down the reading place now.
                 self.save_place();
-                self.copy_cd = true;
+                self.exit = Some(Exit::CopyCd);
             }
             KeyCode::Enter => match open_data(&input.text, self.prefs.reduced_memory) {
                 Ok(data) => {
@@ -115,7 +115,7 @@ impl Browser<'_> {
                     if let Err(e) = remember_data_folder(&mut self.settings, &data.1) {
                         self.status = Some(Status::error(format!("Opened, but couldn't remember the folder: {e}")));
                     }
-                    self.reload = Some(data);
+                    self.exit = Some(Exit::Open(Box::new(data)));
                 }
                 Err(msg) => *message = Some(msg),
             },
@@ -200,7 +200,7 @@ impl Browser<'_> {
     /// screen, as there's no data to go back to.
     pub(super) fn on_data_lost_key(&mut self, k: &KeyEvent) {
         if k.code == KeyCode::Enter || closes(k) {
-            self.data_lost = true;
+            self.exit = Some(Exit::DataLost);
         }
     }
 
@@ -361,7 +361,7 @@ impl LocateScreen {
 
     fn on_key(&mut self, k: KeyEvent) -> Action {
         self.message = None;
-        let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl_c = matches!(k.code, KeyCode::Char('c' | 'C')) && ctrl(&k);
         match k.code {
             KeyCode::Esc => return Action::Quit,
             _ if ctrl_c => return Action::Quit,
@@ -664,6 +664,7 @@ pub(super) fn locate_screen(terminal: &mut DefaultTerminal, settings: &Settings)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::crossterm::event::KeyModifiers;
     use crate::tui::test_support::browser;
 
     #[test]
@@ -672,7 +673,7 @@ mod tests {
         let mut b = browser(&title, Vec::new());
         b.overlay = Some(Overlay::DataFolder { input: TextInput::new("no-orc-data-here"), message: None, on_cd: false });
         b.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(b.reload.is_none());
+        assert!(b.exit.is_none());
         assert!(matches!(&b.overlay, Some(Overlay::DataFolder { message: Some(m), .. }) if m.starts_with("No OBJ.aaa")));
         b.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
         assert!(matches!(&b.overlay, Some(Overlay::DataFolder { input, message: None, .. }) if input.text == "no-orc-data-herex"));
@@ -700,6 +701,16 @@ mod tests {
 
     fn press(screen: &mut LocateScreen, code: KeyCode) -> Action {
         screen.on_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    /// Ctrl+C quits in either case (Caps Lock), but not AltGr+C, which Windows reports as Ctrl+Alt+C.
+    #[test]
+    fn ctrl_c_quits_but_altgr_c_doesnt() {
+        let mut screen = LocateScreen::new(&Settings::default());
+        let key = |c, modifiers| KeyEvent::new(KeyCode::Char(c), modifiers);
+        assert_eq!(screen.on_key(key('c', KeyModifiers::CONTROL)), Action::Quit);
+        assert_eq!(screen.on_key(key('C', KeyModifiers::CONTROL | KeyModifiers::SHIFT)), Action::Quit);
+        assert_ne!(screen.on_key(key('c', KeyModifiers::CONTROL | KeyModifiers::ALT)), Action::Quit);
     }
 
     #[test]
@@ -866,10 +877,10 @@ mod tests {
         let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
         b.overlay = Some(Overlay::DataFolder { input: TextInput::new("x"), message: None, on_cd: false });
         b.on_key(tab);
-        assert!(!b.copy_cd);
+        assert!(b.exit.is_none());
         b.overlay = Some(Overlay::DataFolder { input: TextInput::new("x"), message: None, on_cd: true });
         b.on_key(tab);
-        assert!(b.copy_cd);
+        assert!(matches!(b.exit, Some(Exit::CopyCd)));
     }
 
     #[test]

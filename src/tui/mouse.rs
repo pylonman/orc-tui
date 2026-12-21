@@ -288,6 +288,10 @@ impl Browser<'_> {
     /// A click on screen row `y` of the library or chapter list: it highlights the row clicked,
     /// and a click on the highlighted row opens it like Enter.
     fn click_list(&mut self, y: u16) {
+        // The rows aren't on screen: what's there is the note that the window is too small.
+        if self.too_small {
+            return;
+        }
         let Some(row) = y.checked_sub(self.body_top).map(usize::from).filter(|&r| r < self.body_height) else { return };
         let (sel, i, count) = match self.view {
             View::Library => (&mut self.library.sel, self.library.top + row, self.library.rows.len()),
@@ -339,6 +343,23 @@ mod tests {
         b.overlay = Some(Overlay::Options { sel: 0 });
         b.click(5, top + 1);
         assert_eq!(b.library.sel, 0);
+    }
+
+    /// While the window is too small, clicks on the note saying so don't reach the rows last drawn.
+    #[test]
+    fn clicks_do_nothing_while_the_window_is_too_small() {
+        let title = Title::empty();
+        let mut b = browser(&title, vec![folder("A", vec![]), folder("B", vec![]), folder("C", vec![])]);
+        let (width, height) = crate::tui::widgets::MIN_SIZE;
+        Terminal::new(TestBackend::new(width, height)).expect("terminal").draw(|f| b.render(f)).expect("draw");
+        let row_b = b.body_top + 1;
+        Terminal::new(TestBackend::new(width - 1, height)).expect("terminal").draw(|f| b.render(f)).expect("draw");
+        b.click(5, row_b);
+        b.click(5, row_b);
+        assert_eq!(b.library.sel, 0, "nothing highlighted or opened");
+        Terminal::new(TestBackend::new(width, height)).expect("terminal").draw(|f| b.render(f)).expect("draw");
+        b.click(5, row_b);
+        assert_eq!(b.library.sel, 1, "clicks work again once it's big enough");
     }
 
     #[test]

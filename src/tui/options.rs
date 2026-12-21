@@ -6,6 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 use crate::settings::Settings;
 use super::{Browser, Overlay, Status};
 use super::browse::LayoutKey;
@@ -133,7 +134,7 @@ impl Browser<'_> {
         let Some(Overlay::Options { sel }) = self.overlay else { return };
         let width = usize::from(inner.width);
         let spread = |left: &str, right: &str| {
-            let pad = width.saturating_sub(left.chars().count() + right.chars().count());
+            let pad = width.saturating_sub(left.width() + right.width());
             format!("{left}{}{right}", " ".repeat(pad))
         };
         let check = |on: bool| if on { "x" } else { " " };
@@ -431,5 +432,21 @@ mod tests {
         press(&mut b, KeyCode::Char('o'));
         press(&mut b, KeyCode::Char('o'));
         assert!(b.overlay.is_none());
+    }
+
+    /// A data folder with wide characters (2 columns each) still ends at the row's right edge.
+    #[test]
+    fn a_wide_data_folder_fits_its_row() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        b.data_folder = "/home/ユーザー/ORC".into();
+        select(&mut b, Opt::DataFolder);
+        let mut term = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+        term.draw(|f| b.render(f)).expect("draw");
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..30).map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect()).collect();
+        let row = rows.iter().find(|r| r.contains("Data folder")).expect("the row");
+        assert!(row.contains("/ORC › "), "{row}");
     }
 }

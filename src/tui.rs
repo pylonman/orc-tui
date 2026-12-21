@@ -133,16 +133,13 @@ struct Browser<'a> {
     data_folder: String,
     /// The same, as a path, to tell whether it's on a CD.
     data_path: std::path::PathBuf,
-    /// Other data opened from the options menu; the app switches to it.
-    reload: Option<(Title, TitleLocation)>,
-    /// Asked for from the options menu: copy the CD the data is read from to this computer. The
-    /// app switches to the copy screen.
-    copy_cd: bool,
+    /// Leaving the browser, once the key or click is handled (quitting aside).
+    exit: Option<Exit>,
     /// Why OBJ.aaa couldn't be read, in reduced memory mode, until the next frame shows it
     /// (`read_failed`).
     read_error: Option<String>,
-    /// Closing the data-lost window asks for this: the app goes to the locate screen.
-    data_lost: bool,
+    /// The last frame was only the note that the window is too small, so clicks do nothing.
+    too_small: bool,
     /// Newest first.
     bookmarks: Vec<Bookmark>,
     /// The bookmarks list, grouped by book and chapter.
@@ -205,10 +202,9 @@ impl<'a> Browser<'a> {
             title_path: display_path(title_path),
             data_folder: display_path(title_path.parent().unwrap_or(title_path)),
             data_path: title_path.parent().unwrap_or(title_path).to_path_buf(),
-            reload: None,
-            copy_cd: false,
+            exit: None,
             read_error: None,
-            data_lost: false,
+            too_small: false,
             // A file that can't be read gives none, and isn't written over (see the status below).
             bookmarks: bookmarks::load().unwrap_or_default(),
             bookmark_tree: Tree::default(),
@@ -272,7 +268,8 @@ impl<'a> Browser<'a> {
         self.screen_width = area.width;
         // Also when the window is too small, so a click on the note saying so does nothing.
         self.clicks.clear();
-        if too_small(f, theme.base) {
+        self.too_small = too_small(f, theme.base);
+        if self.too_small {
             return;
         }
         let (header, body, footer) = draw_frame(f, &theme);
@@ -586,6 +583,17 @@ fn run_app(terminal: &mut DefaultTerminal) -> io::Result<()> {
     }
 }
 
+/// Where the browser goes when it's left other than by quitting (`Browser::exit`).
+enum Exit {
+    /// Other data, opened from the options menu: the app switches to it.
+    Open(Box<(Title, TitleLocation)>),
+    /// Copy the CD the data is read from to this computer (Tab in Options › Data folder): the
+    /// copy screen, and the copy if it's made.
+    CopyCd,
+    /// The data-lost window was closed: the locate screen.
+    DataLost,
+}
+
 /// How the browser ends.
 enum Next {
     Quit,
@@ -628,17 +636,18 @@ fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Res
         if quit {
             return Ok(Next::Quit);
         }
-        if let Some(next) = browser.reload.take() {
-            return Ok(Next::Open(Box::new(next)));
-        }
-        if std::mem::take(&mut browser.data_lost) {
-            browser.save_place();
-            return Ok(Next::DataLost);
-        }
-        if std::mem::take(&mut browser.copy_cd) {
-            if let Some(copy) = browser.copy_the_cd(terminal)? {
-                return Ok(Next::Open(Box::new(copy)));
+        match browser.exit.take() {
+            Some(Exit::Open(next)) => return Ok(Next::Open(next)),
+            Some(Exit::DataLost) => {
+                browser.save_place();
+                return Ok(Next::DataLost);
             }
+            Some(Exit::CopyCd) => {
+                if let Some(copy) = browser.copy_the_cd(terminal)? {
+                    return Ok(Next::Open(Box::new(copy)));
+                }
+            }
+            None => {}
         }
     }
 }
@@ -842,11 +851,11 @@ mod tests {
         assert!(screen.contains("can no longer read the data file") && screen.contains("changed since it was opened"), "{screen}");
         // Keys that would act behind it don't.
         b.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        assert!(!b.data_lost && matches!(b.overlay, Some(Overlay::DataLost { .. })));
+        assert!(b.exit.is_none() && matches!(b.overlay, Some(Overlay::DataLost { .. })));
         for close in [KeyCode::Enter, KeyCode::Esc] {
-            b.data_lost = false;
+            b.exit = None;
             assert!(!b.on_key(KeyEvent::new(close, KeyModifiers::NONE)), "{close:?} doesn't quit");
-            assert!(b.data_lost, "{close:?} goes to the locate screen");
+            assert!(matches!(b.exit, Some(Exit::DataLost)), "{close:?} goes to the locate screen");
         }
     }
 
@@ -979,7 +988,7 @@ mod tests_with_data {
         assert!(b.reading_place().is_some() && b.saved_place != b.reading_place());
         b.overlay = Some(Overlay::DataFolder { input: TextInput::new(&folder.to_string_lossy()), message: None, on_cd: false });
         b.on_key(key(KeyCode::Enter));
-        assert!(b.reload.is_some());
+        assert!(matches!(b.exit, Some(Exit::Open(_))));
         assert_eq!(b.saved_place, b.reading_place());
         assert_eq!(b.settings.data_folder().map(PathBuf::from).as_deref(), Some(folder));
     }
