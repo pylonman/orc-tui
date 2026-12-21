@@ -20,8 +20,9 @@
 //! `excerpt` is the start of its line, for reading the file by hand. `pages` holds the note's pages
 //! in order, each a string with its line breaks escaped. An array on one line is read too, as
 //! someone editing the file by hand might write it. Empty pages are dropped, and a note with no
-//! text is skipped. A malformed note is turned into a comment at the end of the file. Notes are written in reading order under comments naming their books and
-//! chapters; notes of books or chapters the data doesn't have are kept.
+//! text is skipped. A malformed note is turned into a comment at the end of the file. Notes are
+//! written in reading order under comments naming their books and chapters; notes of books or
+//! chapters the data doesn't have are kept.
 
 use crate::bookmarks::{Place, PlaceFields};
 use crate::settings::{self, quote, unquote, without_comment};
@@ -175,6 +176,16 @@ pub fn save(notes: &[Note], book: impl Fn(&str) -> (usize, String), chapter: imp
 /// `save` then leaves it alone.
 pub fn load() -> io::Result<Vec<Note>> {
     Ok(parse(&settings::load_config(path())?).0)
+}
+
+/// The notes in the file, if it has changed since it was last loaded or saved here (see
+/// `settings::config_changed`).
+pub fn reload() -> io::Result<Option<Vec<Note>>> {
+    if !settings::config_changed(path())? {
+        return Ok(None);
+    }
+    set_aside_malformed()?;
+    load().map(Some)
 }
 
 #[cfg(test)]

@@ -83,8 +83,10 @@ file and drawn in the margin next to the place they belong to.
 - **Notes whose book or chapter isn't in the data** are kept when the file is saved, as bookmarks are.
 - **Reading and writing** work as they do for bookmarks: the file is read when the app starts, and
   each save writes the whole list with `settings::write_atomic`, so it's never left half written.
-  There are no locks, backups or merging. Two copies of the app open at once, or editing the file
-  by hand while the app is open, means the last save wins.
+  There are no locks or backups. If the file has changed since the app last read or wrote it, as when
+  the app is open in two windows, it's read again before a save and only the one change is made to
+  it, so neither window loses the other's notes. A note changed in both is kept twice, as each window
+  saved it, and one changed in the other window isn't deleted. Bookmarks work the same way.
 - **A malformed note**, such as one with a mistyped number or a missing quote, is turned into a
   comment at the end of the file when the app starts, and the footer says so. The other notes load,
   saving works as usual, and later saves keep the comment. The file isn't meant to be edited by
