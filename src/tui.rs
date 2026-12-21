@@ -125,6 +125,15 @@ fn unreadable_message(files: &[(String, String)]) -> Option<String> {
     }
 }
 
+/// What the footer says at startup about malformed entries just set aside in `file`.
+fn set_aside_message(count: usize, what: &str, file: &str) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some(format!("1 {what} couldn't be read; it's kept as a comment in {file}")),
+        n => Some(format!("{n} {what}s couldn't be read; they're kept as comments in {file}")),
+    }
+}
+
 struct Browser<'a> {
     title: &'a Title,
     /// OBJ.aaa, for the About dialog.
@@ -197,6 +206,11 @@ struct FooterHints {
 
 impl<'a> Browser<'a> {
     fn new(title: &'a Title, title_path: &Path, library: Vec<LibraryEntry>, settings: Settings) -> Self {
+        // Before loading. If it fails, the file is among the unreadable ones (see the status below).
+        let aside = [
+            set_aside_message(bookmarks::set_aside_malformed().unwrap_or(0), "bookmark", "bookmarks.toml"),
+            set_aside_message(marginalia::set_aside_malformed().unwrap_or(0), "margin note", "marginalia.toml"),
+        ];
         let mut b = Browser {
             title,
             title_path: display_path(title_path),
@@ -237,6 +251,10 @@ impl<'a> Browser<'a> {
         if let Some(place) = b.saved_place() {
             let chapter = title.topic(place.topic).map(chapter_label).unwrap_or_default();
             b.status = Some(Status::info(format!("Press l to return to {} — {}", b.label_for(&place.book), chapter)));
+        }
+        let aside: Vec<String> = aside.into_iter().flatten().collect();
+        if !aside.is_empty() {
+            b.status = Some(Status::error(aside.join(" · ")));
         }
         // Said first: nothing is lost from such a file, but changes to it can't be saved.
         if let Some(why) = unreadable_message(&settings::unreadable()) {
@@ -680,6 +698,25 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// A malformed note is reported at startup and set aside, and new notes still save.
+    #[test]
+    fn a_malformed_note_doesnt_stop_saving() {
+        let path = marginalia::path().expect("config folder");
+        std::fs::create_dir_all(path.parent().expect("config folder")).expect("config folder");
+        std::fs::write(&path, "[[note]]\nbook = \"A\"\ntopic = 1O\npages = [\"mine\"]\n").expect("write");
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        let status = b.status.as_ref().expect("a message");
+        assert_eq!(status.text, "1 margin note couldn't be read; it's kept as a comment in marginalia.toml");
+        let place = Place { book: "B".into(), topic: 2, anchor: Anchor::default() };
+        b.notes.push(Note { place, excerpt: String::new(), pages: vec!["new".into()] });
+        b.save_notes().expect("saves");
+        assert_eq!(marginalia::load().expect("loads"), b.notes);
+        assert!(std::fs::read_to_string(&path).expect("read").contains("# pages = [\"mine\"]"));
+        // Said once: the next start has nothing to report.
+        assert!(browser(&title, Vec::new()).status.is_none());
+    }
 
     /// A notes file that can't be read is said so at startup, ahead of the reading-place hint.
     #[test]
