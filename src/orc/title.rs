@@ -206,12 +206,53 @@ fn lz77(src: &[u8], limit: usize) -> Vec<u8> {
 /// `lz77` into `out`, up to its length: returns how many bytes were written. Writing by index
 /// into a buffer sized up front made opening the title about 10% faster than pushing bytes, and
 /// copying each back-reference as a fixed MAX_MATCH bytes, rather than calling memcpy for 3 to 18
-/// bytes, about 40% faster again.
+/// bytes, about 40% faster again. Taking whole groups at a time then made it take over a third less.
 fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
     /// The longest back-reference: a 4-bit length, plus 3.
     const MAX_MATCH: usize = 18;
     let limit = out.len();
     let (mut pos, mut i) = (0, 0);
+    // Whole groups (a flag byte and its eight items), while there's surely room for them: at most 17
+    // bytes in and eight of the longest back-references out, and the 8 bytes a run of literals is
+    // copied as. Going from one back-reference to the next, rather than testing each flag, saves
+    // guessing (often wrongly) which kind each item is.
+    while src.len() - i >= 25 && limit - pos >= 8 * MAX_MATCH + 8 {
+        let group: &[u8; 25] = src[i..i + 25].try_into().expect("25 bytes");
+        let mut at = 1;
+        let mut flags = u32::from(group[0]) | 0x100; // the ninth bit ends the group
+        loop {
+            let run = flags.trailing_zeros() as usize;
+            let lits: [u8; 8] = group[at..at + 8].try_into().expect("8 bytes");
+            out[pos..pos + 8].copy_from_slice(&lits);
+            pos += run;
+            at += run;
+            flags >>= run;
+            if flags == 1 {
+                break;
+            }
+            flags >>= 1;
+            let token = u16_at(group, at);
+            at += 2;
+            let len = usize::from(token >> 12) + 3;
+            let dist = usize::from(token & 0xFFF) + 1;
+            if dist > pos {
+                return pos; // corrupt, as below
+            }
+            if dist >= len {
+                let from = pos - dist;
+                let chunk: [u8; MAX_MATCH] = out[from..from + MAX_MATCH].try_into().expect("MAX_MATCH bytes");
+                out[pos..pos + MAX_MATCH].copy_from_slice(&chunk);
+                pos += len;
+            } else {
+                for _ in 0..len {
+                    out[pos] = out[pos - dist];
+                    pos += 1;
+                }
+            }
+        }
+        i += at;
+    }
+    // What's left, checking each item.
     while i < src.len() && pos < limit {
         let flags = src[i];
         i += 1;
@@ -256,6 +297,16 @@ fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
         }
     }
     pos
+}
+
+/// How many of 8 bytes, the first of them lowest in `word`, come before the first from 0x01 to 0x0F.
+fn plain_bytes(word: u64) -> usize {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    const EACH: u64 = 0x0101_0101_0101_0101;
+    // Each byte's high bit: set in `small` if it's under 0x10, in `some` if its low 7 bits aren't 0.
+    let small = !((word | HIGH) - EACH * 0x10) & !word & HIGH;
+    let some = (word & !HIGH) + EACH * 0x7F;
+    (small & some).trailing_zeros() as usize / 8
 }
 
 /// |TOPIC's blocks, read from OBJ.aaa a few at a time and decompressed in turn into the stream,
@@ -676,15 +727,26 @@ impl Title {
         }
         // Written by index into `out` sized with room to spare, so a phrase can be copied as a
         // fixed PHRASE_COPY bytes: a couple of moves rather than a call to memcpy. What's copied
-        // past its end is overwritten by what follows, or cut off with the rest of the room.
+        // past its end is overwritten by what follows, or cut off with the rest of the room. So are
+        // plain bytes, copied 8 at a time however many there are before the next reference.
         // Each 2-byte reference expands to at most the longest phrase and a space, so a corrupt
         // `expanded_len` can't ask for more than that.
-        let step = self.longest_phrase.max(PHRASE_COPY) + 1; // the most one step writes
+        let step = 8 + self.longest_phrase.max(PHRASE_COPY) + 1; // the most one step writes: plain bytes, a phrase and a space
         out.resize(expanded_len.min(src.len().saturating_mul(self.longest_phrase / 2 + 1)) + step, 0);
         let (mut i, mut o) = (0, 0);
         while i < src.len() {
             if o + step > out.len() {
                 out.resize(out.len() * 2, 0); // `expanded_len` was short
+            }
+            // The bytes up to the next reference, 8 at a time.
+            if let Some(&next) = src[i..].first_chunk::<8>() {
+                let plain = plain_bytes(u64::from_le_bytes(next));
+                out[o..o + 8].copy_from_slice(&next);
+                o += plain;
+                i += plain;
+                if plain == 8 {
+                    continue;
+                }
             }
             let b = src[i];
             if (1..0x10).contains(&b) && i + 1 < src.len() {
@@ -948,6 +1010,160 @@ mod tests {
         // An expanded length too short only means more room is made.
         title.unphrase(&[0x01, 0x02, 0x01, 0x02, 0x01, 0x02], 7, &mut out);
         assert_eq!(out, b"Rearden MetalRearden MetalRearden Metal");
+    }
+
+    /// What `lz77_into` should do, written plainly.
+    fn plain_lz77(src: &[u8], limit: usize) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        let mut i = 0;
+        while i < src.len() {
+            let flags = src[i];
+            i += 1;
+            for bit in 0..8 {
+                if i >= src.len() || out.len() >= limit {
+                    return out;
+                }
+                if flags & (1 << bit) == 0 {
+                    out.push(src[i]);
+                    i += 1;
+                    continue;
+                }
+                if i + 1 >= src.len() {
+                    return out;
+                }
+                let token = usize::from(src[i]) | usize::from(src[i + 1]) << 8;
+                i += 2;
+                let dist = (token & 0xFFF) + 1;
+                if dist > out.len() {
+                    return out;
+                }
+                for _ in 0..((token >> 12) + 3).min(limit - out.len()) {
+                    out.push(out[out.len() - dist]);
+                }
+            }
+        }
+        out
+    }
+
+    /// What `unphrase` should do, written plainly.
+    fn plain_expand(src: &[u8], expanded_len: usize, phrases: &[Vec<u8>]) -> Vec<u8> {
+        if expanded_len <= src.len() {
+            return src[..expanded_len].to_vec();
+        }
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < src.len() {
+            let b = src[i];
+            i += 1;
+            if !(1..0x10).contains(&b) || i == src.len() {
+                out.push(b);
+                continue;
+            }
+            let n = (usize::from(b) - 1) * 256 + usize::from(src[i]);
+            i += 1;
+            if let Some(phrase) = phrases.get(n / 2) {
+                out.extend_from_slice(phrase);
+            }
+            if n % 2 == 1 {
+                out.push(b' ');
+            }
+        }
+        out
+    }
+
+    /// xorshift64: the same numbers every run.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as usize % n
+        }
+    }
+
+    /// Compressed data whose back-references mostly reach no further back than there is text, `far`
+    /// in 1000 of them aside.
+    fn compressed(random: &mut Random, groups: usize, far: usize) -> Vec<u8> {
+        let mut src = Vec::new();
+        let mut written = 0;
+        for _ in 0..groups {
+            let flags = if written == 0 { 0 } else { random.below(256) as u8 };
+            src.push(flags);
+            for bit in 0..8 {
+                if flags & (1 << bit) == 0 {
+                    src.push(random.below(256) as u8);
+                    written += 1;
+                    continue;
+                }
+                let reach = if random.below(4) == 0 { 20 } else { 4096 }; // some overlap what they write
+                let dist = if random.below(1000) < far { 4096 } else { 1 + random.below(reach.min(written)) };
+                let len = 3 + random.below(16);
+                src.extend((((len - 3) << 12 | (dist - 1)) as u16).to_le_bytes());
+                written += len;
+            }
+        }
+        src
+    }
+
+    /// The fast loop, and the careful one that finishes, on sound, damaged and cut-off input.
+    #[test]
+    fn lz77_matches_the_plain_version() {
+        let mut random = Random(0x2026_1221);
+        for round in 0..3000 {
+            let far = if round % 3 == 0 { 20 } else { 0 };
+            let groups = random.below(60);
+            let mut src = compressed(&mut random, groups, far);
+            src.truncate(src.len().saturating_sub(random.below(12)));
+            let limit = random.below(4000);
+            let mut out = vec![0xAA; limit];
+            let n = lz77_into(&src, &mut out);
+            assert_eq!(out[..n], plain_lz77(&src, limit), "{round}");
+        }
+    }
+
+    #[test]
+    fn unphrase_matches_the_plain_version() {
+        let mut random = Random(0x2026_1222);
+        for count in [0, 1, 300, 1920, 2500] {
+            // Around the length that's copied in one go, some longer, some empty.
+            let phrases: Vec<Vec<u8>> =
+                (0..count).map(|k| vec![b'a' + (k % 26) as u8; random.below(if k % 20 == 0 { 80 } else { 19 })]).collect();
+            let mut title = Title::empty();
+            title.phrases = phrases.concat();
+            title.phrases.resize(title.phrases.len() + PHRASE_COPY, 0);
+            title.phrase_offsets = vec![0];
+            for p in &phrases {
+                title.phrase_offsets.push(title.phrase_offsets[title.phrase_offsets.len() - 1] + p.len() as u16);
+                title.longest_phrase = title.longest_phrase.max(p.len());
+            }
+            let mut out = Vec::new();
+            for round in 0..1500 {
+                let len = random.below(120);
+                let most = if round % 2 == 0 { 0x20 } else { 0x100 };
+                let src: Vec<u8> = (0..len).map(|_| random.below(most) as u8).collect();
+                let claimed = random.below(2000);
+                title.unphrase(&src, claimed, &mut out);
+                assert_eq!(out, plain_expand(&src, claimed, &phrases), "{count} {round}");
+            }
+        }
+    }
+
+    /// Plain bytes and then the longest phrase, wherever they fall against the end of the room.
+    #[test]
+    fn unphrase_makes_room_for_plain_bytes_and_a_phrase() {
+        let mut title = Title::empty();
+        title.phrases = vec![b'p'; 40 + PHRASE_COPY];
+        title.phrase_offsets = vec![0, 40];
+        title.longest_phrase = 40;
+        let src = b"plain..\x01\x01".repeat(6);
+        let want = [&b"plain.."[..], &[b'p'; 40], b" "].concat().repeat(6);
+        let mut out = Vec::new();
+        for claimed in src.len() + 1..=want.len() {
+            title.unphrase(&src, claimed, &mut out);
+            assert_eq!(out, want, "{claimed}");
+        }
     }
 
     /// A damaged file's record can start anywhere in its block, even past the end of the block's
