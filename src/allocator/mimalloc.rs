@@ -1,5 +1,5 @@
-//! The allocator of musl builds, such as the Linux release: mimalloc, since musl's own allocator
-//! made decoding and layout about half as fast.
+//! The allocator of musl builds, such as the Linux release: mimalloc, since with musl's own allocator
+//! decoding and searching take about twice as long, and layout about 60% longer.
 //!
 //! mimalloc's defaults suit programs that allocate and free all the time: it keeps freed memory
 //! to reuse it, and where transparent huge pages are set to "always", the kernel backs that
