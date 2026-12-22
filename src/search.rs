@@ -267,8 +267,8 @@ fn search_paragraphs(paragraphs: &[Paragraph], book: &str, topic: i32, needle: &
     }
 }
 
-/// Searches use at most this many threads. A whole-library search for "Galt" takes about 87 ms on
-/// 1 thread, 44 ms on 2 and 22 ms on 4; past 4 the time saved is too small to notice, and a busy
+/// Searches use at most this many threads. A whole-library search for "Galt" takes about 73 ms on
+/// 1 thread, 37 ms on 2 and 19 ms on 4; past 4 the time saved is too small to notice, and a busy
 /// machine keeps more of its cores for other programs.
 const MAX_THREADS: usize = 4;
 
