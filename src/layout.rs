@@ -81,7 +81,8 @@ impl<'a> Frag<'a> {
 }
 
 /// A line being filled. Text that follows on in the paragraph is gathered in `next` and copied to the
-/// line in one go, rather than word by word.
+/// line in one go. Copying each word on its own, first out of the paragraph and then to the line, made
+/// layout take about twice as long in the Linux release: musl's memcpy is slow for such short copies.
 #[derive(Default)]
 struct Filling<'a> {
     line: TextLine,
@@ -309,8 +310,8 @@ fn apply_page_markers(frags: &mut Vec<Frag>, begin: usize, width: &mut usize, hi
 #[derive(Default)]
 struct WordSplitter {
     hide_page_markers: bool,
-    /// The word being read: where its fragments start in the pool, its width, and whether a space
-    /// or a line break came before it.
+    /// The word being read: where its fragments start among the paragraph's, its width, and
+    /// whether a space or a line break came before it.
     begin: usize,
     width: usize,
     space_before: bool,
@@ -323,7 +324,7 @@ struct WordSplitter {
 }
 
 impl WordSplitter {
-    /// The words of `para`, into `out` (emptied first) and `pool`.
+    /// The words of `para`, into `out`, and their fragments, into `pool` (both emptied first).
     fn words<'a>(title: &Title, para: &'a Paragraph, hide_page_markers: bool, out: &mut Vec<Word>, pool: &mut Vec<Frag<'a>>) {
         out.clear();
         pool.clear();
