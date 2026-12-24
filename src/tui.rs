@@ -1095,7 +1095,7 @@ mod tests_with_data {
         for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter] {
             b.on_key(key(c));
         }
-        assert!(b.view == View::Reader && !b.reader.paragraphs.is_empty());
+        assert!(b.view == View::Reader && !b.reader.text.paragraphs.is_empty());
         assert!(b.read_error.is_none());
         // A browser started with it on turns it on; and it turns off again.
         let settings = std::mem::take(&mut b.settings);
@@ -1123,7 +1123,7 @@ mod tests_with_data {
         for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter] {
             b.on_key(key(c));
         }
-        let reading = (b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.paragraphs.len());
+        let reading = (b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.text.paragraphs.len());
         b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory) });
         b.on_key(key(KeyCode::Enter));
         assert!(title.reduced());
@@ -1140,7 +1140,7 @@ mod tests_with_data {
         let other = other.expect("another book");
         let first = title.group(&other).expect("its group").first;
         assert!(!b.go_to(&other, first, Anchor::default()));
-        assert_eq!((b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.paragraphs.len()), reading);
+        assert_eq!((b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.text.paragraphs.len()), reading);
         assert!(b.read_error.is_some() && b.reading_place().is_some(), "the place can still be saved");
         // Deleted, with the text in memory: reduced memory can't be turned on, and reading goes on.
         let copy2 = dir.join("copy2.aaa");
@@ -1574,11 +1574,11 @@ mod tests_with_data {
                     if index && !page.is_empty() && page.bytes().all(|c| c.is_ascii_digit()) {
                         index_links += 1;
                         // Every word up to the landing one, which may start a paragraph.
-                        let words: Vec<String> = b.reader.paragraphs[..=landed.paragraph as usize]
+                        let words: Vec<String> = b.reader.text.paragraphs[..=landed.paragraph as usize]
                             .iter()
                             .enumerate()
                             .flat_map(|(n, p)| {
-                                let text: String = p.spans.iter().map(|s| s.text.as_str()).collect();
+                                let text = b.reader.text.paragraph_text(p);
                                 let words: Vec<String> = text.split(is_word_break).filter(|w| !w.is_empty()).map(String::from).collect();
                                 let keep = if n == landed.paragraph as usize { landed.word as usize + 1 } else { words.len() };
                                 words.into_iter().take(keep)

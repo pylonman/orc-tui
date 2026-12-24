@@ -23,7 +23,7 @@
 
 use super::container::{err, i16_at, i32_at, read_exact_at, u16_at, u32_at, DataFile, Error, Result};
 use super::cp1252::{push_utf8, HIGH_UTF8};
-use super::model::Paragraph;
+use super::model::Chapter;
 use super::record;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -801,15 +801,28 @@ impl Title {
 
     /// Decodes the paragraphs of one topic. Only fails in reduced memory mode, if OBJ.aaa can't
     /// be read or has changed since it was opened.
-    pub fn text(&self, topic_number: i32) -> Result<Vec<Paragraph>> {
-        let Some(&i) = self.topic_index.get(&topic_number) else { return Ok(Vec::new()) };
+    pub fn text(&self, topic_number: i32) -> Result<Chapter> {
+        let mut out = Chapter::default();
+        self.text_into(topic_number, &mut out)?;
+        Ok(out)
+    }
+
+    /// As `text`, but replaces what `out` held, so a search can use the same memory for every chapter:
+    /// allocating it for each made searches up to 9% slower in the Linux release.
+    pub fn text_into(&self, topic_number: i32, out: &mut Chapter) -> Result<()> {
+        out.clear();
+        let Some(&i) = self.topic_index.get(&topic_number) else { return Ok(()) };
         let records = self.topic_records(i);
         let chunk = self.chunk(records)?;
-        let (mut out, mut text) = (Vec::with_capacity(records.len()), Vec::new());
+        let mut text = Vec::new();
+        // The CD's records are all under 32 KB of text; a damaged file's could claim any length.
+        out.text.reserve(records.iter().map(|r| r.text_len().min(0x7FFF)).sum());
+        out.spans.reserve(records.len());
+        out.paragraphs.reserve(records.len());
         for rec in records {
-            self.decode_record(&chunk, rec, &mut text, &mut out, None);
+            self.decode_record(&chunk, rec, &mut text, out, None);
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Where a link (`Span::link`) leads, or None if |CONTEXT doesn't have its target. Fails as
@@ -828,7 +841,7 @@ impl Title {
             return Ok(None);
         }
         let chunk = self.chunk(&records[..=record])?;
-        let (mut out, mut text) = (Vec::new(), Vec::new());
+        let (mut out, mut text) = (Chapter::default(), Vec::new());
         for rec in &records[..record] {
             self.decode_record(&chunk, rec, &mut text, &mut out, None);
         }
@@ -844,7 +857,7 @@ impl Title {
         chunk: &Chunk,
         rec: &Record,
         text: &mut Vec<u8>,
-        out: &mut Vec<Paragraph>,
+        out: &mut Chapter,
         mark: Option<usize>,
     ) -> Option<(usize, usize)> {
         let text = self.unphrase(chunk.get(&rec.text()), rec.text_len(), text);
@@ -954,16 +967,16 @@ mod tests {
     use super::{block_hash, lz77, lz77_into, Blocks, Content, Title, BLOCK_SIZE, BLOCK_SPAN, PHRASE_COPY};
     use crate::orc::container::DataFile;
     use crate::orc::cp1252::cp1252_to_string;
-    use crate::orc::{load_library, test_data, LibraryEntry, Paragraph};
+    use crate::orc::{load_library, test_data, Chapter, LibraryEntry};
     use std::fmt::Write as _;
 
-    /// A topic's paragraphs in the dump format used to compare releases since 1.0.0.
-    fn dump(paragraphs: &[Paragraph]) -> String {
+    /// A topic's text in the dump format used to compare releases since 1.0.0.
+    fn dump(chapter: &Chapter) -> String {
         let mut text = String::new();
-        for p in paragraphs {
+        for p in &chapter.paragraphs {
             let _ = write!(text, "{} {} {} {} {}|", p.align as u8, p.left_indent, p.first_indent, p.space_above, p.table_row);
-            for s in &p.spans {
-                let _ = write!(text, "[{} {} {:?}]", s.font, s.link.is_some(), s.text);
+            for s in chapter.spans(p) {
+                let _ = write!(text, "[{} {} {:?}]", s.font, s.link.is_some(), chapter.span_text(s));
             }
             text.push('\n');
         }
@@ -1274,7 +1287,7 @@ mod tests {
     #[ignore]
     fn optional_hyphen_is_hidden() {
         let (_, title) = test_data();
-        let text: String = title.text(19).expect("text").iter().flat_map(|p| &p.spans).map(|s| s.text.as_str()).collect();
+        let text = title.text(19).expect("text").text;
         assert!(text.contains("like a fellow accomplice in a great celebration"), "{text}");
     }
 
@@ -1287,14 +1300,16 @@ mod tests {
         let mut texts = std::collections::HashMap::new();
         let (mut links, mut index_links) = (0, 0);
         for topic in &title.topics {
-            for para in title.text(topic.number).expect("text") {
+            let chapter = title.text(topic.number).expect("text");
+            for para in &chapter.paragraphs {
                 // Neighbouring spans with the same target are one link.
                 let mut runs: Vec<(u32, String)> = Vec::new();
                 let mut prev = None;
-                for s in &para.spans {
+                for s in chapter.spans(para) {
+                    let text = chapter.span_text(s);
                     match s.link {
-                        Some(l) if prev == Some(l) => runs.last_mut().expect("a run").1.push_str(&s.text),
-                        Some(l) => runs.push((l, s.text.clone())),
+                        Some(l) if prev == Some(l) => runs.last_mut().expect("a run").1.push_str(text),
+                        Some(l) => runs.push((l, text.to_string())),
                         None => {}
                     }
                     prev = s.link;
@@ -1302,9 +1317,9 @@ mod tests {
                 for (link, text) in runs {
                     links += 1;
                     let to = title.link_target(link).expect("read").unwrap_or_else(|| panic!("{:?}: {text:?} leads nowhere", topic.title));
-                    let paragraphs = texts.entry(to.topic).or_insert_with(|| title.text(to.topic).expect("text"));
-                    let para = paragraphs.get(to.paragraph).expect("target paragraph");
-                    let before: Vec<char> = para.spans.iter().flat_map(|s| s.text.chars()).take(to.offset).collect();
+                    let target = texts.entry(to.topic).or_insert_with(|| title.text(to.topic).expect("text"));
+                    let para = target.paragraphs.get(to.paragraph).expect("target paragraph");
+                    let before: Vec<char> = target.paragraph_text(para).chars().take(to.offset).collect();
                     let page = text.trim();
                     if topic.title.contains("Index") && !page.is_empty() && page.bytes().all(|b| b.is_ascii_digit()) {
                         index_links += 1;
@@ -1375,7 +1390,7 @@ mod tests {
         // The chapter with the most records, and where its first block is in the file.
         let i = (0..title.topics.len()).max_by_key(|&i| title.topic_records(i).len()).expect("topics");
         let number = title.topics[i].number;
-        assert!(!title.text(number).expect("reads before the change").is_empty());
+        assert!(!title.text(number).expect("reads before the change").paragraphs.is_empty());
         let block = title.block_of(title.topic_records(i)[0].start as usize);
         let (topic_at, _) = DataFile::open(&copy).and_then(|mut d| d.data_range("|TOPIC")).expect("|TOPIC");
         let at = topic_at + (block * BLOCK_SIZE) as u64 + 100;

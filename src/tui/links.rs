@@ -125,10 +125,11 @@ impl Browser<'_> {
             return;
         }
         // A page marker can end its paragraph: the word after it then starts the next one.
-        let paragraphs = &self.reader.paragraphs;
-        let word = paragraphs.get(to.paragraph).map_or(0, |p| word_at(p, to.offset));
-        let past_end = paragraphs.get(to.paragraph).is_some_and(|p| word == word_at(p, usize::MAX));
-        let anchor = if past_end && to.paragraph + 1 < paragraphs.len() {
+        let chapter = &self.reader.text;
+        let text = chapter.paragraphs.get(to.paragraph).map(|p| chapter.paragraph_text(p));
+        let word = text.map_or(0, |t| word_at(t, to.offset));
+        let past_end = text.is_some_and(|t| word == word_at(t, usize::MAX));
+        let anchor = if past_end && to.paragraph + 1 < chapter.paragraphs.len() {
             Anchor::new(to.paragraph + 1, 0)
         } else {
             Anchor::new(to.paragraph, word)
@@ -189,25 +190,16 @@ mod tests {
     use super::*;
     use ratatui::crossterm::event::KeyModifiers;
     use crate::layout::layout;
-    use crate::orc::{Paragraph, Span, Title};
-
-    fn span(text: &str, link: Option<u32>) -> Span {
-        Span { text: text.into(), font: 0, link }
-    }
+    use crate::orc::{Chapter, Paragraph, Title};
 
     #[test]
     fn finds_links_and_where_they_are() {
+        let mut chapter = Chapter::default();
         // An index line: two page numbers, the second followed by a range.
-        let index = Paragraph {
-            spans: vec![span("Alienation, ", None), span("244", Some(1)), span(", ", None), span("270", Some(2)), span("-96", None)],
-            ..Paragraph::default()
-        };
+        chapter.add(Paragraph::default(), &[("Alienation, ", None), ("244", Some(1)), (", ", None), ("270", Some(2)), ("-96", None)]);
         // A link wrapped over two lines, then the same target again after other text.
-        let note = Paragraph {
-            spans: vec![span("See ", None), span("The Virtue of Selfishness", Some(3)), span(" and ", None), span("again", Some(3))],
-            ..Paragraph::default()
-        };
-        let lines = layout(&Title::empty(), &[index, note], 20, false);
+        chapter.add(Paragraph::default(), &[("See ", None), ("The Virtue of Selfishness", Some(3)), (" and ", None), ("again", Some(3))]);
+        let lines = layout(&Title::empty(), &chapter, 20, false);
         let spot = |target, parts: &[(usize, u16, u16)]| LinkSpot {
             target,
             parts: parts.iter().map(|&(line, col, width)| LinkPart { line, col, width }).collect(),
@@ -228,11 +220,9 @@ mod tests {
         let mut b = browser(&title, Vec::new());
         b.view = View::Reader;
         b.body_height = 10;
-        let index = Paragraph {
-            spans: vec![span("See ", None), span("10", Some(1)), span(", ", None), span("20", Some(2))],
-            ..Paragraph::default()
-        };
-        b.reader.lines = layout(&title, &[index], 40, false);
+        let mut index = Chapter::default();
+        index.add(Paragraph::default(), &[("See ", None), ("10", Some(1)), (", ", None), ("20", Some(2))]);
+        b.reader.lines = layout(&title, &index, 40, false);
         b.reader.links = find_links(&b.reader.lines);
         assert_eq!(b.reader.links.len(), 2);
 

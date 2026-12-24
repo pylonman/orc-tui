@@ -1,10 +1,63 @@
 //! The decoded text of a topic (chapter), as `Title::text` returns it: paragraphs made of runs of
 //! text in one font. `record` builds them; layout, search and the reader use them.
 
-/// A run of text in one font. '\n' marks a forced line break.
-#[derive(Clone)]
+use std::ops::Range;
+
+/// A chapter's text, in one piece. Its paragraphs and their spans say which part of it is theirs,
+/// rather than each holding a string of its own: a long chapter has thousands of them.
+#[derive(Default)]
+pub struct Chapter {
+    /// Every paragraph's text, one after another with nothing between. '\n' marks a forced line break.
+    pub(super) text: String,
+    /// Every paragraph's spans, in the order of their text.
+    pub(super) spans: Vec<Span>,
+    pub paragraphs: Vec<Paragraph>,
+}
+
+impl Chapter {
+    /// Empties it, keeping the memory for the next chapter.
+    pub(super) fn clear(&mut self) {
+        self.text.clear();
+        self.spans.clear();
+        self.paragraphs.clear();
+    }
+
+    pub fn spans(&self, para: &Paragraph) -> &[Span] {
+        &self.spans[para.spans.start as usize..para.spans.end as usize]
+    }
+
+    pub fn span_text(&self, span: &Span) -> &str {
+        &self.text[span.start as usize..span.end as usize]
+    }
+
+    pub fn paragraph_text(&self, para: &Paragraph) -> &str {
+        match self.spans(para) {
+            [] => "",
+            [first, ..] => {
+                let last = &self.spans[para.spans.end as usize - 1];
+                &self.text[first.start as usize..last.end as usize]
+            }
+        }
+    }
+
+    /// Adds a paragraph of these spans, each its text and link.
+    #[cfg(test)]
+    pub fn add(&mut self, para: Paragraph, spans: &[(&str, Option<u32>)]) {
+        let first = self.spans.len() as u32;
+        for &(text, link) in spans {
+            let start = self.text.len() as u32;
+            self.text.push_str(text);
+            self.spans.push(Span { start, end: self.text.len() as u32, font: 0, link });
+        }
+        self.paragraphs.push(Paragraph { spans: first..self.spans.len() as u32, ..para });
+    }
+}
+
+/// A run of text in one font.
 pub struct Span {
-    pub text: String,
+    /// Where its text is in the chapter's. A chapter is far too short to need more than a u32.
+    pub(super) start: u32,
+    pub(super) end: u32,
     pub font: u16,
     /// Inside a hotspot (cross-reference): its target, which `Title::link_target` looks up.
     pub link: Option<u32>,
@@ -18,9 +71,10 @@ pub enum Align {
     Right,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Paragraph {
-    pub spans: Vec<Span>,
+    /// Which of the chapter's spans are its own.
+    pub spans: Range<u32>,
     pub align: Align,
     /// In the title's units (360 = 1/4 inch).
     pub left_indent: i32,
@@ -29,11 +83,4 @@ pub struct Paragraph {
     pub space_above: i32,
     /// Table cells joined into one row.
     pub table_row: bool,
-}
-
-impl Paragraph {
-    /// True if the paragraph has no text but spaces and line breaks.
-    pub fn is_blank(&self) -> bool {
-        self.spans.iter().all(|s| s.text.bytes().all(|b| b == b' ' || b == b'\n'))
-    }
 }

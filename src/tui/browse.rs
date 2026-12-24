@@ -2,7 +2,7 @@
 
 use crate::bookmarks::Place;
 use crate::layout::{layout, Anchor, TextLine, Run, RunColor};
-use crate::orc::{books, LibraryEntry, Paragraph as TextParagraph, Title, Topic};
+use crate::orc::{books, Chapter, LibraryEntry, Title, Topic};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -49,7 +49,7 @@ pub(super) struct Book {
 pub(super) struct Reader {
     /// Index into `Book::chapters`.
     pub(super) chapter: usize,
-    pub(super) paragraphs: Vec<TextParagraph>,
+    pub(super) text: Chapter,
     pub(super) lines: Vec<TextLine>,
     /// The settings `lines` were laid out for. When they change (or this is None, for a chapter
     /// just opened) the chapter is laid out again when next drawn.
@@ -141,8 +141,8 @@ pub(super) struct LayoutKey {
 
 /// Lays out a chapter for the reader: wrapped to the key's width, with a blank row after every
 /// line of text when double spacing is on (so paragraphs, already a blank line apart, get two).
-pub(super) fn reader_lines(title: &Title, paragraphs: &[TextParagraph], key: LayoutKey) -> Vec<TextLine> {
-    let lines = layout(title, paragraphs, key.width, key.hide_page_markers);
+pub(super) fn reader_lines(title: &Title, text: &Chapter, key: LayoutKey) -> Vec<TextLine> {
+    let lines = layout(title, text, key.width, key.hide_page_markers);
     if !key.double_spacing {
         return lines;
     }
@@ -377,7 +377,7 @@ impl Browser<'_> {
     pub(super) fn relayout(&mut self, key: LayoutKey) {
         // Keep the same text at the top when the terminal is resized or a layout option changes.
         let anchor = self.reader.pending_anchor.take().or_else(|| (!self.reader.lines.is_empty()).then(|| self.current_anchor()));
-        self.reader.lines = reader_lines(self.title, &self.reader.paragraphs, key);
+        self.reader.lines = reader_lines(self.title, &self.reader.text, key);
         self.reader.layout = Some(key);
         self.reader.links = find_links(&self.reader.lines);
         self.reader.scroll = anchor.map_or(0, |a| self.line_of(a));
@@ -502,8 +502,8 @@ impl Browser<'_> {
             return false;
         }
         // Read first: if it fails, the book, chapter and reading place stay as they were.
-        let paragraphs = match self.title.text(topic) {
-            Ok(paragraphs) => paragraphs,
+        let text = match self.title.text(topic) {
+            Ok(text) => text,
             Err(e) => {
                 self.read_failed(e);
                 return false;
@@ -511,7 +511,7 @@ impl Browser<'_> {
         };
         self.open_book(book, &label);
         let Some(index) = self.book.chapters.iter().position(|&t| t == topic) else { return false };
-        self.show_chapter(index, paragraphs);
+        self.show_chapter(index, text);
         self.book.sel = index;
         self.reader.pending_anchor = Some(anchor);
         // Highlight the book in the library so Esc lands on it.
@@ -578,20 +578,20 @@ impl Browser<'_> {
     /// couldn't be read (see `read_failed`).
     pub(super) fn open_chapter(&mut self, index: usize) -> bool {
         let Some(&topic) = self.book.chapters.get(index) else { return false };
-        let paragraphs = match self.title.text(topic) {
-            Ok(paragraphs) => paragraphs,
+        let text = match self.title.text(topic) {
+            Ok(text) => text,
             Err(e) => {
                 self.read_failed(e);
                 return false;
             }
         };
-        self.show_chapter(index, paragraphs);
+        self.show_chapter(index, text);
         true
     }
 
     /// Shows chapter `index` of the open book, already read, in the reader.
-    fn show_chapter(&mut self, index: usize, paragraphs: Vec<TextParagraph>) {
-        self.reader = Reader { chapter: index, paragraphs, ..Reader::default() };
+    fn show_chapter(&mut self, index: usize, text: Chapter) {
+        self.reader = Reader { chapter: index, text, ..Reader::default() };
         self.view = View::Reader;
     }
 }
