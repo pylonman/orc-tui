@@ -9,7 +9,7 @@
 //!    followed by its paragraphs (0x20) and table rows (0x23).
 //! 3. After a 21-byte header, a record holds LinkData1, its paragraph settings and formatting
 //!    commands, and LinkData2, its text, in which common phrases are 2-byte references into
-//!    |Phrases (`unphrase`).
+//!    |Phrases (`unphrase`, which also converts it from Windows-1252).
 //! 4. `record::decode` runs LinkData1's commands, taking the next NUL-terminated string of the
 //!    text before each, and builds `Paragraph`s of styled `Span`s.
 //!
@@ -22,7 +22,7 @@
 //! from OBJ.aaa and decompressed again when its text is needed.
 
 use super::container::{err, i16_at, i32_at, read_exact_at, u16_at, u32_at, DataFile, Error, Result};
-use super::cp1252::cp1252_to_string;
+use super::cp1252::{push_utf8, HIGH_UTF8};
 use super::model::Paragraph;
 use super::record;
 use std::collections::{BTreeMap, HashMap};
@@ -110,7 +110,7 @@ impl Record {
 }
 
 pub struct Title {
-    /// |Phrases, which LinkData2 refers to (see `unphrase`), back to back. Windows-1252.
+    /// |Phrases, which LinkData2 refers to (see `unphrase`), back to back, converted to UTF-8.
     phrases: Vec<u8>,
     /// Where each phrase starts in `phrases`, and where the last ends: phrase k is
     /// `phrase_offsets[k]..phrase_offsets[k + 1]`.
@@ -299,14 +299,15 @@ fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
     pos
 }
 
-/// How many of 8 bytes, the first of them lowest in `word`, come before the first from 0x01 to 0x0F.
+/// How many of 8 bytes, the first of them lowest in `word`, come before the first that `unphrase` can't
+/// copy as it is: 0x01 to 0x0F (a phrase reference), or 0x80 up (not ASCII).
 fn plain_bytes(word: u64) -> usize {
     const HIGH: u64 = 0x8080_8080_8080_8080;
     const EACH: u64 = 0x0101_0101_0101_0101;
     // Each byte's high bit: set in `small` if it's under 0x10, in `some` if its low 7 bits aren't 0.
     let small = !((word | HIGH) - EACH * 0x10) & !word & HIGH;
     let some = (word & !HIGH) + EACH * 0x7F;
-    (small & some).trailing_zeros() as usize / 8
+    ((small & some) | (word & HIGH)).trailing_zeros() as usize / 8
 }
 
 /// |TOPIC's blocks, read from OBJ.aaa a few at a time and decompressed in turn into the stream,
@@ -546,18 +547,29 @@ impl Title {
             return err("cannot locate phrase table");
         };
 
-        self.phrases = lz77(&ph[table + table_size..], expanded_size);
-        let offset = |k: usize| u16_at(&ph, table + 2 * k).wrapping_sub(table_size as u16);
-        self.phrase_offsets = (0..=count).map(offset).collect();
-        for w in self.phrase_offsets.windows(2) {
-            let (start, end) = (usize::from(w[0]), usize::from(w[1]));
-            if end > self.phrases.len() || start > end {
-                return err("bad phrase offset");
-            }
-            self.longest_phrase = self.longest_phrase.max(end - start);
+        let phrases = lz77(&ph[table + table_size..], expanded_size);
+        let offset = |k: usize| usize::from(u16_at(&ph, table + 2 * k).wrapping_sub(table_size as u16));
+        // The CD's phrases are all ASCII, so they stay the same length.
+        self.phrases = Vec::with_capacity(phrases.len() + PHRASE_COPY);
+        self.phrase_offsets = Vec::with_capacity(count + 1);
+        self.phrase_offsets.push(0);
+        for k in 0..count {
+            let Some(phrase) = phrases.get(offset(k)..offset(k + 1)) else { return err("bad phrase offset") };
+            self.add_phrase(phrase)?;
         }
         // Room for `unphrase` to copy PHRASE_COPY bytes from any phrase.
         self.phrases.resize(self.phrases.len() + PHRASE_COPY, 0);
+        Ok(())
+    }
+
+    /// Adds a phrase, in Windows-1252, to `phrases`.
+    fn add_phrase(&mut self, phrase: &[u8]) -> Result<()> {
+        let start = self.phrases.len();
+        push_utf8(&mut self.phrases, phrase);
+        // The CD's phrases are 14 KB. Only a damaged file's could be too long for the offsets.
+        let Ok(end) = u16::try_from(self.phrases.len()) else { return err("|Phrases too large") };
+        self.phrase_offsets.push(end);
+        self.longest_phrase = self.longest_phrase.max(self.phrases.len() - start);
         Ok(())
     }
 
@@ -608,7 +620,7 @@ impl Title {
         // before. A damaged position could point back, and in reduced memory mode a topic's records
         // are read as one stretch of the stream.
         let mut last_at = 0;
-        let mut title = Vec::new(); // each topic's title, expanded
+        let mut title = Vec::new(); // each topic's title is expanded in this
         let mut pos = first_record;
         let mut records_left = 10_000_000; // in case a damaged file links records in a loop
         while pos != -1 && records_left > 0 {
@@ -644,10 +656,10 @@ impl Title {
             if kind == 0x02 {
                 // Topic header: topic number at LinkData1 + 12, title in LinkData2.
                 let number = i32_at(r, 21 + 12);
-                self.unphrase(&r[commands_end..size], text_len, &mut title);
-                let len = title.iter().position(|&b| b == 0).unwrap_or(title.len());
+                let text = self.unphrase(&r[commands_end..size], text_len, &mut title);
+                let text = text.split('\0').next().unwrap_or_default();
                 self.topic_index.insert(number, self.topics.len());
-                self.topics.push(Topic { number, title: cp1252_to_string(&title[..len]) });
+                self.topics.push(Topic { number, title: text.to_string() });
                 self.topic_start.push(self.records.len() as u32);
             } else if kind == 0x20 || kind == 0x23 {
                 // Only records after a topic header belong to a topic.
@@ -717,13 +729,16 @@ impl Title {
 
     /// Expands phrase references: a byte 0x01..=0x0F and the byte after it form
     /// n = (first - 1) * 256 + second, meaning phrase n / 2, plus a space if n is odd. Other bytes
-    /// are literal. Text already `expanded_len` long has no references. Replaces what `out`
-    /// held, so one buffer can serve a whole chapter's records.
-    fn unphrase(&self, src: &[u8], expanded_len: usize, out: &mut Vec<u8>) {
+    /// are literal. Text already `expanded_len` long has no references. That length is of the
+    /// Windows-1252 text, a byte for each character, but what's returned is UTF-8: converting it here,
+    /// with the phrases converted beforehand, made decoding take about a quarter less than converting
+    /// each of the record's strings afterwards. Replaces what `out` held, so one buffer can serve a
+    /// whole chapter's records.
+    fn unphrase<'a>(&self, src: &[u8], expanded_len: usize, out: &'a mut Vec<u8>) -> &'a str {
         out.clear();
         if expanded_len <= src.len() || self.phrase_offsets.is_empty() {
-            out.extend_from_slice(&src[..expanded_len.min(src.len())]);
-            return;
+            push_utf8(out, &src[..expanded_len.min(src.len())]);
+            return std::str::from_utf8(out).unwrap_or_default();
         }
         // Written by index into `out` sized with room to spare, so a phrase can be copied as a
         // fixed PHRASE_COPY bytes: a couple of moves rather than a call to memcpy. What's copied
@@ -736,9 +751,9 @@ impl Title {
         let (mut i, mut o) = (0, 0);
         while i < src.len() {
             if o + step > out.len() {
-                out.resize(out.len() * 2, 0); // `expanded_len` was short
+                out.resize(out.len() * 2, 0); // `expanded_len` was short, or much of the text isn't ASCII
             }
-            // The bytes up to the next reference, 8 at a time.
+            // The bytes up to the next reference or non-ASCII character, 8 at a time.
             if let Some(&next) = src[i..].first_chunk::<8>() {
                 let plain = plain_bytes(u64::from_le_bytes(next));
                 out[o..o + 8].copy_from_slice(&next);
@@ -761,17 +776,21 @@ impl Title {
                     }
                     o += len;
                 }
-                if n % 2 == 1 {
-                    out[o] = b' ';
-                    o += 1;
-                }
-            } else {
+                // The space, which only counts if n is odd. Testing for that would often guess wrong.
+                out[o] = b' ';
+                o += n % 2;
+            } else if b < 0x80 {
                 out[o] = b;
                 o += 1;
+            } else {
+                let (utf8, len) = HIGH_UTF8[usize::from(b - 0x80)];
+                out[o..o + 4].copy_from_slice(&utf8);
+                o += usize::from(len);
             }
             i += 1;
         }
         out.truncate(o);
+        std::str::from_utf8(out).unwrap_or_default()
     }
 
     /// Where phrase `k` of |Phrases starts in `phrases`, and its length.
@@ -828,7 +847,7 @@ impl Title {
         out: &mut Vec<Paragraph>,
         mark: Option<usize>,
     ) -> Option<(usize, usize)> {
-        self.unphrase(chunk.get(&rec.text()), rec.text_len(), text);
+        let text = self.unphrase(chunk.get(&rec.text()), rec.text_len(), text);
         record::decode(chunk.get(&rec.commands()), text, rec.table(), out, mark)
     }
 
@@ -934,6 +953,7 @@ impl Title {
 mod tests {
     use super::{block_hash, lz77, lz77_into, Blocks, Content, Title, BLOCK_SIZE, BLOCK_SPAN, PHRASE_COPY};
     use crate::orc::container::DataFile;
+    use crate::orc::cp1252::cp1252_to_string;
     use crate::orc::{load_library, test_data, LibraryEntry, Paragraph};
     use std::fmt::Write as _;
 
@@ -1002,14 +1022,14 @@ mod tests {
         let mut out = Vec::new();
         // n = 1: phrase 0 and a space; n = 2: phrase 1; n = 0x1FF: no such phrase, so only its
         // space; a 0x01 as the last byte is a literal.
-        title.unphrase(&[0x01, 0x01, 0x01, 0x02, b'!', 0x02, 0xFF, 0x01], 30, &mut out);
-        assert_eq!(out, b"the Rearden Metal! \x01");
+        assert_eq!(title.unphrase(&[0x01, 0x01, 0x01, 0x02, b'!', 0x02, 0xFF, 0x01], 30, &mut out), "the Rearden Metal! \x01");
+        // Characters that aren't ASCII are converted, whether or not there are references.
+        assert_eq!(title.unphrase(b"\x93\x01\x01caf\xE9\x94", 11, &mut out), "“the café”");
+        assert_eq!(title.unphrase(b"caf\xE9", 4, &mut out), "café");
         // Text already as long as expanded has no references.
-        title.unphrase(&[0x01, 0x02], 2, &mut out);
-        assert_eq!(out, [0x01, 0x02]);
+        assert_eq!(title.unphrase(&[0x01, 0x02], 2, &mut out), "\x01\x02");
         // An expanded length too short only means more room is made.
-        title.unphrase(&[0x01, 0x02, 0x01, 0x02, 0x01, 0x02], 7, &mut out);
-        assert_eq!(out, b"Rearden MetalRearden MetalRearden Metal");
+        assert_eq!(title.unphrase(&[0x01, 0x02, 0x01, 0x02, 0x01, 0x02], 7, &mut out), "Rearden MetalRearden MetalRearden Metal");
     }
 
     /// What `lz77_into` should do, written plainly.
@@ -1045,7 +1065,7 @@ mod tests {
         out
     }
 
-    /// What `unphrase` should do, written plainly.
+    /// What `unphrase` should do, written plainly, but still in Windows-1252.
     fn plain_expand(src: &[u8], expanded_len: usize, phrases: &[Vec<u8>]) -> Vec<u8> {
         if expanded_len <= src.len() {
             return src[..expanded_len].to_vec();
@@ -1127,25 +1147,28 @@ mod tests {
     fn unphrase_matches_the_plain_version() {
         let mut random = Random(0x2026_1222);
         for count in [0, 1, 300, 1920, 2500] {
-            // Around the length that's copied in one go, some longer, some empty.
-            let phrases: Vec<Vec<u8>> =
-                (0..count).map(|k| vec![b'a' + (k % 26) as u8; random.below(if k % 20 == 0 { 80 } else { 19 })]).collect();
+            // Around the length that's copied in one go, some longer, some empty. Some are of
+            // characters that take 2 or 3 bytes in UTF-8, though none of the CD's are.
+            let phrases: Vec<Vec<u8>> = (0..count)
+                .map(|k| {
+                    let letter = [0xE9, 0x97, b'a' + (k % 26) as u8][(k % 5).min(2)];
+                    vec![letter; random.below(if k % 20 == 0 { 80 } else { 19 })]
+                })
+                .collect();
             let mut title = Title::empty();
-            title.phrases = phrases.concat();
-            title.phrases.resize(title.phrases.len() + PHRASE_COPY, 0);
             title.phrase_offsets = vec![0];
             for p in &phrases {
-                title.phrase_offsets.push(title.phrase_offsets[title.phrase_offsets.len() - 1] + p.len() as u16);
-                title.longest_phrase = title.longest_phrase.max(p.len());
+                title.add_phrase(p).expect("fits the offsets");
             }
+            title.phrases.resize(title.phrases.len() + PHRASE_COPY, 0);
             let mut out = Vec::new();
             for round in 0..1500 {
                 let len = random.below(120);
                 let most = if round % 2 == 0 { 0x20 } else { 0x100 };
                 let src: Vec<u8> = (0..len).map(|_| random.below(most) as u8).collect();
                 let claimed = random.below(2000);
-                title.unphrase(&src, claimed, &mut out);
-                assert_eq!(out, plain_expand(&src, claimed, &phrases), "{count} {round}");
+                let plain = cp1252_to_string(&plain_expand(&src, claimed, &phrases));
+                assert_eq!(title.unphrase(&src, claimed, &mut out), plain, "{count} {round}");
             }
         }
     }
@@ -1158,11 +1181,10 @@ mod tests {
         title.phrase_offsets = vec![0, 40];
         title.longest_phrase = 40;
         let src = b"plain..\x01\x01".repeat(6);
-        let want = [&b"plain.."[..], &[b'p'; 40], b" "].concat().repeat(6);
+        let want = format!("plain..{} ", "p".repeat(40)).repeat(6);
         let mut out = Vec::new();
         for claimed in src.len() + 1..=want.len() {
-            title.unphrase(&src, claimed, &mut out);
-            assert_eq!(out, want, "{claimed}");
+            assert_eq!(title.unphrase(&src, claimed, &mut out), want, "{claimed}");
         }
     }
 

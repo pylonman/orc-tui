@@ -12,41 +12,49 @@
 
 /// Windows-1252 to UTF-8.
 pub(super) fn cp1252_to_string(bytes: &[u8]) -> String {
-    let mut s = String::new();
-    push_cp1252(&mut s, bytes);
-    s
+    let mut utf8 = Vec::new();
+    push_utf8(&mut utf8, bytes);
+    String::from_utf8(utf8).unwrap_or_default()
 }
 
-/// Appends Windows-1252 `bytes` to `out` as UTF-8.
-pub(super) fn push_cp1252(out: &mut String, bytes: &[u8]) {
+/// The character of a byte from 0x80 up.
+const fn high_char(b: u8) -> char {
     // 0x80-0x9F differ from Latin-1; 0 marks the five undefined positions.
     const HIGH: [u16; 32] = [
         0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019,
         0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
     ];
-    // Text is mostly ASCII, which is the same in UTF-8: copy each run of it at once, and the whole
-    // text if it is all ASCII, as it usually is.
-    if bytes.is_ascii() {
-        out.push_str(std::str::from_utf8(bytes).unwrap_or_default());
-        return;
+    let code = if b < 0xA0 { HIGH[(b - 0x80) as usize] as u32 } else { b as u32 };
+    match char::from_u32(code) {
+        Some(c) if code != 0 => c,
+        _ => '\u{FFFD}',
     }
+}
+
+/// Bytes 0x80 to 0xFF as UTF-8: up to 4 bytes, and how many of them count.
+pub(super) static HIGH_UTF8: [([u8; 4], u8); 128] = {
+    let mut table = [([0; 4], 0); 128];
+    let mut i = 0;
+    while i < table.len() {
+        table[i].1 = high_char(0x80 + i as u8).encode_utf8(&mut table[i].0).len() as u8;
+        i += 1;
+    }
+    table
+};
+
+/// Appends Windows-1252 `bytes` to `out` as UTF-8.
+pub(super) fn push_utf8(out: &mut Vec<u8>, bytes: &[u8]) {
+    // Text is mostly ASCII, which is the same in UTF-8: copy each run of it at once.
     out.reserve(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         let start = i;
         i += bytes[i..].iter().position(|&b| b >= 0x80).unwrap_or(bytes.len() - i);
-        if i > start {
-            out.push_str(std::str::from_utf8(&bytes[start..i]).unwrap_or_default());
-        }
-        if let Some(&c) = bytes.get(i) {
+        out.extend_from_slice(&bytes[start..i]);
+        if let Some(&b) = bytes.get(i) {
             i += 1;
-            out.push(match c {
-                0x80..=0x9F => match HIGH[usize::from(c - 0x80)] {
-                    0 => '\u{FFFD}',
-                    v => char::from_u32(u32::from(v)).unwrap_or('\u{FFFD}'),
-                },
-                _ => char::from(c),
-            });
+            let (utf8, len) = HIGH_UTF8[usize::from(b - 0x80)];
+            out.extend_from_slice(&utf8[..usize::from(len)]);
         }
     }
 }
@@ -76,8 +84,8 @@ mod tests {
 
     #[test]
     fn push_appends() {
-        let mut s = String::from("ab");
-        push_cp1252(&mut s, b"c\xE9");
-        assert_eq!(s, "abc\u{E9}");
+        let mut utf8 = b"ab".to_vec();
+        push_utf8(&mut utf8, b"c\xE9");
+        assert_eq!(utf8, "abc\u{E9}".as_bytes());
     }
 }

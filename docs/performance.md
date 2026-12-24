@@ -3,20 +3,20 @@
 How fast each release is, from 0.9.0 to the changes made after 1.6.0. Measured
 2026-12-21, and the latest figures 2026-12-24.
 
-Since the first release, searching the whole library has become about 83 times faster, and everything else
+Since the first release, searching the whole library has become about 91 times faster, and everything else
 measured here 3 to 10 times faster. Memory use is about the same as at the start.
 
 ## Main steps
 
-Times in ms, lower is better. "Now" is after #155, the latest change since 1.6.0.
+Times in ms, lower is better. "Now" is after #156, the latest change since 1.6.0.
 
 | | 0.9.0 | 0.9.1 | 1.0.0 | 1.2.0 | 1.3.7 | 1.6.0 | Now | Faster since 0.9.0 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Search all books for "Galt" | 1,567 | 93.3 | 77.5 | 44.5 | 19.3 | 20.9 | 18.9 | 83× |
-| Lay out every chapter | 967 | 782 | 791 | 337 | 198 | 204 | 95.2 | 10× |
-| Open the longest chapter | 36.5 | 30.3 | 30.2 | 14.6 | 8.2 | 9.5 | 4.7 | 7.8× |
-| Decode every chapter | 124 | 122 | 122 | 74.9 | 32.7 | 34.7 | 29.3 | 4.2× |
-| Open the CD | 32.6 | 29.8 | 29.6 | 29.9 | 15.6 | 17.3 | 10.7 | 3.1× |
+| Search all books for "Galt" | 1,567 | 93.3 | 77.5 | 44.5 | 19.3 | 20.9 | 17.3 | 91× |
+| Lay out every chapter | 967 | 782 | 791 | 337 | 198 | 204 | 94.7 | 10× |
+| Open the longest chapter | 36.5 | 30.3 | 30.2 | 14.6 | 8.2 | 9.5 | 4.4 | 8.3× |
+| Decode every chapter | 124 | 122 | 122 | 74.9 | 32.7 | 34.7 | 22.3 | 5.6× |
+| Open the CD | 32.6 | 29.8 | 29.6 | 29.9 | 15.6 | 17.3 | 11.0 | 3.0× |
 
 Laying out or decoding every chapter at once is only a way to measure: while reading, the app does
 one chapter at a time. A search does decode every chapter.
@@ -39,8 +39,10 @@ one chapter at a time. A search does decode every chapter.
 - **After 1.6.0:** opening and decoding work through several items at a time (#151), and layout copies whole
   stretches of a line instead of single words (#152). Then the lists in a laid-out chapter were made to
   fit what they hold (#155): with the longest chapter open, the app holds 20.7 MB instead of 24.3, and
-  layout takes about 12% less time. A typical chapter only ever added about 0.1 MB. Altogether, opening
-  the CD takes 38% less time than in 1.6.0, the longest chapter 51% less and layout 53% less.
+  layout takes about 12% less time. A typical chapter only ever added about 0.1 MB. Last,
+  text is converted to UTF-8 as its phrases are expanded, not a string at a time afterwards (#156):
+  decoding takes about 24% less time and searching 10% less. Altogether, opening the CD takes 36% less
+  time than in 1.6.0, decoding 36% less, the longest chapter and layout 54% less and searching 17% less.
 
 ## Every release
 
@@ -80,6 +82,7 @@ Times in ms. Memory is what the app holds after opening the CD, in MB.
 | 1.6.0 | 2026-12-19 | 17.3 | 34.7 | 204 | 9.5 | 20.9 | 14.8 |
 | After #153 | 2026-12-21 | 10.9 | 28.6 | 109 | 5.5 | 18.7 | 14.8 |
 | After #155 | 2026-12-24 | 10.7 | 29.3 | 95.2 | 4.7 | 18.9 | 14.8 |
+| After #156 | 2026-12-24 | 11.0 | 22.3 | 94.7 | 4.4 | 17.3 | 14.7 |
 
 ## How it was measured
 
@@ -89,8 +92,9 @@ Times in ms. Memory is what the app holds after opening the CD, in MB.
 - The same small benchmark was added to a scratch copy of each. It isn't part of the app.
 - Each figure is the median of 7 rounds, on a Ryzen 7 9800X3D with the CD's own `OBJ.aaa` and `CNT.IDX`.
   Differences under about 10% can be noise.
-- The last row was measured three days after the rest, with the benchmark written again. `main` before #155
-  was measured beside it as a check, and came within 7% of the row above.
+- The last two rows were measured three days after the rest, with the benchmark written again. Each time,
+  `main` before the change was measured beside it as a check, and came within 7% of the row above. The last
+  row is the median of 9 rounds.
 - "Longest chapter" is decoding it and laying it out: 11,184 lines at 96 columns.
 - Every release found the same chapters, paragraphs, lines and matches.
 - Not measured: Windows, macOS, reduced memory mode, and drawing the screen.
