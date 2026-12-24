@@ -1,6 +1,6 @@
 # Performance over time
 
-How fast each release is, from 0.9.0 to the changes made after 1.6.0. Measured
+How fast each release is, from 0.9.0 to 1.6.5. Measured
 2026-12-21, and the latest figures 2026-12-24.
 
 Since the first release, searching the whole library has become about 91 times faster, and everything else
@@ -8,9 +8,9 @@ measured here 3 to 10 times faster. Memory use is about the same as at the start
 
 ## Main steps
 
-Times in ms, lower is better. "Now" is after #156, the latest change since 1.6.0.
+Times in ms, lower is better.
 
-| | 0.9.0 | 0.9.1 | 1.0.0 | 1.2.0 | 1.3.7 | 1.6.0 | Now | Faster since 0.9.0 |
+| | 0.9.0 | 0.9.1 | 1.0.0 | 1.2.0 | 1.3.7 | 1.6.0 | 1.6.5 | Faster since 0.9.0 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Search all books for "Galt" | 1,567 | 93.3 | 77.5 | 44.5 | 19.3 | 20.9 | 17.3 | 91× |
 | Lay out every chapter | 967 | 782 | 791 | 337 | 198 | 204 | 94.7 | 10× |
@@ -36,7 +36,7 @@ one chapter at a time. A search does decode every chapter.
   Short pieces of text are copied as fixed-size blocks, and text is scanned several bytes at a time
   (#103, #105, #107, #108).
 - **1.5.0:** memory that's no longer needed goes back to the system (#113): 60 to 16 MB.
-- **After 1.6.0:** opening and decoding work through several items at a time (#151), and layout copies whole
+- **1.6.5:** opening and decoding work through several items at a time (#151), and layout copies whole
   stretches of a line instead of single words (#152). Then the lists in a laid-out chapter were made to
   fit what they hold (#155): with the longest chapter open, the app holds 20.7 MB instead of 24.3, and
   layout takes about 12% less time. A typical chapter only ever added about 0.1 MB. Last,
@@ -82,7 +82,7 @@ Times in ms. Memory is what the app holds after opening the CD, in MB.
 | 1.6.0 | 2026-12-19 | 17.3 | 34.7 | 204 | 9.5 | 20.9 | 14.8 |
 | After #153 | 2026-12-21 | 10.9 | 28.6 | 109 | 5.5 | 18.7 | 14.8 |
 | After #155 | 2026-12-24 | 10.7 | 29.3 | 95.2 | 4.7 | 18.9 | 14.8 |
-| After #156 | 2026-12-24 | 11.0 | 22.3 | 94.7 | 4.4 | 17.3 | 14.7 |
+| 1.6.5 | 2026-12-24 | 11.0 | 22.3 | 94.7 | 4.4 | 17.3 | 14.7 |
 
 ## How it was measured
 
@@ -95,6 +95,7 @@ Times in ms. Memory is what the app holds after opening the CD, in MB.
 - The last two rows were measured three days after the rest, with the benchmark written again. Each time,
   `main` before the change was measured beside it as a check, and came within 7% of the row above. The last
   row is the median of 9 rounds.
+- "After #153" and "After #155" are steps on the way to 1.6.5, not releases.
 - "Longest chapter" is decoding it and laying it out: 11,184 lines at 96 columns.
 - Every release found the same chapters, paragraphs, lines and matches.
 - Not measured: Windows, macOS, reduced memory mode, and drawing the screen.
