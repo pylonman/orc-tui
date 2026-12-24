@@ -7,15 +7,15 @@
 //! NUL-terminated strings, and the next one is added before each command.
 
 use super::container::{err, u16_at, u32_at, Result};
-use super::cp1252::push_cp1252;
 use super::model::{Align, Paragraph, Span};
 
 /// Decodes a record's LinkData1 (`commands`) and expanded LinkData2 (`text`) into `out`.
 ///
-/// With `mark`, a byte of `text`, also returns where that byte lands: (index into `out` of its
+/// With `mark`, a character of `text`, also returns where it lands: (index into `out` of its
 /// paragraph, character in that paragraph).
-pub(super) fn decode(commands: &[u8], text: &[u8], table: bool, out: &mut Vec<Paragraph>, mark: Option<usize>) -> Option<(usize, usize)> {
+pub(super) fn decode(commands: &[u8], text: &str, table: bool, out: &mut Vec<Paragraph>, mark: Option<usize>) -> Option<(usize, usize)> {
     let para = Paragraph { table_row: table, ..Paragraph::default() };
+    let mark = mark.map(|n| text.char_indices().nth(n).map_or(text.len(), |(at, _)| at));
     let mut d = Decoder { text, text_pos: 0, para, font: 0, link: None, table, out, mark, marked: None };
     let mut c = Cursor { data: commands, pos: 0 };
     if d.decode(&mut c).is_err() {
@@ -155,8 +155,8 @@ fn read_paragraph_info(c: &mut Cursor, para: &mut Paragraph) -> Result<()> {
 /// Builds paragraphs from one record: LinkData1's formatting commands, with the next
 /// NUL-terminated string of LinkData2 added before each command.
 struct Decoder<'a> {
-    /// LinkData2, phrases expanded. Windows-1252.
-    text: &'a [u8],
+    /// LinkData2, phrases expanded.
+    text: &'a str,
     /// Start of the next string in `text`.
     text_pos: usize,
     /// The paragraph being built.
@@ -174,24 +174,23 @@ struct Decoder<'a> {
 
 impl<'a> Decoder<'a> {
     /// The next NUL-terminated string of the record's text.
-    fn next_string(&mut self) -> &'a [u8] {
+    fn next_string(&mut self) -> &'a str {
         let text = self.text;
         let start = self.text_pos.min(text.len());
         // CStr finds the NUL with the standard library's memchr, several bytes at a time.
-        let end = std::ffi::CStr::from_bytes_until_nul(&text[start..]).map_or(text.len(), |s| start + s.to_bytes().len());
+        let end = std::ffi::CStr::from_bytes_until_nul(&text.as_bytes()[start..]).map_or(text.len(), |s| start + s.to_bytes().len());
         self.text_pos = end + 1;
         if let Some(mark) = self.mark.filter(|m| (start..=end).contains(m) && self.marked.is_none()) {
-            // Windows-1252 text is one character per byte.
             let before: usize = self.para.spans.iter().map(|s| s.text.chars().count()).sum();
-            self.marked = Some((self.out.len(), before + mark - start));
+            self.marked = Some((self.out.len(), before + text[start..mark].chars().count()));
         }
         &text[start..end]
     }
 
-    /// Adds Windows-1252 text in the current font.
-    fn append(&mut self, raw: &[u8]) {
-        if !raw.is_empty() {
-            push_cp1252(self.span_text(), raw);
+    /// Adds text in the current font, if there is any.
+    fn append(&mut self, s: &str) {
+        if !s.is_empty() {
+            self.push(s);
         }
     }
 
@@ -329,7 +328,7 @@ mod tests {
             0xFF, // end of the command list
         ];
         let mut out = Vec::new();
-        decode(&commands, b"ac-\0complice, self-made\0", false, &mut out, None);
+        decode(&commands, "ac-\0complice, self-made\0", false, &mut out, None);
         let text: String = out.iter().flat_map(|p| &p.spans).map(|s| s.text.as_str()).collect();
         assert_eq!(text, "accomplice, self-made");
     }
@@ -356,7 +355,7 @@ mod tests {
         ];
         let mut out = Vec::new();
         // Each command comes after the next string: an empty one before the hotspot starts.
-        decode(&commands, b"Who is \0\0John Galt\0?\0Next\0", false, &mut out, None);
+        decode(&commands, "Who is \0\0John Galt\0?\0Next\0", false, &mut out, None);
         assert_eq!(text_of(&out), ["Who is John Galt?", "Next"]);
         let p = &out[0];
         assert!(matches!(p.align, Align::Center));
@@ -378,7 +377,7 @@ mod tests {
         commands.extend(cell(1));
         commands.extend([0xFF, 0xFF]); // column -1: the end
         let mut out = Vec::new();
-        decode(&commands, b"Part One\x009\0", true, &mut out, None);
+        decode(&commands, "Part One\x009\0", true, &mut out, None);
         assert_eq!(text_of(&out), ["Part One\u{A0}\u{A0}\u{A0}9"]);
         assert!(out[0].table_row);
     }
@@ -388,24 +387,27 @@ mod tests {
     fn a_damaged_record_keeps_its_text() {
         let mut out = Vec::new();
         // An unknown command after the first string.
-        decode(&[0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0x99], b"one\0two\0", false, &mut out, None);
+        decode(&[0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0x99], "one\0two\0", false, &mut out, None);
         assert_eq!(text_of(&out), ["onetwo "]);
         // No commands at all.
         out.clear();
-        decode(&[], b"text\0", false, &mut out, None);
+        decode(&[], "text\0", false, &mut out, None);
         assert_eq!(text_of(&out), ["text "]);
         // Neither commands nor text: nothing.
         out.clear();
-        decode(&[], b"", false, &mut out, None);
+        decode(&[], "", false, &mut out, None);
         assert!(out.is_empty());
     }
 
-    /// `mark` finds where a byte of the text lands.
+    /// `mark` finds where a character of the text lands.
     #[test]
-    fn a_marked_byte_is_found() {
+    fn a_marked_character_is_found() {
         let commands = [0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0x82, 0xFF];
         let mut out = Vec::new();
-        // Byte 5 is the "w" of "two", the second character of the second paragraph.
-        assert_eq!(decode(&commands, b"one\0two\0", false, &mut out, Some(5)), Some((1, 1)));
+        // Character 5 is the "w" of "two", the second character of the second paragraph.
+        assert_eq!(decode(&commands, "one\0two\0", false, &mut out, Some(5)), Some((1, 1)));
+        // So is it when the characters before it take more than a byte each.
+        out.clear();
+        assert_eq!(decode(&commands, "“é”\0—wo\0", false, &mut out, Some(5)), Some((1, 1)));
     }
 }
