@@ -308,8 +308,7 @@ fn search_chapter(s: &mut Searchable, chapter: &Chapter, book: &str, topic: i32,
     hits
 }
 
-/// Searches use at most this many threads. A whole-library search for "Galt" takes about 43 ms on
-/// 1 thread, 22 ms on 2 and 12 ms on 4; past 4 the time saved is too small to notice, and a busy
+/// Searches use at most this many threads. With more, the time saved is too small to notice, and a busy
 /// machine keeps more of its cores for other programs.
 const MAX_THREADS: usize = 4;
 
@@ -552,8 +551,8 @@ mod tests {
                 (i != 5).then(Vec::new)
             });
             // One thread stops at the failure. With more, each may start another item or two before
-            // it sees it, or a few more if the failing thread is held up before recording it, so
-            // the bound is loose: a tight one failed now and then on a busy machine.
+            // it sees it, or a few more if a busy machine holds up the failing thread before it
+            // records it, so the bound is loose.
             let started = started.load(Relaxed);
             if threads == 1 {
                 assert_eq!(started, 6);

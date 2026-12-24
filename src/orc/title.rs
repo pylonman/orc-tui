@@ -1,6 +1,5 @@
 //! Decodes the content of the Objectivism Research CD-ROM's OBJ.aaa: topic titles, paragraph text
-//! with formatting, fonts and groups (books). Format notes are from decoding OBJ.aaa (|SYSTEM
-//! minor version 27) and cover only what it contains.
+//! with formatting, fonts and groups (books). The notes on the format cover only what OBJ.aaa contains.
 //!
 //! How a topic's (chapter's) text is stored:
 //! 1. |TOPIC is a series of 4 KB blocks, each LZ77-compressed (`lz77`). Decompressed back to
@@ -74,7 +73,7 @@ pub struct Group {
 }
 
 /// A text record (0x20) or table row (0x23): where its parts are in the stream, which `load_topics`
-/// has checked. u32s, as the stream's length fits one: 16 bytes rather than 48, for the CD's 28,982.
+/// has checked. The positions are u32s to keep it small, as there are tens of thousands of records.
 #[derive(Clone, Copy)]
 struct Record {
     /// Where LinkData1 starts, after the 21-byte header: paragraph attributes and formatting
@@ -189,33 +188,40 @@ fn block_hash(bytes: &[u8]) -> u32 {
     (h ^ h >> 32) as u32
 }
 
-/// `unphrase` copies phrases this long or shorter (all but 29 of the CD's 1,791) as this many bytes.
+/// `unphrase` copies a phrase up to this long as exactly this many bytes, since copying a fixed number
+/// of bytes is quicker than copying a varying one. Nearly all of the CD's phrases are this short.
 const PHRASE_COPY: usize = 16;
 
-/// Zeck LZ77, as used for topic blocks and the phrase table. Flag bytes are read LSB first; a
-/// set bit is a 2-byte back-reference (12-bit distance - 1, 4-bit length - 3).
+/// Decompresses topic blocks and the phrase table, up to `limit` bytes. They're compressed with LZ77,
+/// which replaces text that came before with a reference back to it.
+///
+/// The data is a series of groups: a flag byte, then one item for each of its bits, lowest first. A
+/// clear bit means a literal byte. A set bit means a 2-byte back-reference: 12 bits for how far back
+/// to copy from, less 1, and 4 bits for how many bytes to copy, less 3.
 fn lz77(src: &[u8], limit: usize) -> Vec<u8> {
-    // Every 17 input bytes (a flag byte and eight back-references) expand to at most 144, so a
-    // corrupt `limit` can't ask for more than 9x.
+    // A group is at most 17 bytes (a flag byte and eight back-references) and expands to at most
+    // 144, so a damaged file's `limit` can't ask for more than 9 times the input.
     let mut out = vec![0; limit.min(src.len().saturating_mul(9))];
     let n = lz77_into(src, &mut out);
     out.truncate(n);
     out
 }
 
-/// `lz77` into `out`, up to its length: returns how many bytes were written. Writing by index
-/// into a buffer sized up front made opening the title about 10% faster than pushing bytes, and
-/// copying each back-reference as a fixed MAX_MATCH bytes, rather than calling memcpy for 3 to 18
-/// bytes, about 40% faster again. Taking whole groups at a time then made it take over a third less.
+/// As `lz77`, but fills `out`, and returns how many bytes were written. It stops when `out` is full, or
+/// at a back-reference that points to before the start of the output, which only damaged data has.
+///
+/// For speed, a first loop takes whole groups while there's plenty of room, and copies a fixed number
+/// of bytes even when fewer are needed. The extra bytes do no harm: the output that follows overwrites
+/// them. A second loop, which checks every item, does the end.
 fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
     /// The longest back-reference: a 4-bit length, plus 3.
     const MAX_MATCH: usize = 18;
     let limit = out.len();
     let (mut pos, mut i) = (0, 0);
-    // Whole groups (a flag byte and its eight items), while there's surely room for them: at most 17
-    // bytes in and eight of the longest back-references out, and the 8 bytes a run of literals is
-    // copied as. Going from one back-reference to the next, rather than testing each flag, saves
-    // guessing (often wrongly) which kind each item is.
+    // The most a group can read is its 17 bytes and the 8 that a run of literals is copied as, and the
+    // most it can write is eight of the longest back-references and those 8. Within a group, the number
+    // of clear flags before the next set one is the length of the next run of literals, which is copied
+    // in one go.
     while src.len() - i >= 25 && limit - pos >= 8 * MAX_MATCH + 8 {
         let group: &[u8; 25] = src[i..i + 25].try_into().expect("25 bytes");
         let mut at = 1;
@@ -236,7 +242,7 @@ fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
             let len = usize::from(token >> 12) + 3;
             let dist = usize::from(token & 0xFFF) + 1;
             if dist > pos {
-                return pos; // corrupt, as below
+                return pos; // damaged
             }
             if dist >= len {
                 let from = pos - dist;
@@ -252,7 +258,7 @@ fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
         }
         i += at;
     }
-    // What's left, checking each item.
+    // The rest, checking each item against the ends of the input and the output.
     while i < src.len() && pos < limit {
         let flags = src[i];
         i += 1;
@@ -269,12 +275,10 @@ fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
                 let len = (usize::from(token >> 12) + 3).min(limit - pos);
                 let dist = usize::from(token & 0xFFF) + 1;
                 if dist > pos {
-                    return pos; // corrupt; stop rather than read out of bounds
+                    return pos; // damaged
                 }
                 if dist >= len && pos + MAX_MATCH <= limit {
-                    // A fixed MAX_MATCH bytes: a couple of moves rather than a call to memcpy.
-                    // What's copied past `len` is overwritten by the output that follows, or is
-                    // past the end of it.
+                    // There's room for the fixed-size copy here too.
                     let from = pos - dist;
                     let chunk: [u8; MAX_MATCH] = out[from..from + MAX_MATCH].try_into().expect("MAX_MATCH bytes");
                     out[pos..pos + MAX_MATCH].copy_from_slice(&chunk);
@@ -284,6 +288,8 @@ fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
                     after[..len].copy_from_slice(&before[pos - dist..pos - dist + len]);
                     pos += len;
                 } else {
+                    // It copies bytes that it writes itself, as for a repeated character, so it has to
+                    // go one at a time.
                     for _ in 0..len {
                         out[pos] = out[pos - dist];
                         pos += 1;
@@ -304,7 +310,8 @@ fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
 fn plain_bytes(word: u64) -> usize {
     const HIGH: u64 = 0x8080_8080_8080_8080;
     const EACH: u64 = 0x0101_0101_0101_0101;
-    // Each byte's high bit: set in `small` if it's under 0x10, in `some` if its low 7 bits aren't 0.
+    // This tests all eight bytes at once, with the answer for each in its high bit: set in `small` if
+    // it's under 0x10, and in `some` if its low 7 bits aren't 0.
     let small = !((word | HIGH) - EACH * 0x10) & !word & HIGH;
     let some = (word & !HIGH) + EACH * 0x7F;
     ((small & some) | (word & HIGH)).trailing_zeros() as usize / 8
@@ -347,8 +354,8 @@ impl<'a> Blocks<'a> {
         }
         let mut header = [0; 12];
         read_topic(file, &mut header, topic_at)?;
-        // The CD's blocks decompress to 1.34 times their size: when keeping the stream, room for
-        // that up front saves growing it by doubling, which copied 28 MB.
+        // The CD's blocks decompress to about a third more than their size. When the stream is kept,
+        // reserve room for all of it, so it isn't copied to a larger buffer each time it grows.
         let bytes = if reduced { Vec::new() } else { Vec::with_capacity(topic_size + topic_size / 2) };
         Ok(Blocks {
             file,
@@ -549,7 +556,7 @@ impl Title {
 
         let phrases = lz77(&ph[table + table_size..], expanded_size);
         let offset = |k: usize| usize::from(u16_at(&ph, table + 2 * k).wrapping_sub(table_size as u16));
-        // The CD's phrases are all ASCII, so they stay the same length.
+        // The CD's phrases are all ASCII, so converting them to UTF-8 doesn't make them longer.
         self.phrases = Vec::with_capacity(phrases.len() + PHRASE_COPY);
         self.phrase_offsets = Vec::with_capacity(count + 1);
         self.phrase_offsets.push(0);
@@ -664,7 +671,7 @@ impl Title {
             } else if kind == 0x20 || kind == 0x23 {
                 // Only records after a topic header belong to a topic.
                 if !self.topic_start.is_empty() {
-                    // Text offsets keep the count in 15 bits; the CD's largest is 15,054.
+                    // Text offsets keep the count in 15 bits, which is enough for all of the CD's.
                     if text_count > 0x7FFF {
                         return err("corrupt topic record");
                     }
@@ -682,7 +689,7 @@ impl Title {
             pos = next;
         }
         self.topic_start.push(self.records.len() as u32);
-        // Grown by doubling: drop the room left over.
+        // They're complete, so free the room kept for them to grow.
         self.records.shrink_to_fit();
         self.topic_start.shrink_to_fit();
         self.text_offsets.shrink_to_fit();
@@ -727,26 +734,26 @@ impl Title {
         Ok(())
     }
 
-    /// Expands phrase references: a byte 0x01..=0x0F and the byte after it form
-    /// n = (first - 1) * 256 + second, meaning phrase n / 2, plus a space if n is odd. Other bytes
-    /// are literal. Text already `expanded_len` long has no references. That length is of the
-    /// Windows-1252 text, a byte for each character, but what's returned is UTF-8: converting it here,
-    /// with the phrases converted beforehand, made decoding take about a quarter less than converting
-    /// each of the record's strings afterwards. Replaces what `out` held, so one buffer can serve a
-    /// whole chapter's records.
+    /// Expands a record's text and converts it to UTF-8. In the text, a byte 0x01..=0x0F and the byte
+    /// after it refer to a phrase: together they form n = (first - 1) * 256 + second, meaning phrase
+    /// n / 2, plus a space if n is odd. Any other byte is a character in Windows-1252.
+    ///
+    /// `expanded_len` is the expanded text's length in Windows-1252, one byte to a character. Text
+    /// that's already that long has no references. The result replaces what `out` held, so one buffer
+    /// can serve a whole chapter's records.
     fn unphrase<'a>(&self, src: &[u8], expanded_len: usize, out: &'a mut Vec<u8>) -> &'a str {
         out.clear();
         if expanded_len <= src.len() || self.phrase_offsets.is_empty() {
             push_utf8(out, &src[..expanded_len.min(src.len())]);
             return std::str::from_utf8(out).unwrap_or_default();
         }
-        // Written by index into `out` sized with room to spare, so a phrase can be copied as a
-        // fixed PHRASE_COPY bytes: a couple of moves rather than a call to memcpy. What's copied
-        // past its end is overwritten by what follows, or cut off with the rest of the room. So are
-        // plain bytes, copied 8 at a time however many there are before the next reference.
-        // Each 2-byte reference expands to at most the longest phrase and a space, so a corrupt
+        // For speed, plain bytes are copied 8 at a time and phrases PHRASE_COPY at a time, even when fewer
+        // are needed. What follows overwrites the extra bytes, and any left at the end are cut off. So
+        // `out` needs room to spare: `step` is the most that one turn of the loop writes, which is 8 plain
+        // bytes, a phrase and a space.
+        let step = 8 + self.longest_phrase.max(PHRASE_COPY) + 1;
+        // A 2-byte reference expands to at most the longest phrase and a space, so a damaged file's
         // `expanded_len` can't ask for more than that.
-        let step = 8 + self.longest_phrase.max(PHRASE_COPY) + 1; // the most one step writes: plain bytes, a phrase and a space
         out.resize(expanded_len.min(src.len().saturating_mul(self.longest_phrase / 2 + 1)) + step, 0);
         let (mut i, mut o) = (0, 0);
         while i < src.len() {
@@ -776,7 +783,7 @@ impl Title {
                     }
                     o += len;
                 }
-                // The space, which only counts if n is odd. Testing for that would often guess wrong.
+                // Always write the space, but count it only if n is odd: that's quicker than a test.
                 out[o] = b' ';
                 o += n % 2;
             } else if b < 0x80 {
@@ -807,8 +814,8 @@ impl Title {
         Ok(out)
     }
 
-    /// As `text`, but replaces what `out` held, so a search can use the same memory for every chapter:
-    /// allocating it for each made searches up to 9% slower in the Linux release.
+    /// As `text`, but replaces what `out` held, so that a search can use the same memory for every
+    /// chapter.
     pub fn text_into(&self, topic_number: i32, out: &mut Chapter) -> Result<()> {
         out.clear();
         let Some(&i) = self.topic_index.get(&topic_number) else { return Ok(()) };
@@ -875,10 +882,9 @@ impl Title {
         matches!(*self.content.read().unwrap_or_else(PoisonError::into_inner), Content::File { .. })
     }
 
-    /// Turns reduced memory mode on or off. On, the stream (13.4 MB on the CD) is dropped, and each
-    /// topic's blocks are read from OBJ.aaa and decompressed again when its text is needed: about
-    /// half a millisecond more for the CD's longest chapter. Off, the stream is read back. Fails if
-    /// OBJ.aaa can't be read or has changed since it was opened.
+    /// Turns reduced memory mode on or off. On, the stream is dropped, and each topic's blocks are read
+    /// from OBJ.aaa and decompressed again whenever its text is needed. Off, the whole stream is read
+    /// back. Fails if OBJ.aaa can't be read or has changed since it was opened.
     pub fn set_reduced(&self, on: bool) -> Result<()> {
         if self.block_start.len() < 2 {
             return Ok(()); // no text to read: `Title::empty`
@@ -970,7 +976,7 @@ mod tests {
     use crate::orc::{load_library, test_data, Chapter, LibraryEntry};
     use std::fmt::Write as _;
 
-    /// A topic's text in the dump format used to compare releases since 1.0.0.
+    /// A topic's text, settings and formatting as plain text, to compare or to take a checksum of.
     fn dump(chapter: &Chapter) -> String {
         let mut text = String::new();
         for p in &chapter.paragraphs {
@@ -1001,7 +1007,7 @@ mod tests {
         assert_eq!(lz77(&run, 100), b"xxxxxx");
         // Output stops at the limit, even mid-reference.
         assert_eq!(lz77(&src, 6), b"abcdab");
-        // Long enough for the fixed MAX_MATCH copy: 18 literals, then the longest reference.
+        // Long enough for the fixed-size copy: 18 literals, then the longest reference.
         let mut long = vec![0];
         long.extend(b"abcdefgh");
         long.push(0);
@@ -1078,7 +1084,7 @@ mod tests {
         out
     }
 
-    /// What `unphrase` should do, written plainly, but still in Windows-1252.
+    /// What `unphrase` should do, written plainly, but leaving the text in Windows-1252.
     fn plain_expand(src: &[u8], expanded_len: usize, phrases: &[Vec<u8>]) -> Vec<u8> {
         if expanded_len <= src.len() {
             return src[..expanded_len].to_vec();
@@ -1243,8 +1249,7 @@ mod tests {
     }
 
     /// Checksums everything read from OBJ.aaa and CNT.IDX, so any change to the decoded text,
-    /// fonts or contents fails here. The text is in the dump format used to compare releases
-    /// since 1.0.0.
+    /// fonts or contents fails here. If the change is meant, update the checksums.
     #[test]
     #[ignore]
     fn the_whole_cd_decodes_unchanged() {
@@ -1270,7 +1275,6 @@ mod tests {
         let sums = [("text", text), ("topics", topics), ("fonts", fonts), ("groups", groups), ("library", library)]
             .map(|(name, s)| (name, fnv1a(&s)));
         let expected = [
-            // 1.0.0's output, but with "accomplice" (topic 19) no longer split by an optional hyphen.
             ("text", 0xcb98_9d7b_3cbb_f9ad),
             ("topics", 0x2033_32a6_56b1_041f),
             ("fonts", 0x58be_5766_f31d_17db),

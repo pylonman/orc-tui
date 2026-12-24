@@ -2,10 +2,10 @@
 //!
 //! glibc gives each large block (128 KB and up, at first) its own mapping, which goes back to the
 //! system as soon as it's freed. But each time it frees one, it raises that size to the freed
-//! block's and lets more free memory build up before giving any back. The text of the CD is one
-//! 13.4 MB block, so after reduced memory mode had been switched on and off once, the next copy of
-//! it came from glibc's shared pool, and switching reduced memory on again kept those megabytes.
-//! Setting the size once makes glibc keep it, and stop raising either limit.
+//! block's and lets more free memory build up before giving any back. The text of the CD is one large
+//! block, so once it had been freed, by turning on reduced memory mode, the next copy of it would come
+//! from glibc's shared pool, and freeing that one might give nothing back. Setting the size once makes
+//! glibc keep it, and stop raising either limit.
 
 use std::ffi::c_int;
 
