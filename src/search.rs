@@ -6,7 +6,7 @@
 use crate::layout::{is_word_break, page_marker_ranges, Anchor};
 use crate::orc::{Chapter, Error, Title};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -25,7 +25,7 @@ pub struct CharPos {
 #[derive(Clone, Debug)]
 pub struct Hit {
     /// The book's group name in the title.
-    pub book: String,
+    pub book: Arc<str>,
     pub topic: i32,
     /// First and last characters of the match.
     pub start: CharPos,
@@ -236,9 +236,14 @@ fn snippet(chars: &[char], start: usize, end: usize) -> (String, (usize, usize))
     }
     let lead = if from > 0 { "…" } else { "" };
     let tail = if to < chars.len() { "…" } else { "" };
-    let text: String = chars[from..to].iter().collect();
+    let shown = &chars[from..to];
+    // The size it needs, so that it's allocated once: a common word has thousands of matches.
+    let mut text = String::with_capacity(lead.len() + shown.iter().map(|c| c.len_utf8()).sum::<usize>() + tail.len());
+    text.push_str(lead);
+    text.extend(shown);
+    text.push_str(tail);
     let offset = lead.chars().count() + (start - from);
-    (format!("{lead}{text}{tail}"), (offset, offset + (end - start)))
+    (text, (offset, offset + (end - start)))
 }
 
 /// Two neighbouring ASCII letters or digits of the needle, in lower case, or None if it has none. Of
@@ -277,6 +282,7 @@ fn may_match(text: &str, pair: Option<[u8; 2]>) -> bool {
 /// The first COLLECT matches in a chapter.
 fn search_chapter(s: &mut Searchable, chapter: &Chapter, book: &str, topic: i32, needle: &[char], opts: Options) -> Vec<Hit> {
     let mut hits = Vec::new();
+    let book: Arc<str> = book.into();
     let pair = rarest_pair(needle);
     for (pi, para) in chapter.paragraphs.iter().enumerate() {
         let text = chapter.paragraph_text(para);
@@ -296,14 +302,14 @@ fn search_chapter(s: &mut Searchable, chapter: &Chapter, book: &str, topic: i32,
             let last = start + needle.len() - 1;
             let at = |i: usize| CharPos { anchor: Anchor::new(pi, s.pos[i].0), offset: s.pos[i].1 };
             let (snippet, snippet_match) = snippet(&s.chars, start, last + 1);
-            hits.push(Hit { book: book.to_string(), topic, start: at(start), last: at(last), snippet, snippet_match });
+            hits.push(Hit { book: Arc::clone(&book), topic, start: at(start), last: at(last), snippet, snippet_match });
         }
     }
     hits
 }
 
 /// Searches use at most this many threads. A whole-library search for "Galt" takes about 43 ms on
-/// 1 thread, 22 ms on 2 and 11 ms on 4; past 4 the time saved is too small to notice, and a busy
+/// 1 thread, 22 ms on 2 and 12 ms on 4; past 4 the time saved is too small to notice, and a busy
 /// machine keeps more of its cores for other programs.
 const MAX_THREADS: usize = 4;
 
@@ -506,7 +512,7 @@ mod tests {
     #[test]
     fn threads_keep_order_and_the_cut_off() {
         let hit = |item: usize, k: usize| Hit {
-            book: String::new(),
+            book: "".into(),
             topic: item as i32,
             start: pos(k, 0, 0),
             last: pos(k, 0, 0),

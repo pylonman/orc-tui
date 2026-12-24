@@ -16,13 +16,6 @@ unicode-width = "0.2"
 [target.'cfg(unix)'.dependencies]
 signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
 
-# The Linux release is built for musl. With musl's own memory allocator, decoding and searching take
-# about twice as long as with mimalloc, and layout about 60% longer; with mimalloc they're close to a
-# glibc build. Other targets keep the system's.
-# src/allocator/mimalloc.rs sets mimalloc's options by number: check them when updating it.
-[target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = { version = "0.1.52", default-features = false }
-
 # Checks beyond clippy's defaults. CI turns every warning into an error.
 [lints.clippy]
 undocumented_unsafe_blocks = "warn"
