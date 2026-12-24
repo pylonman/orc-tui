@@ -1574,13 +1574,13 @@ mod tests_with_data {
                     if index && !page.is_empty() && page.bytes().all(|c| c.is_ascii_digit()) {
                         index_links += 1;
                         // Every word up to the landing one, which may start a paragraph.
-                        let words: Vec<String> = b.reader.paragraphs[..=landed.paragraph]
+                        let words: Vec<String> = b.reader.paragraphs[..=landed.paragraph as usize]
                             .iter()
                             .enumerate()
                             .flat_map(|(n, p)| {
                                 let text: String = p.spans.iter().map(|s| s.text.as_str()).collect();
                                 let words: Vec<String> = text.split(is_word_break).filter(|w| !w.is_empty()).map(String::from).collect();
-                                let keep = if n == landed.paragraph { landed.word + 1 } else { words.len() };
+                                let keep = if n == landed.paragraph as usize { landed.word as usize + 1 } else { words.len() };
                                 words.into_iter().take(keep)
                             })
                             .collect();

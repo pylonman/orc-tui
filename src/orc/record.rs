@@ -203,6 +203,10 @@ impl<'a> Decoder<'a> {
     fn span_text(&mut self) -> &mut String {
         let (font, link) = (self.font, self.link);
         if !self.para.spans.last().is_some_and(|s| s.font == font && s.link == link) {
+            // Most paragraphs have just one, and a Vec would start with room for four.
+            if self.para.spans.capacity() == 0 {
+                self.para.spans.reserve_exact(1);
+            }
             self.para.spans.push(Span { text: String::new(), font, link });
         }
         &mut self.para.spans.last_mut().expect("a span was just added").text

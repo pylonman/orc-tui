@@ -86,6 +86,9 @@ impl<'a> Frag<'a> {
 #[derive(Default)]
 struct Filling<'a> {
     line: TextLine,
+    /// The line's words so far. `finish` copies them to the line, in a list of just the right size:
+    /// they're the largest part of a laid-out chapter.
+    words: Vec<WordPos>,
     /// The text of the span `next` is from, and where in it that is.
     span: &'a str,
     next: Range<usize>,
@@ -119,7 +122,7 @@ impl<'a> Filling<'a> {
         // otherwise the space is plain. It almost always extends the last run.
         match self.line.runs.last_mut() {
             Some(last) if last.style() == style || last.style() == RunStyle::default() => last.text.push(' '),
-            _ => self.line.runs.push(Run::plain(" ")),
+            _ => self.line.add_run(Run::plain(" ")),
         }
     }
 
@@ -134,24 +137,27 @@ impl<'a> Filling<'a> {
     /// The finished line, starting on `next` in its place.
     fn finish(&mut self, next: TextLine) -> TextLine {
         self.copy();
+        self.line.words = self.words.to_vec();
+        self.words.clear();
         std::mem::replace(&mut self.line, next)
     }
 }
 
 /// A place in a chapter's text that doesn't depend on how it's wrapped: a word of a paragraph.
 /// Word indexes count hidden page markers too, so a position means the same text whether markers
-/// are shown or not. Anchors order as the text does.
+/// are shown or not. Anchors order as the text does. The numbers are u32 to keep `WordPos` small, as
+/// a long chapter has over 100,000 of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Anchor {
     /// Index of the paragraph in the chapter.
-    pub paragraph: usize,
+    pub paragraph: u32,
     /// Index of the word in the paragraph, as `is_word_break` splits them.
-    pub word: usize,
+    pub word: u32,
 }
 
 impl Anchor {
-    pub const fn new(paragraph: usize, word: usize) -> Anchor {
-        Anchor { paragraph, word }
+    pub fn new(paragraph: usize, word: usize) -> Anchor {
+        Anchor { paragraph: u32::try_from(paragraph).unwrap_or(u32::MAX), word: u32::try_from(word).unwrap_or(u32::MAX) }
     }
 }
 
@@ -197,8 +203,16 @@ impl TextLine {
     fn push(&mut self, text: &str, style: RunStyle) {
         match self.runs.last_mut() {
             Some(last) if last.style() == style => last.text.push_str(text),
-            _ => self.runs.push(style.run(text.to_string())),
+            _ => self.add_run(style.run(text.to_string())),
         }
+    }
+
+    /// Adds a run to the end. Most lines have just one, and a Vec would start with room for four.
+    fn add_run(&mut self, run: Run) {
+        if self.runs.capacity() == 0 {
+            self.runs.reserve_exact(1);
+        }
+        self.runs.push(run);
     }
 }
 
@@ -440,6 +454,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
     let (mut para_words, mut pool) = (Vec::new(), Vec::new());
     // The indent each of a paragraph's lines starts with.
     let mut indents: Vec<usize> = Vec::new();
+    let mut cur = Filling::default();
     for (pi, para) in paragraphs.iter().enumerate() {
         WordSplitter::words(title, para, hide_page_markers, &mut para_words, &mut pool);
         if para_words.is_empty() {
@@ -459,21 +474,22 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
         let first = (left + para.first_indent / 180).clamp(0, max_indent) as usize;
         let left = left as usize;
 
-        // A line starts with room for a typical line's words, and the indent run (which plain
-        // text merges into) with room for the line's text, so neither grows a word at a time.
+        // The indent run (which plain text merges into) starts with room for the line's text, so it
+        // doesn't grow a piece at a time.
         let start_line = |indent: usize| {
-            let mut l = TextLine { words: Vec::with_capacity(width / 6), ..TextLine::default() };
+            let mut l = TextLine::default();
             if indent > 0 {
                 let mut text = String::with_capacity(width);
                 text.extend(std::iter::repeat_n(' ', indent));
-                l.runs.push(Run::plain(text));
+                l.add_run(Run::plain(text));
             }
             l
         };
 
         indents.clear();
         let para_start = lines.len();
-        let mut cur = Filling { line: start_line(first), ..Filling::default() };
+        cur.line = start_line(first);
+        cur.words.clear();
         let mut cur_width = first;
         let mut indent_now = first;
 
@@ -532,7 +548,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                         cur.push(f.span, at.start..mid, f.style);
                     }
                     (at.start, len) = (mid, len - room);
-                    cur.line.words.extend(pos.take());
+                    cur.words.extend(pos.take());
                     lines.push(cur.finish(start_line(left)));
                     indents.push(indent_now);
                     cur.line.anchor = Some(Anchor::new(pi, w.src));
@@ -543,7 +559,7 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
                 cur_width += len;
                 cur.push(f.span, at, f.style);
             }
-            cur.line.words.extend(pos.take());
+            cur.words.extend(pos.take());
         }
         if cur_width > indent_now || lines.len() == para_start {
             lines.push(cur.finish(TextLine::default()));
