@@ -1,7 +1,7 @@
 //! The library, chapter list and reader: drawing them and moving between books and chapters.
 
 use crate::bookmarks::Place;
-use crate::layout::{layout, Anchor, TextLine, Run, RunColor};
+use crate::layout::{layout, Anchor, LineParts, Run, RunColor, RunStyle, TextLine};
 use crate::orc::{books, Chapter, LibraryEntry, Title, Topic};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -51,6 +51,8 @@ pub(super) struct Reader {
     pub(super) chapter: usize,
     pub(super) text: Chapter,
     pub(super) lines: Vec<TextLine>,
+    /// What's on `lines`: pieces of `text`.
+    pub(super) parts: LineParts,
     /// The settings `lines` were laid out for. When they change (or this is None, for a chapter
     /// just opened) the chapter is laid out again when next drawn.
     pub(super) layout: Option<LayoutKey>,
@@ -141,10 +143,10 @@ pub(super) struct LayoutKey {
 
 /// Lays out a chapter for the reader: wrapped to the key's width, with a blank row after every
 /// line of text when double spacing is on (so paragraphs, already a blank line apart, get two).
-pub(super) fn reader_lines(title: &Title, text: &Chapter, key: LayoutKey) -> Vec<TextLine> {
-    let lines = layout(title, text, key.width, key.hide_page_markers);
+pub(super) fn reader_lines(title: &Title, text: &Chapter, key: LayoutKey) -> (Vec<TextLine>, LineParts) {
+    let (lines, parts) = layout(title, text, key.width, key.hide_page_markers);
     if !key.double_spacing {
-        return lines;
+        return (lines, parts);
     }
     let mut out = Vec::with_capacity(lines.len() * 2);
     for line in lines {
@@ -157,7 +159,7 @@ pub(super) fn reader_lines(title: &Title, text: &Chapter, key: LayoutKey) -> Vec
     while out.last().is_some_and(TextLine::is_blank) {
         out.pop();
     }
-    out
+    (out, parts)
 }
 
 /// "Anthem:Chap.  1" -> "Chap. 1": drop the book prefix and collapse runs of spaces.
@@ -174,7 +176,7 @@ pub(super) fn chapter_label(t: &Topic) -> String {
     }
 }
 
-fn run_style(r: &Run, theme: &Theme) -> Style {
+fn run_style(r: &RunStyle, theme: &Theme) -> Style {
     let mut s = Style::default();
     if r.bold {
         s = s.add_modifier(Modifier::BOLD);
@@ -199,17 +201,19 @@ fn run_style(r: &Run, theme: &Theme) -> Style {
     s.patch(colour)
 }
 
-/// Draws a laid-out line at the left of `area`, cut to its width. Writes the buffer directly: the
-/// line is already wrapped, and ASCII text (nearly all of it) needs no grapheme or width lookup.
-fn draw_line(buf: &mut Buffer, area: Rect, line: &TextLine, theme: &Theme) {
-    let (mut x, right) = (area.x, area.right().min(buf.area.right()));
-    for r in &line.runs {
+/// Draws a laid-out line, made of `runs` of `text`, at the left of `area`, cut to its width. Writes
+/// the buffer directly: the line is already wrapped, and ASCII text (nearly all of it) needs no
+/// grapheme or width lookup.
+fn draw_line(buf: &mut Buffer, area: Rect, line: &TextLine, runs: &[Run], text: &Chapter, theme: &Theme) {
+    let (mut x, right) = (area.x.saturating_add(line.indent), area.right().min(buf.area.right()));
+    for r in runs {
         if x >= right {
             break;
         }
-        let style = run_style(r, theme);
-        if r.text.is_ascii() {
-            for b in r.text.bytes().filter(|b| !b.is_ascii_control()) {
+        let style = run_style(&r.style, theme);
+        let text = r.text(text);
+        if text.is_ascii() {
+            for b in text.bytes().filter(|b| !b.is_ascii_control()) {
                 if x >= right {
                     break;
                 }
@@ -217,7 +221,7 @@ fn draw_line(buf: &mut Buffer, area: Rect, line: &TextLine, theme: &Theme) {
                 x += 1;
             }
         } else {
-            x = buf.set_stringn(x, area.y, &r.text, usize::from(right - x), style).0;
+            x = buf.set_stringn(x, area.y, text, usize::from(right - x), style).0;
         }
     }
 }
@@ -354,7 +358,7 @@ impl Browser<'_> {
         // The column and ruler first, so a bookmark's star is drawn over the left ruler line.
         let column = self.draw_column(f, body, width, theme);
         for (k, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
-            draw_line(f.buffer_mut(), row_rect(column, k), line, theme);
+            draw_line(f.buffer_mut(), row_rect(column, k), line, self.reader.parts.runs(line), &self.reader.text, theme);
         }
         self.highlight_matches(f, column, theme);
         self.draw_links(f, column, theme);
@@ -377,9 +381,9 @@ impl Browser<'_> {
     pub(super) fn relayout(&mut self, key: LayoutKey) {
         // Keep the same text at the top when the terminal is resized or a layout option changes.
         let anchor = self.reader.pending_anchor.take().or_else(|| (!self.reader.lines.is_empty()).then(|| self.current_anchor()));
-        self.reader.lines = reader_lines(self.title, &self.reader.text, key);
+        (self.reader.lines, self.reader.parts) = reader_lines(self.title, &self.reader.text, key);
         self.reader.layout = Some(key);
-        self.reader.links = find_links(&self.reader.lines);
+        self.reader.links = find_links(&self.reader.lines, &self.reader.parts, &self.reader.text);
         self.reader.scroll = anchor.map_or(0, |a| self.line_of(a));
         self.reader.placed = anchor.map(|a| (self.reader.scroll, a));
         if self.reader.pending_context > 0 {
@@ -599,6 +603,51 @@ impl Browser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::{CharPos, Hit};
+    use crate::tui::find::{FindScope, SearchResults};
+    use crate::tui::test_support::browser;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    /// Text, links and matches are at the same columns, on an indented line too.
+    #[test]
+    fn links_and_matches_are_highlighted_where_they_are_drawn() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        (b.book.group, b.book.chapters) = ("A".into(), vec![1]);
+        let mut text = Chapter::default();
+        text.add(crate::orc::Paragraph::default(), &[("Nothing in this one", None)]);
+        let indented = crate::orc::Paragraph { left_indent: 720, ..Default::default() };
+        text.add(indented, &[("See ", None), ("page 10", Some(1)), (" and more", None)]);
+        b.show_chapter(0, text);
+        let mut term = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+        // How far the second paragraph is indented, its text, and what's highlighted in either.
+        let mut draw = |b: &mut Browser| {
+            term.draw(|f| b.render(f)).expect("draw");
+            let buf = term.backend().buffer();
+            let selected = b.prefs.themes[b.prefs.theme].selected;
+            let is_lit = |c: &ratatui::buffer::Cell| c.bg == selected.bg.unwrap_or_default() && c.modifier.contains(selected.add_modifier);
+            let row = |y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>();
+            let start = |word| (0..24).find_map(|y| row(y).find(word).map(|x| (x, y))).expect(word);
+            let ((left, above), (x, y)) = (start("Nothing"), start("See"));
+            let cells = [above, y].into_iter().flat_map(|y| (0..80).map(move |x| &buf[(x, y)]));
+            let lit = cells.filter(|c| is_lit(c)).map(|c| c.symbol()).collect::<String>();
+            (x - left, row(y).trim().to_string(), lit)
+        };
+        assert_eq!(draw(&mut b), (4, "See page 10 and more".into(), String::new()));
+        b.reader.link = Some(0);
+        assert_eq!(draw(&mut b).2, "page 10");
+        b.reader.link = None;
+        b.reader.landed = Some(Anchor::new(1, 3));
+        assert_eq!(draw(&mut b).2, "and");
+        b.reader.landed = None;
+        let at = |word, offset| CharPos { anchor: Anchor::new(1, word), offset };
+        let hit = Hit { book: "A".into(), topic: 1, start: at(2, 1), last: at(3, 1), snippet: String::new(), snippet_match: (0, 0) };
+        let tree = Default::default();
+        b.search =
+            Some(SearchResults { scope: FindScope::Chapter, query: String::new(), hits: vec![hit], truncated: false, current: 0, tree });
+        assert_eq!(draw(&mut b).2, "0 an");
+    }
 
     #[test]
     fn finds_the_line_holding_a_word() {

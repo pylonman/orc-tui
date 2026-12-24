@@ -171,7 +171,7 @@ mod tests {
         let mut b = browser(title, Vec::new());
         (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1]);
         b.view = View::Reader;
-        b.reader.lines = (0..60).map(|i| TextLine { anchor: Some(Anchor::new(i, 0)), ..TextLine::default() }).collect();
+        b.reader.lines = (0..60).map(|i| TextLine::at(Some(Anchor::new(i, 0)))).collect();
         b.notes = vec![note(2, &["first"]), note(12, &["second", "its page two"])];
         b.prefs.margin_notes = Side::Right;
         b.prefs.text_width = 1;

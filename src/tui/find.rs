@@ -397,11 +397,12 @@ impl Browser<'_> {
         // Matches and lines are both in reading order, so only the matches between the first and
         // last word on screen need checking.
         let lines = self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height);
-        let (Some(first), Some(last)) = (lines.clone().find_map(|l| l.words.first()), lines.rev().find_map(|l| l.words.last())) else {
-            return;
-        };
-        let from = hits.partition_point(|h| h.last.anchor < first.anchor);
-        let to = hits.partition_point(|h| h.start.anchor <= last.anchor);
+        let parts = &self.reader.parts;
+        let first = lines.clone().find_map(|l| parts.words(l).first().map(|w| l.place_of(w)));
+        let last = lines.rev().find_map(|l| parts.words(l).last().map(|w| l.place_of(w)));
+        let (Some(first), Some(last)) = (first, last) else { return };
+        let from = hits.partition_point(|h| h.last.anchor < first);
+        let to = hits.partition_point(|h| h.start.anchor <= last);
         let (hits, first_index) = (&hits[from..to], start + from);
         if hits.is_empty() {
             return;
@@ -415,16 +416,18 @@ impl Browser<'_> {
             }
         };
         for (row, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
-            for (wi, wp) in line.words.iter().enumerate() {
+            let words = parts.words(line);
+            for (wi, wp) in words.iter().enumerate() {
+                let anchor = line.place_of(wp);
                 // A match lies within one paragraph, so this is its words.
                 for (index, h) in (first_index..).zip(hits) {
-                    if wp.anchor < h.start.anchor || wp.anchor > h.last.anchor {
+                    if anchor < h.start.anchor || anchor > h.last.anchor {
                         continue;
                     }
                     let style = if index == s.current { theme.selected } else { other };
                     // Characters of the match within this word, then within the part on this line.
-                    let lo = if wp.anchor == h.start.anchor { h.start.offset } else { 0 };
-                    let hi = if wp.anchor == h.last.anchor { h.last.offset + 1 } else { usize::MAX };
+                    let lo = if anchor == h.start.anchor { h.start.offset } else { 0 };
+                    let hi = if anchor == h.last.anchor { h.last.offset + 1 } else { usize::MAX };
                     let (part_lo, part_hi) = (usize::from(wp.offset), usize::from(wp.offset + wp.len));
                     let (a, b) = (lo.max(part_lo), hi.min(part_hi));
                     if a < b {
@@ -432,8 +435,8 @@ impl Browser<'_> {
                     }
                     // A phrase continuing to the next word on this line covers the gap too.
                     if hi == usize::MAX && b == part_hi {
-                        if let Some(next) = line.words.get(wi + 1) {
-                            if next.anchor <= h.last.anchor {
+                        if let Some(next) = words.get(wi + 1) {
+                            if line.place_of(next) <= h.last.anchor {
                                 paint(row, wp.col + wp.len, next.col, style);
                             }
                         }

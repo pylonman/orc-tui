@@ -1167,7 +1167,7 @@ mod tests_with_data {
         for g in &groups {
             let Some(range) = title.group(g) else { continue };
             for topic in (range.first..=range.last).filter(|&t| title.topic(t).is_some()) {
-                let lines = reader_lines(&title, &title.text(topic).expect("text"), LayoutKey { width: 100, ..LayoutKey::default() });
+                let (lines, _) = reader_lines(&title, &title.text(topic).expect("text"), LayoutKey { width: 100, ..LayoutKey::default() });
                 let Some(last) = lines.iter().rev().find_map(|l| l.anchor) else { continue };
                 // A place on the last line opens with that line at the top, and stays the
                 // reading place rather than moving up to the top of the last screenful.
@@ -1555,7 +1555,11 @@ mod tests_with_data {
                 let texts: Vec<String> = spots
                     .iter()
                     .map(|s| {
-                        let line = |n: usize| b.reader.lines[n].runs.iter().flat_map(|r| r.text.chars()).collect::<Vec<char>>();
+                        let line = |n: usize| {
+                            let l = &b.reader.lines[n];
+                            let text = b.reader.parts.runs(l).iter().flat_map(|r| r.text(&b.reader.text).chars());
+                            std::iter::repeat_n(' ', l.indent.into()).chain(text).collect::<Vec<char>>()
+                        };
                         s.parts.iter().flat_map(|p| line(p.line)[usize::from(p.col)..usize::from(p.col + p.width)].to_vec()).collect()
                     })
                     .collect();
