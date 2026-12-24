@@ -41,7 +41,7 @@ one chapter at a time. A search does decode every chapter.
   fit what they hold (#155): with the longest chapter open, the app holds 20.7 MB instead of 24.3, and
   layout takes about 12% less time. A typical chapter only ever added about 0.1 MB. Last,
   text is converted to UTF-8 as its phrases are expanded, not a string at a time afterwards (#156):
-  decoding takes about 24% less time and searching 10% less. Altogether, opening the CD takes 37% less
+  decoding takes about 24% less time and searching 10% less. Altogether, opening the CD takes 36% less
   time than in 1.6.0, decoding 36% less, the longest chapter and layout 54% less and searching 17% less.
 
 ## Every release

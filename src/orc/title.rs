@@ -549,19 +549,27 @@ impl Title {
 
         let phrases = lz77(&ph[table + table_size..], expanded_size);
         let offset = |k: usize| usize::from(u16_at(&ph, table + 2 * k).wrapping_sub(table_size as u16));
+        // The CD's phrases are all ASCII, so they stay the same length.
+        self.phrases = Vec::with_capacity(phrases.len() + PHRASE_COPY);
         self.phrase_offsets = Vec::with_capacity(count + 1);
         self.phrase_offsets.push(0);
         for k in 0..count {
             let Some(phrase) = phrases.get(offset(k)..offset(k + 1)) else { return err("bad phrase offset") };
-            let start = self.phrases.len();
-            push_utf8(&mut self.phrases, phrase);
-            // The CD's phrases are 14 KB. Only a damaged file's could be too long for the offsets.
-            let Ok(end) = u16::try_from(self.phrases.len()) else { return err("|Phrases too large") };
-            self.phrase_offsets.push(end);
-            self.longest_phrase = self.longest_phrase.max(self.phrases.len() - start);
+            self.add_phrase(phrase)?;
         }
         // Room for `unphrase` to copy PHRASE_COPY bytes from any phrase.
         self.phrases.resize(self.phrases.len() + PHRASE_COPY, 0);
+        Ok(())
+    }
+
+    /// Adds a phrase, in Windows-1252, to `phrases`.
+    fn add_phrase(&mut self, phrase: &[u8]) -> Result<()> {
+        let start = self.phrases.len();
+        push_utf8(&mut self.phrases, phrase);
+        // The CD's phrases are 14 KB. Only a damaged file's could be too long for the offsets.
+        let Ok(end) = u16::try_from(self.phrases.len()) else { return err("|Phrases too large") };
+        self.phrase_offsets.push(end);
+        self.longest_phrase = self.longest_phrase.max(self.phrases.len() - start);
         Ok(())
     }
 
@@ -1139,17 +1147,20 @@ mod tests {
     fn unphrase_matches_the_plain_version() {
         let mut random = Random(0x2026_1222);
         for count in [0, 1, 300, 1920, 2500] {
-            // Around the length that's copied in one go, some longer, some empty.
-            let phrases: Vec<Vec<u8>> =
-                (0..count).map(|k| vec![b'a' + (k % 26) as u8; random.below(if k % 20 == 0 { 80 } else { 19 })]).collect();
+            // Around the length that's copied in one go, some longer, some empty. Some are of
+            // characters that take 2 or 3 bytes in UTF-8, though none of the CD's are.
+            let phrases: Vec<Vec<u8>> = (0..count)
+                .map(|k| {
+                    let letter = [0xE9, 0x97, b'a' + (k % 26) as u8][(k % 5).min(2)];
+                    vec![letter; random.below(if k % 20 == 0 { 80 } else { 19 })]
+                })
+                .collect();
             let mut title = Title::empty();
-            title.phrases = phrases.concat();
-            title.phrases.resize(title.phrases.len() + PHRASE_COPY, 0);
             title.phrase_offsets = vec![0];
             for p in &phrases {
-                title.phrase_offsets.push(title.phrase_offsets[title.phrase_offsets.len() - 1] + p.len() as u16);
-                title.longest_phrase = title.longest_phrase.max(p.len());
+                title.add_phrase(p).expect("fits the offsets");
             }
+            title.phrases.resize(title.phrases.len() + PHRASE_COPY, 0);
             let mut out = Vec::new();
             for round in 0..1500 {
                 let len = random.below(120);
