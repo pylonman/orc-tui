@@ -1,7 +1,7 @@
 //! The library, chapter list and reader: drawing them and moving between books and chapters.
 
 use crate::bookmarks::Place;
-use crate::layout::{layout, Anchor, LineParts, Run, RunColor, RunStyle, TextLine};
+use crate::layout::{layout, words_by_line, Anchor, LineParts, Run, RunColor, RunStyle, TextLine, WordPos};
 use crate::orc::{books, Chapter, LibraryEntry, Title, Topic};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -378,6 +378,28 @@ impl Browser<'_> {
         (column, !bookmarks.is_empty())
     }
 
+    /// The words on screen, to highlight some of them: each row that has any, with where they are.
+    pub(super) fn words_on_screen(&self) -> Vec<(usize, Vec<WordPos>)> {
+        let Some(key) = self.reader.layout else { return Vec::new() };
+        let (lines, top) = (&self.reader.lines, self.reader.scroll);
+        let mut out = Vec::new();
+        // The paragraph last laid out, and the words on those of its lines still to come.
+        let (mut paragraph, mut words) = (None, Vec::new().into_iter());
+        for (row, line) in lines.iter().skip(top).take(self.body_height).enumerate() {
+            let Some(at) = line.anchor.map(|a| a.paragraph) else { continue };
+            if paragraph != Some(at) {
+                paragraph = Some(at);
+                // The first on screen may have lines above it.
+                let above = lines[..top + row].iter().rev().map(|l| l.anchor.map(|a| a.paragraph));
+                let above = above.take_while(|p| p.is_none_or(|p| p == at)).flatten().count();
+                words = words_by_line(self.title, &self.reader.text, at as usize, key.width, key.hide_page_markers).into_iter();
+                words.by_ref().take(above).for_each(drop);
+            }
+            out.extend(words.next().map(|w| (row, w)));
+        }
+        out
+    }
+
     pub(super) fn relayout(&mut self, key: LayoutKey) {
         // Keep the same text at the top when the terminal is resized or a layout option changes.
         let anchor = self.reader.pending_anchor.take().or_else(|| (!self.reader.lines.is_empty()).then(|| self.current_anchor()));
@@ -709,6 +731,19 @@ mod tests {
             }
             assert!(seen > 1500, "{seen}");
         }
+    }
+
+    /// A word too long for a line is split, and a match in it is highlighted where its part of it is.
+    #[test]
+    fn a_match_in_a_split_word_is_highlighted() {
+        let title = Title::empty();
+        let mut b = reading(&title, &[format!("{}needle{}", "a".repeat(100), "b".repeat(60))]);
+        let mut found = hit(1, Anchor::new(0, 0), Anchor::new(0, 0), 105);
+        found.start.offset = 100;
+        b.search = Some(results(vec![found], usize::MAX));
+        let buf = draw(&mut b, 80);
+        let lit: String = buf.content().iter().filter(|c| c.modifier.contains(Modifier::UNDERLINED)).map(|c| c.symbol()).collect();
+        assert_eq!(lit, "needle");
     }
 
     /// The next match scrolls the reader only if it's off screen, leaving two lines above it.

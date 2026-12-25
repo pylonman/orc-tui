@@ -175,9 +175,9 @@ impl Browser<'_> {
             }
         }
         let Some(anchor) = self.reader.landed else { return };
-        for (n, line) in self.reader.lines.iter().enumerate().skip(top).take(self.body_height) {
-            for w in self.reader.parts.words(line).iter().filter(|w| line.place_of(w) == anchor) {
-                if let Some(area) = paint(n, w.col, w.len) {
+        for (row, words) in self.words_on_screen() {
+            for w in words.iter().filter(|w| w.place == anchor) {
+                if let Some(area) = paint(top + row, w.col, w.len) {
                     f.buffer_mut().set_style(area, theme.selected);
                 }
             }

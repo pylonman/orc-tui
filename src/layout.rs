@@ -72,8 +72,8 @@ pub fn is_word_break(c: char) -> bool {
 /// word's characters with page markers removed, the same text the search looks at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WordPos {
-    /// Index of the word in the line's paragraph: see `TextLine::place_of`.
-    pub word: u32,
+    /// Which word it is.
+    pub place: Anchor,
     /// Column of the word's first character on this line.
     pub col: u16,
     /// Characters of the word that came before this line (a hard-split word continues).
@@ -87,7 +87,6 @@ pub struct WordPos {
 pub struct TextLine {
     /// Which of the chapter's `LineParts` are its own.
     runs: Range<u32>,
-    words: Range<u32>,
     /// The first word on the line; None for blank lines.
     pub anchor: Option<Anchor>,
     /// Columns left empty before the first run.
@@ -104,11 +103,6 @@ impl TextLine {
     pub fn is_blank(&self) -> bool {
         self.runs.is_empty() && self.indent == 0
     }
-
-    /// The place in the chapter of one of the line's words.
-    pub fn place_of(&self, word: &WordPos) -> Anchor {
-        Anchor { paragraph: self.anchor.unwrap_or_default().paragraph, word: word.word }
-    }
 }
 
 /// What's on the lines of a laid-out chapter. The runs point into its text, so lines take no memory for
@@ -116,17 +110,11 @@ impl TextLine {
 #[derive(Default)]
 pub struct LineParts {
     runs: Vec<Run>,
-    words: Vec<WordPos>,
 }
 
 impl LineParts {
     pub fn runs(&self, line: &TextLine) -> &[Run] {
         &self.runs[line.runs.start as usize..line.runs.end as usize]
-    }
-
-    /// Every word on the line, in order.
-    pub fn words(&self, line: &TextLine) -> &[WordPos] {
-        &self.words[line.words.start as usize..line.words.end as usize]
     }
 }
 
@@ -355,10 +343,12 @@ struct Filling<'a> {
     /// Columns a line has, and how the paragraph's lines are aligned.
     width: usize,
     align: Align,
-    /// The line being filled: where its runs and words start in `parts`, its first word, its indent,
-    /// and the column it's filled up to.
+    /// The words on each line that has text, the one being filled last, if they're wanted
+    /// (`words_by_line`).
+    words: Option<Vec<Vec<WordPos>>>,
+    /// The line being filled: where its runs start in `parts`, its first word, its indent, and the
+    /// column it's filled up to.
     first_run: usize,
-    first_word: usize,
     anchor: Option<Anchor>,
     indent: usize,
     col: usize,
@@ -409,11 +399,21 @@ impl Filling<'_> {
         }
     }
 
+    /// Notes where a word, or the part of one on this line, is.
+    fn add_word(&mut self, word: Option<WordPos>) {
+        if let Some(line) = self.words.as_mut().and_then(|w| w.last_mut()) {
+            line.extend(word);
+        }
+    }
+
     /// Starts a line `indent` columns in.
     fn start_line(&mut self, indent: usize) {
-        (self.first_run, self.first_word) = (self.parts.runs.len(), self.parts.words.len());
+        self.first_run = self.parts.runs.len();
         (self.indent, self.col) = (indent, indent);
         self.anchor = None;
+        if let Some(words) = &mut self.words {
+            words.push(Vec::new());
+        }
     }
 
     /// Ends the line being filled. Centred and right-aligned text drops the paragraph's indent.
@@ -425,17 +425,15 @@ impl Filling<'_> {
             Align::Center => room / 2,
             Align::Right => room,
         };
-        if indent != self.indent {
-            for w in &mut self.parts.words[self.first_word..] {
+        if let Some(words) = &mut self.words {
+            for w in words.last_mut().into_iter().flatten() {
                 w.col = (usize::from(w.col) - self.indent + indent) as u16;
             }
+            if self.anchor.is_none() {
+                words.pop();
+            }
         }
-        self.lines.push(TextLine {
-            runs: self.first_run as u32..self.parts.runs.len() as u32,
-            words: self.first_word as u32..self.parts.words.len() as u32,
-            anchor: self.anchor,
-            indent: indent as u16,
-        });
+        self.lines.push(TextLine { runs: self.first_run as u32..self.parts.runs.len() as u32, anchor: self.anchor, indent: indent as u16 });
     }
 }
 
@@ -443,6 +441,34 @@ impl Filling<'_> {
 /// are kept together), indents are scaled to columns and centred paragraphs are centred. With
 /// `hide_page_markers`, printed-edition page references are left out.
 pub fn layout(title: &Title, chapter: &Chapter, width: usize, hide_page_markers: bool) -> (Vec<TextLine>, LineParts) {
+    let Filling { mut lines, mut parts, .. } = fill(title, chapter, 0..chapter.paragraphs.len(), width, hide_page_markers, None);
+    while lines.last().is_some_and(TextLine::is_blank) {
+        lines.pop();
+    }
+    let lead = lines.iter().take_while(|l| l.is_blank()).count();
+    lines.drain(..lead);
+    // They're complete, so free the room kept for them to grow.
+    lines.shrink_to_fit();
+    parts.runs.shrink_to_fit();
+    (lines, parts)
+}
+
+/// Where the words of one paragraph are, laid out as `layout` does: a list for each of its lines that has
+/// an anchor. Only highlighting needs them, for the few paragraphs on screen, so they aren't kept: a long
+/// chapter has over 100,000.
+pub fn words_by_line(title: &Title, chapter: &Chapter, paragraph: usize, width: usize, hide_page_markers: bool) -> Vec<Vec<WordPos>> {
+    fill(title, chapter, paragraph..paragraph + 1, width, hide_page_markers, Some(Vec::new())).words.unwrap_or_default()
+}
+
+/// Lays out some of a chapter's paragraphs, noting where each word is if `words` has a list for them.
+fn fill<'a>(
+    title: &Title,
+    chapter: &'a Chapter,
+    paragraphs: Range<usize>,
+    width: usize,
+    hide_page_markers: bool,
+    words: Option<Vec<Vec<WordPos>>>,
+) -> Filling<'a> {
     let width = width.max(10);
     let mut cur = Filling {
         chapter,
@@ -450,8 +476,8 @@ pub fn layout(title: &Title, chapter: &Chapter, width: usize, hide_page_markers:
         parts: LineParts::default(),
         width,
         align: Align::Left,
+        words,
         first_run: 0,
-        first_word: 0,
         anchor: None,
         indent: 0,
         col: 0,
@@ -459,14 +485,15 @@ pub fn layout(title: &Title, chapter: &Chapter, width: usize, hide_page_markers:
     };
     // About as many as there will be, to save most of the growing: a word is over 5 letters with its
     // space, and lines are rarely full.
-    let lines = chapter.text.len() / width * 5 / 4 + chapter.paragraphs.len() * 2;
+    let len: usize = chapter.paragraphs[paragraphs.clone()].iter().map(|p| chapter.paragraph_text(p).len()).sum();
+    let lines = len / width * 5 / 4 + paragraphs.len() * 2;
     cur.lines.reserve(lines);
     cur.parts.runs.reserve(lines);
-    cur.parts.words.reserve(chapter.text.len() / 5);
     let mut prev_table = false;
     // Reused from paragraph to paragraph.
     let (mut para_words, mut pool) = (Vec::new(), Vec::new());
-    for (pi, para) in chapter.paragraphs.iter().enumerate() {
+    for pi in paragraphs {
+        let para = &chapter.paragraphs[pi];
         WordSplitter::words(title, chapter, para, hide_page_markers, &mut para_words, &mut pool);
         if para_words.is_empty() {
             // Empty paragraphs (including ones that held only a hidden page marker) are vertical space.
@@ -509,7 +536,7 @@ pub fn layout(title: &Title, chapter: &Chapter, width: usize, hide_page_markers:
                 if marker || n == 0 {
                     return;
                 }
-                let p = pos.get_or_insert(WordPos { word: anchor.word, col: col as u16, offset: placed as u16, len: 0 });
+                let p = pos.get_or_insert(WordPos { place: anchor, col: col as u16, offset: placed as u16, len: 0 });
                 p.len += n as u16;
                 placed += n;
             };
@@ -528,7 +555,7 @@ pub fn layout(title: &Title, chapter: &Chapter, width: usize, hide_page_markers:
                         cur.push(Run { end: mid, ..f }, room);
                     }
                     (f.start, len) = (mid, len - room);
-                    cur.parts.words.extend(pos.take());
+                    cur.add_word(pos.take());
                     cur.end_line();
                     cur.start_line(left);
                     cur.anchor = Some(anchor);
@@ -536,21 +563,11 @@ pub fn layout(title: &Title, chapter: &Chapter, width: usize, hide_page_markers:
                 note(&mut pos, cur.col, len, f.style.page_marker);
                 cur.push(f, len);
             }
-            cur.parts.words.extend(pos.take());
+            cur.add_word(pos);
         }
         cur.end_line();
     }
-    let Filling { mut lines, mut parts, .. } = cur;
-    while lines.last().is_some_and(TextLine::is_blank) {
-        lines.pop();
-    }
-    let lead = lines.iter().take_while(|l| l.is_blank()).count();
-    lines.drain(..lead);
-    // Grown by doubling: drop the room left over.
-    lines.shrink_to_fit();
-    parts.runs.shrink_to_fit();
-    parts.words.shrink_to_fit();
-    (lines, parts)
+    cur
 }
 
 #[cfg(test)]
@@ -693,8 +710,9 @@ mod tests {
         }
         let joined: String = texts.iter().map(|t| t.trim_start()).collect();
         assert_eq!(joined, format!("{long} end"));
-        let pieces: Vec<(u16, u16)> =
-            lines.iter().flat_map(|l| parts.words(l)).filter(|w| w.word == 0).map(|w| (w.col, w.offset)).collect();
+        let words = words_by_line(&Title::empty(), &chapter, 0, 30, false);
+        assert_eq!(words.len(), lines.len());
+        let pieces: Vec<(u16, u16)> = words.iter().flatten().filter(|w| w.place.word == 0).map(|w| (w.col, w.offset)).collect();
         assert_eq!(pieces, [(2, 0), (2, 28), (2, 56)]);
         assert!(lines.iter().all(|l| l.anchor == Some(Anchor::new(0, 0))), "every piece starts at the long word");
     }
@@ -705,7 +723,7 @@ mod tests {
             let chapter = para("Chapter", align, 720);
             let (lines, parts) = layout(&Title::empty(), &chapter, 21, false);
             assert_eq!(text_of(&chapter, &parts, &lines[0]), format!("{}Chapter", " ".repeat(col)));
-            assert_eq!(usize::from(parts.words(&lines[0])[0].col), col);
+            assert_eq!(usize::from(words_by_line(&Title::empty(), &chapter, 0, 21, false)[0][0].col), col);
         }
     }
 
