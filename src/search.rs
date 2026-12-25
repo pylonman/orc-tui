@@ -449,6 +449,33 @@ mod tests {
         );
     }
 
+    /// A snippet is cut at spaces, with "…" at an end that's cut, and says where the match is in it.
+    #[test]
+    fn snippets_show_the_text_around_a_match() {
+        let text = format!("{}one café\u{A0}bar two{}", "before ".repeat(20), " after".repeat(30));
+        let hits = find(&text, "café bar", Options::default());
+        let Hit { snippet, snippet_match: (from, to), .. } = &hits[0];
+        assert_eq!(*snippet, format!("…{}one café bar two{}…", "before ".repeat(5), " after".repeat(12)));
+        assert_eq!(snippet.chars().skip(*from).take(to - from).collect::<String>(), "café bar");
+        // Nothing is cut from a short paragraph.
+        assert_eq!(find("one café", "CAFÉ", Options::default())[0].snippet, "one café");
+    }
+
+    /// Searching a book on the CD finds matches in reading order, and says when there are too many.
+    #[test]
+    #[ignore]
+    fn a_book_on_the_cd_is_searched() {
+        let (_, title) = crate::orc::test_data();
+        let book = title.group("ATLASSHRUGGED").expect("Atlas Shrugged");
+        let targets: Vec<(String, i32)> = (book.first..=book.last).map(|t| (book.name.clone(), t)).collect();
+        let (hits, more) = search(&title, &targets, "who is john galt", Options::default()).expect("search");
+        assert!(hits.len() > 10 && !more, "{}", hits.len());
+        assert!(hits.iter().all(|h| h.snippet.to_lowercase().contains("who is john galt")));
+        assert!(hits.is_sorted_by_key(|h| (h.topic, h.start.anchor)));
+        let (hits, more) = search(&title, &targets, "the", Options::default()).expect("search");
+        assert_eq!((hits.len(), more), (MAX_HITS, true));
+    }
+
     /// `may_match` must never pass over a paragraph that has a match, whatever is around or inside it.
     #[test]
     fn no_match_is_passed_over() {
