@@ -60,23 +60,25 @@ mod tests {
         });
     }
 
-    /// A chapter about as long as the CD's longest, laid out and closed three times.
+    /// A chapter laid out and closed three times. It's about ten times as long as the CD's longest, so that
+    /// the little an allocator keeps for itself, which differs between systems, is small beside it.
     #[test]
     fn a_long_chapter_goes_back_when_closed() {
         alone("a_long_chapter_goes_back_when_closed", || {
             let before = anon_memory();
             for _ in 0..3 {
                 let mut text = Chapter::default();
-                for _ in 0..5_000 {
+                for _ in 0..50_000 {
                     text.add(Paragraph::default(), &[("Twenty words or so to a paragraph, which is enough to fill a line and wrap onto the next, as most of them do. ", None)]);
                 }
                 let lines = black_box(layout(&Title::empty(), &text, 96, false));
                 let during = anon_memory();
-                assert!(during.saturating_sub(before) >= 2_000_000, "too little to tell: {before} bytes before, {during} with it open");
+                let used = during.saturating_sub(before);
+                assert!(used >= 10_000_000, "too little to tell: {before} bytes before, {during} with it open");
                 drop((text, lines));
                 let after = anon_memory();
                 assert!(
-                    after.saturating_sub(before) <= 500_000,
+                    after.saturating_sub(before) <= used / 4,
                     "kept a closed chapter: {before} bytes before, {during} with it open, {after} after"
                 );
             }
