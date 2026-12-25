@@ -342,7 +342,7 @@ impl Browser<'_> {
         let then = if s.scope == FindScope::Chapter { "Esc ends search" } else { "f results" };
         let anchor = h.start.anchor;
         let in_open_chapter = self.view == View::Reader
-            && !self.reader.lines.is_empty()
+            && !self.reader.text.lines().is_empty()
             && self.book.chapters.get(self.reader.chapter) == Some(&h.topic)
             && *self.book.group == *h.book;
         let from = self.jump_origin();
@@ -396,8 +396,8 @@ impl Browser<'_> {
         let hits: &[Hit] = &s.hits[start..start + count];
         // Matches and lines are both in reading order, so only the matches between the first and
         // last word on screen need checking.
-        let rows = self.words_on_screen();
-        let mut places = rows.iter().flat_map(|(_, words)| words).map(|w| w.place);
+        let lines = self.words_on_screen();
+        let mut places = lines.iter().flat_map(|(_, words)| words).map(|w| w.place);
         let Some(first) = places.next() else { return };
         let last = places.next_back().unwrap_or(first);
         let from = hits.partition_point(|h| h.last.anchor < first);
@@ -408,13 +408,13 @@ impl Browser<'_> {
         }
         let other = Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED).patch(theme.link);
         let buf = f.buffer_mut();
-        let mut paint = |row: usize, from: u16, to: u16, style: Style| {
-            let to = to.min(column.width);
+        let mut paint = |line: usize, from: u16, to: u16, style: Style| {
+            let (y, to) = (column.y + (line - self.reader.scroll) as u16, to.min(column.width));
             if from < to {
-                buf.set_style(Rect::new(column.x + from, column.y + row as u16, to - from, 1), style);
+                buf.set_style(Rect::new(column.x + from, y, to - from, 1), style);
             }
         };
-        for (row, words) in &rows {
+        for &(line, ref words) in &lines {
             for (wi, wp) in words.iter().enumerate() {
                 let anchor = wp.place;
                 // A match lies within one paragraph, so this is its words.
@@ -429,13 +429,13 @@ impl Browser<'_> {
                     let (part_lo, part_hi) = (usize::from(wp.offset), usize::from(wp.offset + wp.len));
                     let (a, b) = (lo.max(part_lo), hi.min(part_hi));
                     if a < b {
-                        paint(*row, wp.col + (a - part_lo) as u16, wp.col + (b - part_lo) as u16, style);
+                        paint(line, wp.col + (a - part_lo) as u16, wp.col + (b - part_lo) as u16, style);
                     }
                     // A phrase continuing to the next word on this line covers the gap too.
                     if hi == usize::MAX && b == part_hi {
                         if let Some(next) = words.get(wi + 1) {
                             if next.place <= h.last.anchor {
-                                paint(*row, wp.col + wp.len, next.col, style);
+                                paint(line, wp.col + wp.len, next.col, style);
                             }
                         }
                     }

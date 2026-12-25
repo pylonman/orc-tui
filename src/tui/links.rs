@@ -1,8 +1,8 @@
 //! Links while reading: the page numbers in the books' indexes and contents pages, each leading to
 //! that page's marker in the text. `r` and `R` select one, and Enter or a click follows it.
 
-use crate::layout::{columns, word_at, Anchor, LineParts, TextLine};
-use crate::orc::{books, Chapter};
+use crate::layout::{columns, word_at, Anchor, LaidOutChapter};
+use crate::orc::books;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -28,16 +28,16 @@ pub(super) struct LinkPart {
     pub(super) width: u16,
 }
 
-/// The links in a chapter's lines, in reading order. A link's runs carry on across spaces and a
+/// The links in a laid-out chapter, in reading order. A link's runs carry on across spaces and a
 /// line break until other text comes.
-pub(super) fn find_links(lines: &[TextLine], parts: &LineParts, text: &Chapter) -> Vec<LinkSpot> {
+pub(super) fn find_links(chapter: &LaidOutChapter) -> Vec<LinkSpot> {
     let mut out: Vec<LinkSpot> = Vec::new();
     let mut open = None;
-    for (n, line) in lines.iter().enumerate() {
+    for (n, line) in chapter.lines().iter().enumerate() {
         let mut col = line.indent;
-        for run in parts.runs(line) {
-            let width = columns(run.text(text)) as u16;
-            match run.style.link {
+        for (text, style) in chapter.runs(n) {
+            let width = columns(text) as u16;
+            match style.link {
                 Some(t) if open == Some(t) => {
                     let spot = out.last_mut().expect("the open link");
                     match spot.parts.last_mut() {
@@ -49,7 +49,7 @@ pub(super) fn find_links(lines: &[TextLine], parts: &LineParts, text: &Chapter) 
                     out.push(LinkSpot { target: t, parts: vec![LinkPart { line: n, col, width }] });
                     open = Some(t);
                 }
-                None if !run.text(text).trim().is_empty() => open = None,
+                None if !text.trim().is_empty() => open = None,
                 None => {}
             }
             col += width;
@@ -125,7 +125,7 @@ impl Browser<'_> {
             return;
         }
         // A page marker can end its paragraph: the word after it then starts the next one.
-        let chapter = &self.reader.text;
+        let chapter = self.reader.text.chapter();
         let text = chapter.paragraphs.get(to.paragraph).map(|p| chapter.paragraph_text(p));
         let word = text.map_or(0, |t| word_at(t, to.offset));
         let past_end = text.is_some_and(|t| word == word_at(t, usize::MAX));
@@ -175,9 +175,9 @@ impl Browser<'_> {
             }
         }
         let Some(anchor) = self.reader.landed else { return };
-        for (row, words) in self.words_on_screen() {
+        for (line, words) in self.words_on_screen() {
             for w in words.iter().filter(|w| w.place == anchor) {
-                if let Some(area) = paint(top + row, w.col, w.len) {
+                if let Some(area) = paint(line, w.col, w.len) {
                     f.buffer_mut().set_style(area, theme.selected);
                 }
             }
@@ -189,7 +189,7 @@ impl Browser<'_> {
 mod tests {
     use super::*;
     use ratatui::crossterm::event::KeyModifiers;
-    use crate::layout::layout;
+    use crate::layout::LayoutKey;
     use crate::orc::{Chapter, Paragraph, Title};
 
     #[test]
@@ -199,7 +199,8 @@ mod tests {
         chapter.add(Paragraph::default(), &[("Alienation, ", None), ("244", Some(1)), (", ", None), ("270", Some(2)), ("-96", None)]);
         // A link wrapped over two lines, then the same target again after other text.
         chapter.add(Paragraph::default(), &[("See ", None), ("The Virtue of Selfishness", Some(3)), (" and ", None), ("again", Some(3))]);
-        let (lines, parts) = layout(&Title::empty(), &chapter, 20, false);
+        let mut chapter = LaidOutChapter::new(chapter);
+        chapter.lay_out(&Title::empty(), LayoutKey { width: 20, ..LayoutKey::default() });
         let spot = |target, parts: &[(usize, u16, u16)]| LinkSpot {
             target,
             parts: parts.iter().map(|&(line, col, width)| LinkPart { line, col, width }).collect(),
@@ -207,7 +208,7 @@ mod tests {
         // Lines: 0 "Alienation, 244," 1 "270-96" 2 (blank) 3 "See The Virtue of" 4 "Selfishness and"
         // 5 "again".
         assert_eq!(
-            find_links(&lines, &parts, &chapter),
+            find_links(&chapter),
             [spot(1, &[(0, 12, 3)]), spot(2, &[(1, 0, 3)]), spot(3, &[(3, 4, 13), (4, 0, 11)]), spot(3, &[(5, 0, 5)])]
         );
     }
@@ -222,8 +223,9 @@ mod tests {
         b.body_height = 10;
         let mut index = Chapter::default();
         index.add(Paragraph::default(), &[("See ", None), ("10", Some(1)), (", ", None), ("20", Some(2))]);
-        (b.reader.lines, b.reader.parts) = layout(&title, &index, 40, false);
-        b.reader.links = find_links(&b.reader.lines, &b.reader.parts, &index);
+        b.reader.text = LaidOutChapter::new(index);
+        b.reader.text.lay_out(&title, LayoutKey { width: 40, ..LayoutKey::default() });
+        b.reader.links = find_links(&b.reader.text);
         assert_eq!(b.reader.links.len(), 2);
 
         b.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));

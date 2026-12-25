@@ -350,7 +350,7 @@ impl Browser<'_> {
 mod tests {
     use super::*;
     use crate::bookmarks::{Bookmark, Place};
-    use crate::layout::{Anchor, TextLine};
+    use crate::layout::{Anchor, LaidOutChapter};
     use crate::orc::{LibraryEntry, Title};
     use crate::tui::options::{option_index, Opt};
     use crate::tui::test_support::{browser, folder};
@@ -558,7 +558,7 @@ mod tests {
         let mut b = browser(&title, Vec::new());
         (b.book.group, b.book.chapters) = ("A".into(), vec![1, 2, 3]);
         b.reader.chapter = 1;
-        b.reader.lines = (0..60).map(|i| TextLine::at(Some(Anchor::new(i, 0)))).collect();
+        b.reader.text = LaidOutChapter::of_places((0..60).map(|i| Some(Anchor::new(i, 0))));
         b.body_height = 20;
         b.bookmarks = vec![Bookmark { place: Place { book: "A".into(), topic: 2, anchor: Anchor::default() }, excerpt: String::new() }];
         for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT, KeyModifiers::CONTROL | KeyModifiers::ALT] {

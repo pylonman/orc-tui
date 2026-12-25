@@ -146,7 +146,7 @@ mod tests {
     use super::*;
     use ratatui::crossterm::event::KeyModifiers;
     use crate::bookmarks::Place;
-    use crate::layout::{Anchor, TextLine};
+    use crate::layout::{Anchor, LaidOutChapter};
     use crate::marginalia::{self, Note};
     use crate::orc::Title;
     use crate::tui::View;
@@ -171,7 +171,7 @@ mod tests {
         let mut b = browser(title, Vec::new());
         (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1]);
         b.view = View::Reader;
-        b.reader.lines = (0..60).map(|i| TextLine::at(Some(Anchor::new(i, 0)))).collect();
+        b.reader.text = LaidOutChapter::of_places((0..60).map(|i| Some(Anchor::new(i, 0))));
         b.notes = vec![note(2, &["first"]), note(12, &["second", "its page two"])];
         b.prefs.margin_notes = Side::Right;
         b.prefs.text_width = 1;
@@ -182,7 +182,7 @@ mod tests {
 
     fn draw(b: &mut Browser, width: u16) -> Buffer {
         let mut term = Terminal::new(TestBackend::new(width, 24)).expect("test terminal");
-        b.reader.layout = Some(b.prefs.layout_key(b.reader_width(width)));
+        b.reader.text.set_key(b.prefs.layout_key(b.reader_width(width)));
         term.draw(|f| b.render(f)).expect("draw");
         term.backend().buffer().clone()
     }

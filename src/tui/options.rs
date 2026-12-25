@@ -9,7 +9,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 use crate::settings::Settings;
 use super::{Browser, Overlay, Status};
-use super::browse::LayoutKey;
+use crate::layout::LayoutKey;
 use super::input::{closes, directions, Directions};
 use super::mouse::Target;
 use super::notes::Side;

@@ -1,8 +1,8 @@
 //! The library, chapter list and reader: drawing them and moving between books and chapters.
 
 use crate::bookmarks::Place;
-use crate::layout::{layout, words_by_line, Anchor, LineParts, Run, RunColor, RunStyle, TextLine, WordPos};
-use crate::orc::{books, Chapter, LibraryEntry, Title, Topic};
+use crate::layout::{Anchor, LaidOutChapter, LayoutKey, RunColor, RunStyle, WordPos};
+use crate::orc::{books, Chapter, LibraryEntry, Topic};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -44,18 +44,13 @@ pub(super) struct Book {
     pub(super) top: usize,
 }
 
-/// The open chapter: its text, laid out for the screen, and where it is scrolled to.
+/// The open chapter, and where it is scrolled to.
 #[derive(Default)]
 pub(super) struct Reader {
     /// Index into `Book::chapters`.
     pub(super) chapter: usize,
-    pub(super) text: Chapter,
-    pub(super) lines: Vec<TextLine>,
-    /// What's on `lines`: pieces of `text`.
-    pub(super) parts: LineParts,
-    /// The settings `lines` were laid out for. When they change (or this is None, for a chapter
-    /// just opened) the chapter is laid out again when next drawn.
-    pub(super) layout: Option<LayoutKey>,
+    /// Its text, laid out when it's first drawn and again when the settings it's laid out for change.
+    pub(super) text: LaidOutChapter,
     /// The line at the top of the screen. Moved with `scroll_to`, which keeps `placed` right.
     pub(super) scroll: usize,
     /// Text position to scroll to once the chapter is laid out.
@@ -66,7 +61,7 @@ pub(super) struct Reader {
     /// scroll is unchanged this is the reading position, so resizing back and forth (which moves
     /// that word to mid-line in a narrow window) doesn't creep upwards.
     pub(super) placed: Option<(usize, Anchor)>,
-    /// The links in `lines`, in reading order.
+    /// The links in `text`, in reading order.
     pub(super) links: Vec<LinkSpot>,
     /// The link r/R last selected, as an index into `links`.
     pub(super) link: Option<usize>,
@@ -132,36 +127,6 @@ impl JumpHistory {
     }
 }
 
-/// What a chapter's layout depends on. See `Prefs::layout_key`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct LayoutKey {
-    /// The reading column's width.
-    pub(super) width: usize,
-    pub(super) hide_page_markers: bool,
-    pub(super) double_spacing: bool,
-}
-
-/// Lays out a chapter for the reader: wrapped to the key's width, with a blank row after every
-/// line of text when double spacing is on (so paragraphs, already a blank line apart, get two).
-pub(super) fn reader_lines(title: &Title, text: &Chapter, key: LayoutKey) -> (Vec<TextLine>, LineParts) {
-    let (lines, parts) = layout(title, text, key.width, key.hide_page_markers);
-    if !key.double_spacing {
-        return (lines, parts);
-    }
-    let mut out = Vec::with_capacity(lines.len() * 2);
-    for line in lines {
-        let blank = line.is_blank();
-        out.push(line);
-        if !blank {
-            out.push(TextLine::default());
-        }
-    }
-    while out.last().is_some_and(TextLine::is_blank) {
-        out.pop();
-    }
-    (out, parts)
-}
-
 /// "Anthem:Chap.  1" -> "Chap. 1": drop the book prefix and collapse runs of spaces.
 pub(super) fn chapter_label(t: &Topic) -> String {
     let s = match t.title.find(':') {
@@ -201,17 +166,16 @@ fn run_style(r: &RunStyle, theme: &Theme) -> Style {
     s.patch(colour)
 }
 
-/// Draws a laid-out line, made of `runs` of `text`, at the left of `area`, cut to its width. Writes
-/// the buffer directly: the line is already wrapped, and ASCII text (nearly all of it) needs no
+/// Draws a line's text (`LaidOutChapter::runs`), `indent` columns into `area` and cut to its width.
+/// Writes the buffer directly: the line is already wrapped, and ASCII text (nearly all of it) needs no
 /// grapheme or width lookup.
-fn draw_line(buf: &mut Buffer, area: Rect, line: &TextLine, runs: &[Run], text: &Chapter, theme: &Theme) {
-    let (mut x, right) = (area.x.saturating_add(line.indent), area.right().min(buf.area.right()));
-    for r in runs {
+fn draw_line<'a>(buf: &mut Buffer, area: Rect, indent: u16, runs: impl Iterator<Item = (&'a str, RunStyle)>, theme: &Theme) {
+    let (mut x, right) = (area.x.saturating_add(indent), area.right().min(buf.area.right()));
+    for (text, style) in runs {
         if x >= right {
             break;
         }
-        let style = run_style(&r.style, theme);
-        let text = r.text(text);
+        let style = run_style(&style, theme);
         if text.is_ascii() {
             for b in text.bytes().filter(|b| !b.is_ascii_control()) {
                 if x >= right {
@@ -357,8 +321,9 @@ impl Browser<'_> {
         self.reader.scroll_to(self.reader.scroll.min(self.max_scroll()));
         // The column and ruler first, so a bookmark's star is drawn over the left ruler line.
         let column = self.draw_column(f, body, width, theme);
-        for (k, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
-            draw_line(f.buffer_mut(), row_rect(column, k), line, self.reader.parts.runs(line), &self.reader.text, theme);
+        let text = &self.reader.text;
+        for (n, line) in text.lines().iter().enumerate().skip(self.reader.scroll).take(self.body_height) {
+            draw_line(f.buffer_mut(), row_rect(column, n - self.reader.scroll), line.indent, text.runs(n), theme);
         }
         self.highlight_matches(f, column, theme);
         self.draw_links(f, column, theme);
@@ -372,40 +337,22 @@ impl Browser<'_> {
             }
         }
         self.draw_notes(f.buffer_mut(), column, theme);
-        if self.reader.lines.is_empty() {
+        if self.reader.text.lines().is_empty() {
             f.render_widget(Paragraph::new("(This topic has no text.)").style(theme.footer), row_rect(column, 0));
         }
         (column, !bookmarks.is_empty())
     }
 
-    /// The words on screen, to highlight some of them: each row that has any, with where they are.
+    /// Where the words on screen are, to highlight some of them: see `LaidOutChapter::words`.
     pub(super) fn words_on_screen(&self) -> Vec<(usize, Vec<WordPos>)> {
-        let Some(key) = self.reader.layout else { return Vec::new() };
-        let (lines, top) = (&self.reader.lines, self.reader.scroll);
-        let mut out = Vec::new();
-        // The paragraph last laid out, and the words on those of its lines still to come.
-        let (mut paragraph, mut words) = (None, Vec::new().into_iter());
-        for (row, line) in lines.iter().skip(top).take(self.body_height).enumerate() {
-            let Some(at) = line.anchor.map(|a| a.paragraph) else { continue };
-            if paragraph != Some(at) {
-                paragraph = Some(at);
-                // The first on screen may have lines above it.
-                let above = lines[..top + row].iter().rev().map(|l| l.anchor.map(|a| a.paragraph));
-                let above = above.take_while(|p| p.is_none_or(|p| p == at)).flatten().count();
-                words = words_by_line(self.title, &self.reader.text, at as usize, key.width, key.hide_page_markers).into_iter();
-                words.by_ref().take(above).for_each(drop);
-            }
-            out.extend(words.next().map(|w| (row, w)));
-        }
-        out
+        self.reader.text.words(self.title, self.reader.scroll..self.reader.scroll + self.body_height)
     }
 
     pub(super) fn relayout(&mut self, key: LayoutKey) {
         // Keep the same text at the top when the terminal is resized or a layout option changes.
-        let anchor = self.reader.pending_anchor.take().or_else(|| (!self.reader.lines.is_empty()).then(|| self.current_anchor()));
-        (self.reader.lines, self.reader.parts) = reader_lines(self.title, &self.reader.text, key);
-        self.reader.layout = Some(key);
-        self.reader.links = find_links(&self.reader.lines, &self.reader.parts, &self.reader.text);
+        let anchor = self.reader.pending_anchor.take().or_else(|| (!self.reader.text.lines().is_empty()).then(|| self.current_anchor()));
+        self.reader.text.lay_out(self.title, key);
+        self.reader.links = find_links(&self.reader.text);
         self.reader.scroll = anchor.map_or(0, |a| self.line_of(a));
         self.reader.placed = anchor.map(|a| (self.reader.scroll, a));
         if self.reader.pending_context > 0 {
@@ -447,20 +394,20 @@ impl Browser<'_> {
     /// The text position at the top of line `line`: the first word on it, or on the next line
     /// that has words (blank lines have none).
     fn anchor_at(&self, line: usize) -> Anchor {
-        let after = self.reader.lines.iter().skip(line).find_map(|l| l.anchor);
-        let before = || self.reader.lines.iter().take(line).rev().find_map(|l| l.anchor);
+        let after = self.reader.text.lines().iter().skip(line).find_map(|l| l.anchor);
+        let before = || self.reader.text.lines().iter().take(line).rev().find_map(|l| l.anchor);
         after.or_else(before).unwrap_or_default()
     }
 
     /// The furthest the reader scrolls: until the last line is the top one, so a place near the
     /// end of a chapter (a bookmark, a match, the saved place) can be shown at the top too.
     pub(super) fn max_scroll(&self) -> usize {
-        self.reader.lines.len().saturating_sub(1)
+        self.reader.text.lines().len().saturating_sub(1)
     }
 
     /// The line of the open chapter containing `anchor`.
     pub(super) fn line_of(&self, anchor: Anchor) -> usize {
-        line_of(&self.reader.lines, |l| l.anchor, anchor)
+        line_of(self.reader.text.lines(), |l| l.anchor, anchor)
     }
 
     /// The reading position: the pending one if the chapter hasn't been laid out yet, the word
@@ -617,7 +564,7 @@ impl Browser<'_> {
 
     /// Shows chapter `index` of the open book, already read, in the reader.
     fn show_chapter(&mut self, index: usize, text: Chapter) {
-        self.reader = Reader { chapter: index, text, ..Reader::default() };
+        self.reader = Reader { chapter: index, text: LaidOutChapter::new(text), ..Reader::default() };
         self.view = View::Reader;
     }
 }
@@ -625,6 +572,7 @@ impl Browser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::orc::Title;
     use crate::search::{CharPos, Hit};
     use crate::tui::find::{FindScope, SearchResults};
     use crate::tui::test_support::browser;
@@ -782,18 +730,6 @@ mod tests {
             assert_eq!((b.current_anchor(), b.reader.scroll), (place, b.line_of(place)), "{width}");
         }
         assert_eq!(b.reader.scroll, 50);
-    }
-
-    #[test]
-    fn double_spacing_adds_a_blank_line_after_each() {
-        let title = Title::empty();
-        let b = reading(&title, &["one two three four".into(), "five".into()]);
-        let shown = |double_spacing| -> Vec<bool> {
-            let key = LayoutKey { width: 10, hide_page_markers: false, double_spacing };
-            reader_lines(&title, &b.reader.text, key).0.iter().map(|l| !l.is_blank()).collect()
-        };
-        assert_eq!(shown(false), [true, true, false, true]);
-        assert_eq!(shown(true), [true, false, true, false, false, true]);
     }
 
     /// A bookmark's excerpt is the first line with words on it, without its page markers.

@@ -15,7 +15,7 @@ pub fn configure() {
 #[cfg(test)]
 mod tests {
     use super::configure;
-    use crate::layout::layout;
+    use crate::layout::{LaidOutChapter, LayoutKey};
     use crate::orc::{Chapter, Paragraph, Title};
     use std::hint::black_box;
 
@@ -71,11 +71,13 @@ mod tests {
                 for _ in 0..50_000 {
                     text.add(Paragraph::default(), &[("Twenty words or so to a paragraph, which is enough to fill a line and wrap onto the next, as most of them do. ", None)]);
                 }
-                let lines = black_box(layout(&Title::empty(), &text, 96, false));
+                let mut text = LaidOutChapter::new(text);
+                text.lay_out(&Title::empty(), LayoutKey { width: 96, ..LayoutKey::default() });
+                let text = black_box(text);
                 let during = anon_memory();
                 let used = during.saturating_sub(before);
                 assert!(used >= 10_000_000, "too little to tell: {before} bytes before, {during} with it open");
-                drop((text, lines));
+                drop(text);
                 let after = anon_memory();
                 assert!(
                     after.saturating_sub(before) <= used / 4,
