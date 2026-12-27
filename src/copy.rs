@@ -183,7 +183,8 @@ pub fn copy_data(from: &TitleLocation, to: &Path, title_length: Option<u64>, pro
     fs::create_dir_all(to)?;
     let mut partials = Vec::new();
     for ((source, name), length) in sources(from).into_iter().zip(FILES).zip([None, title_length]) {
-        let (partial, file) = progress.create_partial(to.join(format!("{name}.part")))?;
+        // The process ID keeps two windows copying at once from writing to the same file.
+        let (partial, file) = progress.create_partial(to.join(format!("{name}.{}.part", std::process::id())))?;
         copy_file(source, file, length, progress)?;
         let (want, got) = (length.map_or_else(|| fs::metadata(source).map(|m| m.len()), Ok)?, fs::metadata(&partial.0)?.len());
         if want != got {
