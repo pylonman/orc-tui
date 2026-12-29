@@ -1,22 +1,22 @@
 # Performance over time
 
 How fast each release is, from 0.9.0 to 1.6.5, and what has changed since. Measured 2026-12-21, and the
-latest figures 2026-12-24 and 25.
+latest figures 2026-12-24 to 29.
 
-Since the first release, searching the whole library has become about 137 times faster, and everything else
-measured here 3.5 to 14 times faster. Memory use is a little lower than at the start.
+Since the first release, searching the whole library has become about 285 times faster, and everything else
+measured here 3.3 to 14 times faster. Memory use is a little lower than at the start.
 
 ## Main steps
 
 Times in ms, lower is better.
 
-| | 0.9.0 | 0.9.1 | 1.0.0 | 1.2.0 | 1.3.7 | 1.6.0 | 1.6.5 | After #165 | Faster since 0.9.0 |
+| | 0.9.0 | 0.9.1 | 1.0.0 | 1.2.0 | 1.3.7 | 1.6.0 | 1.6.5 | After #170 | Faster since 0.9.0 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Search all books for "Galt" | 1,567 | 93.3 | 77.5 | 44.5 | 19.3 | 20.9 | 17.3 | 11.4 | 137× |
-| Lay out every chapter | 967 | 782 | 791 | 337 | 198 | 204 | 94.7 | 67.3 | 14× |
-| Open the longest chapter | 36.5 | 30.3 | 30.2 | 14.6 | 8.2 | 9.5 | 4.4 | 3.1 | 12× |
-| Decode every chapter | 124 | 122 | 122 | 74.9 | 32.7 | 34.7 | 22.3 | 21.8 | 5.7× |
-| Open the CD | 32.6 | 29.8 | 29.6 | 29.9 | 15.6 | 17.3 | 11.0 | 9.4 | 3.5× |
+| Search all books for "Galt" | 1,567 | 93.3 | 77.5 | 44.5 | 19.3 | 20.9 | 17.3 | 5.5 | 285× |
+| Lay out every chapter | 967 | 782 | 791 | 337 | 198 | 204 | 94.7 | 68.3 | 14× |
+| Open the longest chapter | 36.5 | 30.3 | 30.2 | 14.6 | 8.2 | 9.5 | 4.4 | 2.9 | 13× |
+| Decode every chapter | 124 | 122 | 122 | 74.9 | 32.7 | 34.7 | 22.3 | 15.9 | 7.8× |
+| Open the CD | 32.6 | 29.8 | 29.6 | 29.9 | 15.6 | 17.3 | 11.0 | 9.8 | 3.3× |
 
 Laying out or decoding every chapter at once is only a way to measure: while reading, the app does
 one chapter at a time. A search does decode every chapter.
@@ -46,9 +46,11 @@ one chapter at a time. A search does decode every chapter.
 - **Since 1.6.5:** a chapter's text is kept in one piece (#158), and the lines on screen point into it instead of
   holding copies (#160). A search takes a quick look at each paragraph first and skips the ones that can't match (#159).
   With so many fewer allocations, the Linux release no longer needs mimalloc (#161). Where the words are on
-  their lines is worked out only for what's on screen, when there's something to highlight (#165). Searching
-  takes about a third less time than in 1.6.5, and layout and the longest chapter about 30% less. With the longest
-  chapter open, the app holds 15.7 MB instead of 20.5.
+  their lines is worked out only for what's on screen, when there's something to highlight (#165). Phrases are
+  expanded straight into the chapter's text (#169), and the quick look at each paragraph checks the whole
+  query, not just two of its letters (#170). Searching takes about two thirds less time than in 1.6.5, and
+  decoding, layout and the longest chapter about 30% less. With the longest chapter open, the app holds
+  15.7 MB instead of 20.5.
 
 ## Every release
 
@@ -91,6 +93,7 @@ Times in ms. Memory is what the app holds after opening the CD, in MB.
 | 1.6.5 | 2026-12-24 | 11.0 | 22.3 | 94.7 | 4.4 | 17.3 | 14.7 |
 | After #161 | 2026-12-24 | 9.3 | 22.3 | 72.8 | 3.3 | 11.7 | 14.4 |
 | After #165 | 2026-12-25 | 9.4 | 21.8 | 67.3 | 3.1 | 11.4 | 14.4 |
+| After #170 | 2026-12-29 | 9.8 | 15.9 | 68.3 | 2.9 | 5.5 | 14.4 |
 
 ## How it was measured
 
@@ -100,11 +103,11 @@ Times in ms. Memory is what the app holds after opening the CD, in MB.
 - The same small benchmark was added to a scratch copy of each. It isn't part of the app.
 - Each figure is the median of 7 rounds, on a Ryzen 7 9800X3D with the CD's own `OBJ.aaa` and `CNT.IDX`.
   Differences under about 10% can be noise.
-- The last four rows were measured three or four days after the rest, with the benchmark written again. Each time,
-  `main` before the change was measured beside it as a check, and came within 7% of the row above. The last
-  three rows are the medians of 9 rounds, and the last was built with Rust 1.101.0.
-- "After #153" and "After #155" are steps on the way to 1.6.5, and "After #161" and "After #165" are
-  what has changed since: none of them are releases.
+- The last five rows were measured three to eight days after the rest, with the benchmark written again. Each
+  time, the code before the change was measured beside it as a check, and came within 7% of the row above. The
+  last four rows are the medians of 9 rounds, and the last two were built with Rust 1.101.0.
+- "After #153" and "After #155" are steps on the way to 1.6.5, and "After #161", "After #165" and "After #170"
+  are what has changed since: none of them are releases.
 - "Longest chapter" is decoding it and laying it out: 11,184 lines at 96 columns.
 - Every release found the same chapters, paragraphs, lines and matches.
 - Not measured: Windows, macOS, reduced memory mode, and drawing the screen.
