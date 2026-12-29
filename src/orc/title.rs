@@ -296,6 +296,21 @@ fn lz77_into(src: &[u8], out: &mut [u8]) -> usize {
     pos
 }
 
+/// A group from its .GRP file's `data`, or None if it's something else.
+fn read_group(name: &str, data: &[u8]) -> Result<Option<Group>> {
+    // u16 magic 0x3333, u16 version, u32 ?, i32 last topic, i32 first topic, u32 count, ...
+    if data.len() < 20 || u16_at(data, 0) != 0x3333 {
+        return Ok(None);
+    }
+    let (first, last) = (i32_at(data, 12), i32_at(data, 8));
+    // The app goes through every number in the range. The CD's groups have under 100, but a damaged one could
+    // claim billions, which would hang it.
+    if i64::from(last) - i64::from(first) > 100_000 {
+        return err("corrupt group");
+    }
+    Ok(Some(Group { name: name.to_string(), first, last }))
+}
+
 /// |TOPIC's blocks, read from OBJ.aaa a few at a time and decompressed in turn into the stream,
 /// for `Title::load_topics`. Unless kept (normal mode), the stream before the record being read
 /// is dropped as it goes.
@@ -686,12 +701,8 @@ impl Title {
         let names: Vec<String> =
             file.directory().keys().filter(|n| n.len() > 4 && n.as_bytes()[n.len() - 4..].eq_ignore_ascii_case(b".GRP")).cloned().collect();
         for name in names {
-            let g = file.read(&name)?;
-            // u16 magic 0x3333, u16 version, u32 ?, i32 last topic, i32 first topic, u32 count, ...
-            if g.len() < 20 || u16_at(&g, 0) != 0x3333 {
-                continue;
-            }
-            self.groups.push(Group { name: name[..name.len() - 4].to_string(), last: i32_at(&g, 8), first: i32_at(&g, 12) });
+            let data = file.read(&name)?;
+            self.groups.extend(read_group(&name[..name.len() - 4], &data)?);
         }
         Ok(())
     }
@@ -869,7 +880,7 @@ impl Title {
 
 #[cfg(test)]
 mod tests {
-    use super::{block_hash, lz77, lz77_into, Blocks, Content, Title, BLOCK_SIZE, BLOCK_SPAN};
+    use super::{block_hash, lz77, lz77_into, read_group, Blocks, Content, Title, BLOCK_SIZE, BLOCK_SPAN};
     use crate::orc::container::DataFile;
     use crate::orc::{load_library, test_data, Chapter, LibraryEntry};
     use std::fmt::Write as _;
@@ -926,6 +937,24 @@ mod tests {
         // A limit far past what the input could expand to is capped, not allocated.
         assert_eq!(lz77(&[0, b'a'], usize::MAX), b"a");
         assert_eq!(lz77(&[], 100), b"");
+    }
+
+    #[test]
+    fn a_group_too_large_to_go_through_is_an_error() {
+        let group = |magic: u16, first: i32, last: i32| {
+            let mut data = magic.to_le_bytes().to_vec();
+            data.extend([0; 6]); // version, unknown
+            data.extend(last.to_le_bytes());
+            data.extend(first.to_le_bytes());
+            data.extend([0; 4]); // count
+            read_group("BOOK", &data).map(|g| g.map(|g| (g.name, g.first, g.last))).map_err(|e| e.to_string())
+        };
+        assert_eq!(group(0x3333, 2, 14), Ok(Some(("BOOK".into(), 2, 14))));
+        assert_eq!(group(0x3333, 0, 100_000), Ok(Some(("BOOK".into(), 0, 100_000))));
+        assert_eq!(group(0x1234, 2, 14), Ok(None), "not a group");
+        for (first, last) in [(0, 100_001), (2, i32::MAX), (i32::MIN, 14), (i32::MIN, i32::MAX)] {
+            assert_eq!(group(0x3333, first, last), Err("corrupt group".into()), "{first} to {last}");
+        }
     }
 
     /// What `lz77_into` should do, written plainly.
