@@ -57,7 +57,7 @@ They check:
 - Searching a book, and drawing every screen at many terminal sizes.
 
 ### Differential, visual and mutation checks
-- **Differential tests:** Fast loops (`lz77_into`, `unphrase`, `may_match`) are compared against plain
+- **Differential tests:** Fast loops (`lz77_into`, `phrases::Text`, `may_match`) are compared against plain
   reference implementations across thousands of random inputs, as part of `cargo test`.
 - **Damaged files:** A scratch test opens and reads many randomly damaged copies of the CD's data, looking
   for crashes and hangs. It counts only once it has caught checks removed on purpose.

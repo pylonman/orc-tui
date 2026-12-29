@@ -8,22 +8,29 @@
 
 use super::container::{err, u16_at, u32_at, Result};
 use super::model::{Align, Chapter, Paragraph, Span};
+use super::phrases::Text;
 
-/// Decodes a record's LinkData1 (`commands`) and expanded LinkData2 (`text`) into `out`.
+/// Decodes a record's LinkData1 (`commands`) and LinkData2 (`text`) into `out`, whose text is in `buf`
+/// meanwhile.
 ///
-/// With `mark`, a character of `text`, also returns where it lands: (index of its paragraph in
+/// With `mark`, a character of the expanded text, also returns where it lands: (index of its paragraph in
 /// `out`, character in that paragraph).
-pub(super) fn decode(commands: &[u8], text: &str, table: bool, out: &mut Chapter, mark: Option<usize>) -> Option<(usize, usize)> {
+pub(super) fn decode(
+    commands: &[u8],
+    text: Text,
+    table: bool,
+    out: &mut Chapter,
+    buf: &mut Vec<u8>,
+    mark: Option<usize>,
+) -> Option<(usize, usize)> {
     let para = Paragraph { table_row: table, ..Paragraph::default() };
-    let mark = mark.map(|n| text.char_indices().nth(n).map_or(text.len(), |(at, _)| at));
-    let (text_start, first_span) = (out.text.len(), out.spans.len());
-    let mut d = Decoder { text, text_pos: 0, para, text_start, first_span, font: 0, link: None, table, out, mark, marked: None };
+    let (text_start, first_span) = (buf.len(), out.spans.len());
+    let mut d = Decoder { text, para, text_start, first_span, font: 0, link: None, table, out, buf, mark, marked: None };
     let mut c = Cursor { data: commands, pos: 0 };
     if d.decode(&mut c).is_err() {
         // Keep whatever was decoded, plus any remaining text, rather than losing the paragraph.
-        while d.text_pos < text.len() {
-            let s = d.next_string();
-            d.append(s);
+        while !d.text.at_end() {
+            d.next_string();
             d.push(" ");
         }
         if !d.is_blank() {
@@ -31,7 +38,7 @@ pub(super) fn decode(commands: &[u8], text: &str, table: bool, out: &mut Chapter
         }
     }
     // Blank text after the last paragraph isn't one of its own.
-    d.out.text.truncate(d.text_start);
+    d.buf.truncate(d.text_start);
     d.out.spans.truncate(d.first_span);
     d.marked
 }
@@ -159,12 +166,10 @@ fn read_paragraph_info(c: &mut Cursor, para: &mut Paragraph) -> Result<()> {
 /// Builds paragraphs from one record: LinkData1's formatting commands, with the next
 /// NUL-terminated string of LinkData2 added before each command.
 struct Decoder<'a> {
-    /// LinkData2, phrases expanded.
-    text: &'a str,
-    /// Start of the next string in `text`.
-    text_pos: usize,
-    /// The settings of the paragraph being built. Its text is already in `out`, as the text from
-    /// `text_start` on and the spans from `first_span` on.
+    /// LinkData2.
+    text: Text<'a>,
+    /// The settings of the paragraph being built. Its text is already in `buf`, from `text_start` on,
+    /// and its spans in `out`, from `first_span` on.
     para: Paragraph,
     text_start: usize,
     first_span: usize,
@@ -173,39 +178,43 @@ struct Decoder<'a> {
     link: Option<u32>,
     table: bool,
     out: &'a mut Chapter,
-    /// A byte of `text` to find, and once its string is reached, where it lands: (index in `out`
-    /// of the paragraph being built, character in that paragraph).
+    buf: &'a mut Vec<u8>,
+    /// A character to find, counted from the start of the next string, and once its string is reached,
+    /// where it lands: (index in `out` of the paragraph being built, character in that paragraph).
     mark: Option<usize>,
     marked: Option<(usize, usize)>,
 }
 
-impl<'a> Decoder<'a> {
-    /// The next NUL-terminated string of the record's text.
-    fn next_string(&mut self) -> &'a str {
-        let text = self.text;
-        let start = self.text_pos.min(text.len());
-        // CStr has the standard library's quick search for a NUL.
-        let end = std::ffi::CStr::from_bytes_until_nul(&text.as_bytes()[start..]).map_or(text.len(), |s| start + s.to_bytes().len());
-        self.text_pos = end + 1;
-        if let Some(mark) = self.mark.filter(|m| (start..=end).contains(m) && self.marked.is_none()) {
-            let before = self.out.text[self.text_start..].chars().count();
-            self.marked = Some((self.out.paragraphs.len(), before + text[start..mark].chars().count()));
+impl Decoder<'_> {
+    /// Adds the next string of the record's text, in the current font.
+    fn next_string(&mut self) {
+        let start = self.buf.len();
+        self.text.next_string(self.buf);
+        if let Some(mark) = self.mark {
+            let count = |from: usize| self.buf[from..].iter().filter(|&&b| b & 0xC0 != 0x80).count();
+            let len = count(start);
+            if mark <= len {
+                self.marked = Some((self.out.paragraphs.len(), count(self.text_start) - len + mark));
+                self.mark = None;
+            } else {
+                self.mark = Some(mark - len - 1);
+            }
         }
-        &text[start..end]
-    }
-
-    /// Adds text in the current font, if there is any.
-    fn append(&mut self, s: &str) {
-        if !s.is_empty() {
-            self.push(s);
+        if self.buf.len() > start {
+            self.extend_span(start);
         }
     }
 
-    /// Adds text to the last span, or to a new one if the font or link has changed.
+    /// Adds text in the current font.
     fn push(&mut self, s: &str) {
-        let start = self.out.text.len() as u32;
-        self.out.text.push_str(s);
-        let end = self.out.text.len() as u32;
+        let start = self.buf.len();
+        self.buf.extend_from_slice(s.as_bytes());
+        self.extend_span(start);
+    }
+
+    /// Adds the text from `start` on to the last span, or to a new one if the font or link has changed.
+    fn extend_span(&mut self, start: usize) {
+        let (start, end) = (start as u32, self.buf.len() as u32);
         let (font, link) = (self.font, self.link);
         match self.out.spans[self.first_span..].last_mut() {
             Some(last) if last.font == font && last.link == link => last.end = end,
@@ -215,21 +224,20 @@ impl<'a> Decoder<'a> {
 
     /// True if the paragraph being built has no text but spaces and line breaks.
     fn is_blank(&self) -> bool {
-        self.out.text[self.text_start..].bytes().all(|b| b == b' ' || b == b'\n')
+        self.buf[self.text_start..].iter().all(|&b| b == b' ' || b == b'\n')
     }
 
     /// Ends the paragraph being built, leaving its settings for the next one.
     fn finish_paragraph(&mut self) {
         let spans = self.first_span as u32..self.out.spans.len() as u32;
         self.out.paragraphs.push(Paragraph { spans, ..self.para });
-        (self.text_start, self.first_span) = (self.out.text.len(), self.out.spans.len());
+        (self.text_start, self.first_span) = (self.buf.len(), self.out.spans.len());
     }
 
     /// Runs commands up to and including 0xFF, the end of a paragraph's or table cell's list.
     fn run_command_list(&mut self, c: &mut Cursor) -> Result<()> {
         loop {
-            let s = self.next_string();
-            self.append(s);
+            self.next_string();
             match c.u8()? {
                 0xFF => return Ok(()),
                 0x80 => self.font = c.u16()?, // font change: index into |FONT's descriptors
@@ -251,8 +259,8 @@ impl<'a> Decoder<'a> {
                     // "complice" reads "accomplice". (Found by Quin Gillespie's libhlp:
                     // github.com/accessware/libhlp.)
                     if let Some(last) = self.out.spans[self.first_span..].last_mut() {
-                        if last.start < last.end && self.out.text.ends_with('-') {
-                            self.out.text.pop();
+                        if last.start < last.end && self.buf.ends_with(b"-") {
+                            self.buf.pop();
                             last.end -= 1;
                         }
                     }
@@ -328,7 +336,23 @@ impl<'a> Decoder<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::phrases::Phrases;
     use super::*;
+
+    /// `decode`, with the text given as UTF-8 and nothing in it a phrase reference.
+    fn decode(commands: &[u8], text: &str, table: bool, out: &mut Chapter, mark: Option<usize>) -> Option<(usize, usize)> {
+        let byte = |c| match c {
+            '\u{201C}' => 0x93,
+            '\u{201D}' => 0x94,
+            '\u{2014}' => 0x97,
+            c => u8::try_from(c).expect("Latin-1"),
+        };
+        let src: Vec<u8> = text.chars().map(byte).collect();
+        let mut buf = std::mem::take(&mut out.text).into_bytes();
+        let marked = super::decode(commands, Text::new(&src, src.len(), &Phrases::default()), table, out, &mut buf, mark);
+        out.text = String::from_utf8(buf).expect("UTF-8");
+        marked
+    }
 
     /// A record whose text is split by an optional hyphen (0x8C), as in "ac-" 0x8C "complice".
     #[test]
