@@ -60,7 +60,7 @@ pub(super) struct NoteEntry {
 impl Browser<'_> {
     /// Whether line `i` of the chapter has words, so a note can belong to it.
     fn has_words(&self, i: usize) -> bool {
-        self.reader.lines.get(i).is_some_and(|l| l.anchor.is_some())
+        self.reader.text.lines().get(i).is_some_and(|l| l.anchor.is_some())
     }
 
     /// Whether a new note fits on line `i`: a line with words, where its box, with a blank row above
@@ -74,7 +74,7 @@ impl Browser<'_> {
     /// one fits, or else the nearest off screen, counted from the screen's edges. Does nothing with
     /// notes off or no text, and says why if notes are hidden or there's no room in the chapter.
     pub(super) fn new_note(&mut self) {
-        if self.prefs.margin_notes == Side::Off || self.reader.lines.is_empty() {
+        if self.prefs.margin_notes == Side::Off || self.reader.text.lines().is_empty() {
             return;
         }
         if let Some(why) = self.notes_hidden_reason() {
@@ -83,7 +83,7 @@ impl Browser<'_> {
         }
         let boxes = self.note_boxes();
         let fits = |i: usize| self.note_fits(i, &boxes);
-        let (scroll, len) = (self.reader.scroll, self.reader.lines.len());
+        let (scroll, len) = (self.reader.scroll, self.reader.text.lines().len());
         let bottom = (scroll + self.body_height).min(len);
         let line = (scroll..bottom).find(|&i| fits(i)).or_else(|| {
             let above = (0..scroll).rev().find(|&i| fits(i));
@@ -97,7 +97,7 @@ impl Browser<'_> {
             self.status = Some(Status::info("No room for another note in this chapter"));
             return;
         };
-        let anchor = self.reader.lines[line].anchor.unwrap_or_default();
+        let anchor = self.reader.text.lines()[line].anchor.unwrap_or_default();
         let entry = NoteEntry { anchor, editing: None, chosen: false, editor: NoteEditor::new(&[]), asking: None, area: Rect::default() };
         self.overlay = Some(Overlay::Note(Box::new(entry)));
         self.keep_line_on_screen(line);
@@ -168,12 +168,12 @@ impl Browser<'_> {
         let line = self.line_of(e.anchor);
         let boxes = self.note_boxes();
         let next = if down {
-            (line + 1..self.reader.lines.len()).find(|&i| self.note_fits(i, &boxes))
+            (line + 1..self.reader.text.lines().len()).find(|&i| self.note_fits(i, &boxes))
         } else {
             (0..line).rev().find(|&i| self.note_fits(i, &boxes))
         };
         let Some(next) = next else { return };
-        let anchor = self.reader.lines[next].anchor.unwrap_or_default();
+        let anchor = self.reader.text.lines()[next].anchor.unwrap_or_default();
         if let Some(Overlay::Note(e)) = &mut self.overlay {
             e.anchor = anchor;
         }
@@ -409,7 +409,7 @@ impl Browser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::TextLine;
+    use crate::layout::LaidOutChapter;
     use crate::orc::Title;
     use crate::settings::config_dir;
     use crate::tui::View;
@@ -424,7 +424,7 @@ mod tests {
         let mut b = browser(title, Vec::new());
         (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1]);
         b.view = View::Reader;
-        b.reader.lines = (0..60).map(|i| TextLine::at((i != 3 && i != 4).then(|| Anchor::new(i, 0)))).collect();
+        b.reader.text = LaidOutChapter::of_places((0..60).map(|i| (i != 3 && i != 4).then(|| Anchor::new(i, 0))));
         b.prefs.margin_notes = Side::Right;
         b.prefs.text_width = 1;
         b.status = None;
@@ -438,7 +438,7 @@ mod tests {
 
     fn draw_at(b: &mut Browser, width: u16, height: u16) -> Terminal<TestBackend> {
         let mut term = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
-        b.reader.layout = Some(b.prefs.layout_key(b.reader_width(width)));
+        b.reader.text.set_key(b.prefs.layout_key(b.reader_width(width)));
         term.draw(|f| b.render(f)).expect("draw");
         term
     }
@@ -801,7 +801,7 @@ mod tests {
         assert_eq!(b.status.as_ref().map(|s| s.text.as_str()), Some("Margin notes need a window 136 columns wide"));
         // In a chapter with no text, nothing.
         b.prefs.text_width = 1;
-        b.reader.lines.clear();
+        b.reader.text = LaidOutChapter::default();
         press(&mut b, KeyCode::Char('M'));
         assert!(b.overlay.is_none());
     }

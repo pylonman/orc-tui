@@ -147,7 +147,7 @@ impl Browser<'_> {
     /// `ROWS_BETWEEN` blank rows below the box of the note before it. Worked out for the whole chapter, so
     /// notes keep their places while scrolling.
     pub(super) fn note_boxes(&self) -> Vec<NoteBox> {
-        if self.view != View::Reader || self.reader.lines.is_empty() {
+        if self.view != View::Reader || self.reader.text.lines().is_empty() {
             return Vec::new();
         }
         let Some(&topic) = self.book.chapters.get(self.reader.chapter) else { return Vec::new() };
@@ -240,7 +240,7 @@ impl Browser<'_> {
 mod tests {
     use super::*;
     use crate::bookmarks::Place;
-    use crate::layout::{Anchor, TextLine};
+    use crate::layout::{Anchor, LaidOutChapter};
     use crate::orc::Title;
     use crate::tui::Overlay;
     use crate::tui::options::{options_menu, Opt};
@@ -263,7 +263,7 @@ mod tests {
         let mut b = browser(title, Vec::new());
         (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1]);
         b.view = View::Reader;
-        b.reader.lines = (0..60).map(|i| TextLine::at(Some(Anchor::new(i, 0)))).collect();
+        b.reader.text = LaidOutChapter::of_places((0..60).map(|i| Some(Anchor::new(i, 0))));
         b.notes = notes;
         b.prefs.margin_notes = Side::Right;
         b.prefs.text_width = 1;
@@ -274,7 +274,7 @@ mod tests {
     fn draw(b: &mut Browser, width: u16) -> Buffer {
         let mut term = Terminal::new(TestBackend::new(width, 24)).expect("test terminal");
         // The layout is redone when the key differs; keep the made-up lines.
-        b.reader.layout = Some(b.prefs.layout_key(b.reader_width(width)));
+        b.reader.text.set_key(b.prefs.layout_key(b.reader_width(width)));
         term.draw(|f| b.render(f)).expect("draw");
         term.backend().buffer().clone()
     }

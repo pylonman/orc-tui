@@ -185,7 +185,7 @@ impl Browser<'_> {
 mod tests {
     use super::*;
     use crate::bookmarks::Place;
-    use crate::layout::{Anchor, TextLine};
+    use crate::layout::{Anchor, LaidOutChapter};
     use crate::marginalia;
     use crate::orc::{LibraryEntry, Title};
     use crate::tui::test_support::browser;
@@ -229,13 +229,13 @@ mod tests {
     fn reading(b: &mut Browser) {
         (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
         b.view = View::Reader;
-        b.reader.lines = (0..60).map(|i| TextLine::at(Some(Anchor::new(i, 0)))).collect();
+        b.reader.text = LaidOutChapter::of_places((0..60).map(|i| Some(Anchor::new(i, 0))));
     }
 
     fn draw(b: &mut Browser) -> Buffer {
         let mut term = Terminal::new(TestBackend::new(120, 24)).expect("test terminal");
         if b.view == View::Reader {
-            b.reader.layout = Some(b.prefs.layout_key(b.reader_width(120)));
+            b.reader.text.set_key(b.prefs.layout_key(b.reader_width(120)));
         }
         term.draw(|f| b.render(f)).expect("draw");
         term.backend().buffer().clone()

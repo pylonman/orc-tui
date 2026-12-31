@@ -321,13 +321,13 @@ impl<'a> Browser<'a> {
             }
             View::Reader => {
                 let key = self.prefs.layout_key(width);
-                if self.reader.layout != Some(key) {
+                if self.reader.text.key() != Some(key) {
                     self.relayout(key);
                 }
                 self.keep_note_on_screen();
                 let (text, bookmark_shown) = self.render_reader(f, body, width, &theme);
                 title_column = text;
-                let (line, lines) = ((self.reader.scroll + 1).min(self.reader.lines.len()), self.reader.lines.len());
+                let (line, lines) = ((self.reader.scroll + 1).min(self.reader.text.lines().len()), self.reader.text.lines().len());
                 position = Some((bookmark_shown, position_text(self.reader.chapter + 1, self.book.chapters.len(), line, lines)));
                 match &self.search {
                     Some(s) if s.scope != FindScope::Chapter => {
@@ -1029,7 +1029,7 @@ mod tests_with_data {
     use crate::layout::is_word_break;
     use crate::orc::books;
     use super::bookmark_list::library_order;
-    use super::browse::{reader_lines, LayoutKey};
+    use crate::layout::{LaidOutChapter, LayoutKey};
     use super::options::{option_index, Opt};
     use super::test_support::data_browser;
 
@@ -1095,7 +1095,7 @@ mod tests_with_data {
         for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter] {
             b.on_key(key(c));
         }
-        assert!(b.view == View::Reader && !b.reader.text.paragraphs.is_empty());
+        assert!(b.view == View::Reader && !b.reader.text.chapter().paragraphs.is_empty());
         assert!(b.read_error.is_none());
         // A browser started with it on turns it on; and it turns off again.
         let settings = std::mem::take(&mut b.settings);
@@ -1123,7 +1123,7 @@ mod tests_with_data {
         for c in [KeyCode::End, KeyCode::Enter, KeyCode::Enter] {
             b.on_key(key(c));
         }
-        let reading = (b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.text.paragraphs.len());
+        let reading = (b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.text.chapter().paragraphs.len());
         b.overlay = Some(Overlay::Options { sel: option_index(Opt::ReducedMemory) });
         b.on_key(key(KeyCode::Enter));
         assert!(title.reduced());
@@ -1140,7 +1140,7 @@ mod tests_with_data {
         let other = other.expect("another book");
         let first = title.group(&other).expect("its group").first;
         assert!(!b.go_to(&other, first, Anchor::default()));
-        assert_eq!((b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.text.paragraphs.len()), reading);
+        assert_eq!((b.view == View::Reader, b.book.group.clone(), b.reader.chapter, b.reader.text.chapter().paragraphs.len()), reading);
         assert!(b.read_error.is_some() && b.reading_place().is_some(), "the place can still be saved");
         // Deleted, with the text in memory: reduced memory can't be turned on, and reading goes on.
         let copy2 = dir.join("copy2.aaa");
@@ -1167,8 +1167,9 @@ mod tests_with_data {
         for g in &groups {
             let Some(range) = title.group(g) else { continue };
             for topic in (range.first..=range.last).filter(|&t| title.topic(t).is_some()) {
-                let (lines, _) = reader_lines(&title, &title.text(topic).expect("text"), LayoutKey { width: 100, ..LayoutKey::default() });
-                let Some(last) = lines.iter().rev().find_map(|l| l.anchor) else { continue };
+                let mut text = LaidOutChapter::new(title.text(topic).expect("text"));
+                text.lay_out(&title, LayoutKey { width: 100, ..LayoutKey::default() });
+                let Some(last) = text.lines().iter().rev().find_map(|l| l.anchor) else { continue };
                 // A place on the last line opens with that line at the top, and stays the
                 // reading place rather than moving up to the top of the last screenful.
                 assert!(b.go_to(g, topic, last));
@@ -1178,7 +1179,7 @@ mod tests_with_data {
                 // End scrolls until the last line is the top one: line N/N.
                 b.on_key(key(KeyCode::End));
                 term.draw(|f| b.render(f)).expect("draw");
-                assert_eq!(b.reader.scroll + 1, b.reader.lines.len(), "{g} {topic}");
+                assert_eq!(b.reader.scroll + 1, b.reader.text.lines().len(), "{g} {topic}");
                 chapters += 1;
             }
         }
@@ -1409,7 +1410,7 @@ mod tests_with_data {
             (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect::<String>()
         };
         let first = row(&mut b);
-        let lines = b.reader.lines.len();
+        let lines = b.reader.text.lines().len();
         assert!(lines > 0);
         let chapter = title.topic(topic).map(chapter_label).expect("a title");
         assert!(first.starts_with(&format!(" {}", b.book.label)), "the book on the left: {first:?}");
@@ -1484,8 +1485,8 @@ mod tests_with_data {
         let added = b.bookmarks[0].place.clone();
         assert_eq!(added.topic, first);
         // The list gives each bookmark's line, such as the chapter's last.
-        let (lines, width) = (b.reader.lines.len(), b.reader.layout.expect("laid out").width);
-        let last = Place { anchor: b.reader.lines[lines - 1].anchor.expect("text"), ..added.clone() };
+        let (lines, width) = (b.reader.text.lines().len(), b.reader.text.key().expect("laid out").width);
+        let last = Place { anchor: b.reader.text.lines()[lines - 1].anchor.expect("text"), ..added.clone() };
         assert!(lines > 1);
         assert_eq!(b.place_line_number(&last, width), Some(lines));
         press(&mut b, KeyCode::Char('B'));
@@ -1561,9 +1562,8 @@ mod tests_with_data {
                     .iter()
                     .map(|s| {
                         let line = |n: usize| {
-                            let l = &b.reader.lines[n];
-                            let text = b.reader.parts.runs(l).iter().flat_map(|r| r.text(&b.reader.text).chars());
-                            std::iter::repeat_n(' ', l.indent.into()).chain(text).collect::<Vec<char>>()
+                            let text = b.reader.text.runs(n).flat_map(|(t, _)| t.chars());
+                            std::iter::repeat_n(' ', b.reader.text.lines()[n].indent.into()).chain(text).collect::<Vec<char>>()
                         };
                         s.parts.iter().flat_map(|p| line(p.line)[usize::from(p.col)..usize::from(p.col + p.width)].to_vec()).collect()
                     })
@@ -1583,11 +1583,11 @@ mod tests_with_data {
                     if index && !page.is_empty() && page.bytes().all(|c| c.is_ascii_digit()) {
                         index_links += 1;
                         // Every word up to the landing one, which may start a paragraph.
-                        let words: Vec<String> = b.reader.text.paragraphs[..=landed.paragraph as usize]
+                        let words: Vec<String> = b.reader.text.chapter().paragraphs[..=landed.paragraph as usize]
                             .iter()
                             .enumerate()
                             .flat_map(|(n, p)| {
-                                let text = b.reader.text.paragraph_text(p);
+                                let text = b.reader.text.chapter().paragraph_text(p);
                                 let words: Vec<String> = text.split(is_word_break).filter(|w| !w.is_empty()).map(String::from).collect();
                                 let keep = if n == landed.paragraph as usize { landed.word as usize + 1 } else { words.len() };
                                 words.into_iter().take(keep)

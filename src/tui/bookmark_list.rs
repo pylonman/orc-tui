@@ -1,7 +1,7 @@
 //! Bookmarks: adding and removing them while reading, and the bookmarks list.
 
 use crate::bookmarks::{self, Bookmark, Place};
-use crate::layout::Anchor;
+use crate::layout::{Anchor, LaidOutChapter, LayoutKey};
 use crate::orc::{books, LibraryEntry};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io;
 use unicode_width::UnicodeWidthStr;
 use super::{Browser, Overlay, Status, View};
-use super::browse::{line_of, reader_lines, LayoutKey};
+use super::browse::line_of;
 use super::input::{closes, directions, Directions};
 use super::mouse::Target;
 use super::theme::Theme;
@@ -65,7 +65,7 @@ pub(super) struct AnchorCache {
 impl Browser<'_> {
     /// Bookmarks of the open chapter whose line is on screen: (index in the list, screen row).
     pub(super) fn visible_bookmarks(&self) -> Vec<(usize, usize)> {
-        if self.view != View::Reader || self.book.chapters.is_empty() || self.reader.lines.is_empty() {
+        if self.view != View::Reader || self.book.chapters.is_empty() || self.reader.text.lines().is_empty() {
             return Vec::new();
         }
         let topic = self.book.chapters[self.reader.chapter];
@@ -91,9 +91,8 @@ impl Browser<'_> {
     /// The same from line `line` of the chapter on: for bookmarks and margin notes.
     pub(super) fn excerpt_at(&self, line: usize) -> String {
         const MAX: usize = 80;
-        let text = self.reader.lines.iter().skip(line).find_map(|l| {
-            let runs = self.reader.parts.runs(l).iter().filter(|r| !r.style.page_marker);
-            let t: String = runs.map(|r| r.text(&self.reader.text)).collect();
+        let text = (line..self.reader.text.lines().len()).find_map(|n| {
+            let t: String = self.reader.text.runs(n).filter(|(_, style)| !style.page_marker).map(|(t, _)| t).collect();
             let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
             (!t.is_empty()).then_some(t)
         });
@@ -238,7 +237,9 @@ impl Browser<'_> {
                     return None;
                 }
             };
-            let anchors = reader_lines(self.title, &text, key).0.into_iter().map(|l| l.anchor).collect();
+            let mut text = LaidOutChapter::new(text);
+            text.lay_out(self.title, key);
+            let anchors = text.lines().iter().map(|l| l.anchor).collect();
             self.anchor_cache.chapters.insert(p.topic, anchors);
         }
         Some(line_of(&self.anchor_cache.chapters[&p.topic], |&a| a, p.anchor) + 1)
