@@ -1,7 +1,6 @@
 # Performance over time
 
-How fast each release is, from 0.9.0 to 1.6.5, and what has changed since. Measured 2026-12-21, and the
-latest figures 2026-12-24 to 29.
+How fast each release is, from 0.9.0 to 1.7.0. Measured 2026-12-21, and the latest figures 2026-12-24 to 29.
 
 Since the first release, searching the whole library has become about 285 times faster, and everything else
 measured here 3.3 to 14 times faster. Memory use is a little lower than at the start.
@@ -10,7 +9,7 @@ measured here 3.3 to 14 times faster. Memory use is a little lower than at the s
 
 Times in ms, lower is better.
 
-| | 0.9.0 | 0.9.1 | 1.0.0 | 1.2.0 | 1.3.7 | 1.6.0 | 1.6.5 | After #170 | Faster since 0.9.0 |
+| | 0.9.0 | 0.9.1 | 1.0.0 | 1.2.0 | 1.3.7 | 1.6.0 | 1.6.5 | 1.7.0 | Faster since 0.9.0 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Search all books for "Galt" | 1,567 | 93.3 | 77.5 | 44.5 | 19.3 | 20.9 | 17.3 | 5.5 | 285× |
 | Lay out every chapter | 967 | 782 | 791 | 337 | 198 | 204 | 94.7 | 68.3 | 14× |
@@ -43,7 +42,7 @@ one chapter at a time. A search does decode every chapter.
   text is converted to UTF-8 as its phrases are expanded, not a string at a time afterwards (#156):
   decoding takes about 24% less time and searching 10% less. Altogether, opening the CD takes 36% less
   time than in 1.6.0, decoding 36% less, the longest chapter and layout 54% less and searching 17% less.
-- **Since 1.6.5:** a chapter's text is kept in one piece (#158), and the lines on screen point into it instead of
+- **1.7.0:** a chapter's text is kept in one piece (#158), and the lines on screen point into it instead of
   holding copies (#160). A search takes a quick look at each paragraph first and skips the ones that can't match (#159).
   With so many fewer allocations, the Linux release no longer needs mimalloc (#161). Where the words are on
   their lines is worked out only for what's on screen, when there's something to highlight (#165). Phrases are
@@ -93,7 +92,7 @@ Times in ms. Memory is what the app holds after opening the CD, in MB.
 | 1.6.5 | 2026-12-24 | 11.0 | 22.3 | 94.7 | 4.4 | 17.3 | 14.7 |
 | After #161 | 2026-12-24 | 9.3 | 22.3 | 72.8 | 3.3 | 11.7 | 14.4 |
 | After #165 | 2026-12-25 | 9.4 | 21.8 | 67.3 | 3.1 | 11.4 | 14.4 |
-| After #170 | 2026-12-29 | 9.8 | 15.9 | 68.3 | 2.9 | 5.5 | 14.4 |
+| 1.7.0 | 2026-12-29 | 9.8 | 15.9 | 68.3 | 2.9 | 5.5 | 14.4 |
 
 ## How it was measured
 
@@ -106,8 +105,8 @@ Times in ms. Memory is what the app holds after opening the CD, in MB.
 - The last five rows were measured three to eight days after the rest, with the benchmark written again. Each
   time, the code before the change was measured beside it as a check, and came within 7% of the row above. The
   last four rows are the medians of 9 rounds, and the last two were built with Rust 1.101.0.
-- "After #153" and "After #155" are steps on the way to 1.6.5, and "After #161", "After #165" and "After #170"
-  are what has changed since: none of them are releases.
+- "After #153" and "After #155" are steps on the way to 1.6.5, and "After #161" and "After #165" on the way to
+  1.7.0. None of them are releases. The date given for 1.7.0 is the day it was measured.
 - "Longest chapter" is decoding it and laying it out: 11,184 lines at 96 columns.
 - Every release found the same chapters, paragraphs, lines and matches.
 - Not measured: Windows, macOS, reduced memory mode, and drawing the screen.
