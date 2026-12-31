@@ -396,11 +396,10 @@ impl Browser<'_> {
         let hits: &[Hit] = &s.hits[start..start + count];
         // Matches and lines are both in reading order, so only the matches between the first and
         // last word on screen need checking.
-        let lines = self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height);
-        let parts = &self.reader.parts;
-        let first = lines.clone().find_map(|l| parts.words(l).first().map(|w| l.place_of(w)));
-        let last = lines.rev().find_map(|l| parts.words(l).last().map(|w| l.place_of(w)));
-        let (Some(first), Some(last)) = (first, last) else { return };
+        let rows = self.words_on_screen();
+        let mut places = rows.iter().flat_map(|(_, words)| words).map(|w| w.place);
+        let Some(first) = places.next() else { return };
+        let last = places.next_back().unwrap_or(first);
         let from = hits.partition_point(|h| h.last.anchor < first);
         let to = hits.partition_point(|h| h.start.anchor <= last);
         let (hits, first_index) = (&hits[from..to], start + from);
@@ -415,10 +414,9 @@ impl Browser<'_> {
                 buf.set_style(Rect::new(column.x + from, column.y + row as u16, to - from, 1), style);
             }
         };
-        for (row, line) in self.reader.lines.iter().skip(self.reader.scroll).take(self.body_height).enumerate() {
-            let words = parts.words(line);
+        for (row, words) in &rows {
             for (wi, wp) in words.iter().enumerate() {
-                let anchor = line.place_of(wp);
+                let anchor = wp.place;
                 // A match lies within one paragraph, so this is its words.
                 for (index, h) in (first_index..).zip(hits) {
                     if anchor < h.start.anchor || anchor > h.last.anchor {
@@ -431,13 +429,13 @@ impl Browser<'_> {
                     let (part_lo, part_hi) = (usize::from(wp.offset), usize::from(wp.offset + wp.len));
                     let (a, b) = (lo.max(part_lo), hi.min(part_hi));
                     if a < b {
-                        paint(row, wp.col + (a - part_lo) as u16, wp.col + (b - part_lo) as u16, style);
+                        paint(*row, wp.col + (a - part_lo) as u16, wp.col + (b - part_lo) as u16, style);
                     }
                     // A phrase continuing to the next word on this line covers the gap too.
                     if hi == usize::MAX && b == part_hi {
                         if let Some(next) = words.get(wi + 1) {
-                            if line.place_of(next) <= h.last.anchor {
-                                paint(row, wp.col + wp.len, next.col, style);
+                            if next.place <= h.last.anchor {
+                                paint(*row, wp.col + wp.len, next.col, style);
                             }
                         }
                     }
