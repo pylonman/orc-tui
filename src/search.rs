@@ -241,11 +241,48 @@ fn snippet(chars: &[char], start: usize, end: usize) -> (String, (usize, usize))
     (format!("{lead}{text}{tail}"), (offset, offset + (end - start)))
 }
 
+/// Two neighbouring ASCII letters or digits of the needle, in lower case, or None if it has none. Of
+/// several, the pair with the least common letters: the fewer paragraphs have it, the fewer need
+/// searching.
+fn rarest_pair(needle: &[char]) -> Option<[u8; 2]> {
+    const COMMON_FIRST: &[u8] = b"etaoinshrdlucmfwypvbgk";
+    let rarity = |b: u8| COMMON_FIRST.iter().position(|&c| c == b).unwrap_or(COMMON_FIRST.len());
+    needle
+        .windows(2)
+        .filter(|w| w.iter().all(char::is_ascii_alphanumeric))
+        .map(|w| [w[0].to_ascii_lowercase() as u8, w[1].to_ascii_lowercase() as u8])
+        .max_by_key(|&[a, b]| rarity(a) + rarity(b))
+}
+
+/// Whether a paragraph could have a match, from a quick look for the needle's `rarest_pair`: most
+/// don't have it, and needn't be searched. It ignores case even when matching case, which only means
+/// searching a few more. Neighbours in the needle are neighbours in the text too, unless a page marker
+/// is between them, so a paragraph with a '<' is always searched. No other character can stand for one
+/// of the pair: none in Windows-1252 folds to an ASCII letter or digit.
+fn may_match(text: &str, pair: Option<[u8; 2]>) -> bool {
+    let Some([a, b]) = pair else { return true };
+    // `| 0x20` makes ASCII letters lower case and leaves digits as they are.
+    let hit = |x: u8, y: u8| ((x | 0x20 == a) & (y | 0x20 == b)) | (x == b'<');
+    let mut rest = text.as_bytes();
+    // 32 pairs at a time without stopping, which the compiler turns into a few SIMD instructions.
+    while let Some(chunk) = rest.first_chunk::<33>() {
+        if (0..32).fold(false, |any, i| any | hit(chunk[i], chunk[i + 1])) {
+            return true;
+        }
+        rest = &rest[32..];
+    }
+    rest.windows(2).any(|w| hit(w[0], w[1]))
+}
+
 /// The first COLLECT matches in a chapter.
 fn search_chapter(s: &mut Searchable, chapter: &Chapter, book: &str, topic: i32, needle: &[char], opts: Options) -> Vec<Hit> {
     let mut hits = Vec::new();
+    let pair = rarest_pair(needle);
     for (pi, para) in chapter.paragraphs.iter().enumerate() {
         let text = chapter.paragraph_text(para);
+        if !may_match(text, pair) {
+            continue;
+        }
         s.fill_hay(text, opts.match_case);
         let found = find_all(&s.hay, needle, opts.whole_word);
         if found.is_empty() {
@@ -265,8 +302,8 @@ fn search_chapter(s: &mut Searchable, chapter: &Chapter, book: &str, topic: i32,
     hits
 }
 
-/// Searches use at most this many threads. A whole-library search for "Galt" takes about 70 ms on
-/// 1 thread, 34 ms on 2 and 17 ms on 4; past 4 the time saved is too small to notice, and a busy
+/// Searches use at most this many threads. A whole-library search for "Galt" takes about 43 ms on
+/// 1 thread, 22 ms on 2 and 11 ms on 4; past 4 the time saved is too small to notice, and a busy
 /// machine keeps more of its cores for other programs.
 const MAX_THREADS: usize = 4;
 
@@ -405,6 +442,65 @@ mod tests {
                 (pos(2, 1, 0), pos(2, 1, 3), "beta")
             ]
         );
+    }
+
+    /// `may_match` must never pass over a paragraph that has a match, whatever is around or inside it.
+    #[test]
+    fn no_match_is_passed_over() {
+        const TEXT: [&str; 20] =
+            ["a", "b", "B", "ab", "Ba", "9", "x", "q", "é", "É", "“", "-", " ", "  ", "\n", "\t", "\u{A0}", "<vi>", "<", "<>"];
+        const QUERY: [&str; 8] = ["a", "b", "A", "9", "é", "-", " ", "x"];
+        let mut state = 0x2026_1224_u64;
+        let mut below = |n: usize| {
+            state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(0x1405_7B7E_F767_814F);
+            (state >> 33) as usize % n
+        };
+        let mut s = Searchable::default();
+        let (mut matched, mut passed_over) = (0, 0);
+        for round in 0..100_000 {
+            // Some texts fit in one step of the look, some take several.
+            let text: String = (0..below([6, 60][round % 2])).map(|_| TEXT[below(TEXT.len())]).collect();
+            let query: String = (0..1 + below(4)).map(|_| QUERY[below(QUERY.len())]).collect();
+            let opts = Options { match_case: below(2) == 0, whole_word: false };
+            let needle = needle(&query, opts);
+            s.fill_hay(&text, opts.match_case);
+            let found = !find_all(&s.hay, &needle, false).is_empty();
+            let looked = may_match(&text, rarest_pair(&needle));
+            assert!(looked || !found, "{query:?} is in {text:?}");
+            matched += usize::from(found);
+            passed_over += usize::from(!looked);
+        }
+        assert!(matched > 10_000 && passed_over > 10_000, "{matched} matched, {passed_over} passed over");
+    }
+
+    /// The look goes 32 characters at a time: a match is seen wherever it falls against that.
+    #[test]
+    fn a_match_is_seen_at_every_position() {
+        for len in 0..100 {
+            for at in 0..=len {
+                let text = format!("{}Ga{}", "x".repeat(at), "x".repeat(len - at));
+                assert!(may_match(&text, Some(*b"ga")), "{at} of {len}");
+            }
+            assert!(!may_match(&"x".repeat(len), Some(*b"ga")));
+        }
+    }
+
+    /// The pair `may_match` looks for is ASCII, so no other character may match an ASCII letter. Only two
+    /// in all of Unicode do, and Windows-1252, the encoding of the CD's text, has neither.
+    #[test]
+    fn only_ascii_matches_ascii() {
+        let others: Vec<char> = ('\u{80}'..=char::MAX).filter(|&c| fold(c, false).is_ascii()).collect();
+        assert_eq!(others, ['İ', '\u{212A}'], "a dotted capital I and the kelvin sign");
+    }
+
+    #[test]
+    fn the_least_common_pair_is_looked_for() {
+        let pair = |query| rarest_pair(&needle(query, Options::default())).map(|p| p.map(char::from));
+        assert_eq!(pair("Galt"), Some(['g', 'a']));
+        assert_eq!(pair("the Xerxes"), Some(['r', 'x']));
+        assert_eq!(pair("1957"), Some(['5', '7']));
+        // None: single letters, and letters with something else between them.
+        assert_eq!([pair("a"), pair("I é a"), pair("é—x"), pair("")], [None; 4]);
     }
 
     #[test]
