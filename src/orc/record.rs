@@ -184,7 +184,7 @@ impl<'a> Decoder<'a> {
     fn next_string(&mut self) -> &'a str {
         let text = self.text;
         let start = self.text_pos.min(text.len());
-        // CStr finds the NUL with the standard library's memchr, several bytes at a time.
+        // CStr has the standard library's quick search for a NUL.
         let end = std::ffi::CStr::from_bytes_until_nul(&text.as_bytes()[start..]).map_or(text.len(), |s| start + s.to_bytes().len());
         self.text_pos = end + 1;
         if let Some(mark) = self.mark.filter(|m| (start..=end).contains(m) && self.marked.is_none()) {
@@ -245,10 +245,11 @@ impl<'a> Decoder<'a> {
                 0x83 => self.push("    "), // tab
                 0x89 => self.link = None,  // end of hotspot
                 0x8C => {
-                    // An optional hyphen. Its "-" is already at the end of the text before it, as
-                    // Quin Gillespie's libhlp (github.com/accessware/libhlp) found, and the original
-                    // viewer shows it only where it ends a line. Lines here break only at spaces, so
-                    // leave it out: "ac-" 0x8C "complice" reads "accomplice".
+                    // An optional hyphen: where a word may be split if it's at the end of a line. The
+                    // text before it already ends with the "-", which should show only if the word is
+                    // split there. Lines here break only at spaces, so leave the "-" out: "ac-" 0x8C
+                    // "complice" reads "accomplice". (Found by Quin Gillespie's libhlp:
+                    // github.com/accessware/libhlp.)
                     if let Some(last) = self.out.spans[self.first_span..].last_mut() {
                         if last.start < last.end && self.out.text.ends_with('-') {
                             self.out.text.pop();

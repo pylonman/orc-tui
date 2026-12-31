@@ -3,9 +3,9 @@
 
 use std::ops::Range;
 
-/// A chapter's text, in one piece. Its paragraphs and their spans say which part of it is theirs,
-/// rather than each holding a string of its own: a long chapter has thousands of them. A laid-out line
-/// points into the text too.
+/// A chapter's text, in one string. Its paragraphs, their spans and the lines it's laid out into only
+/// say which part of it is theirs: a long chapter has thousands of each, and a string for every one
+/// would take more time and memory.
 pub struct Chapter {
     /// `SPACE`, then every paragraph's text, one after another with nothing between. '\n' marks a
     /// forced line break.
