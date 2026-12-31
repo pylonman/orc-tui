@@ -92,7 +92,8 @@ impl Browser<'_> {
     pub(super) fn excerpt_at(&self, line: usize) -> String {
         const MAX: usize = 80;
         let text = self.reader.lines.iter().skip(line).find_map(|l| {
-            let t: String = l.runs.iter().filter(|r| !r.page_marker).map(|r| r.text.as_str()).collect();
+            let runs = self.reader.parts.runs(l).iter().filter(|r| !r.style.page_marker);
+            let t: String = runs.map(|r| r.text(&self.reader.text)).collect();
             let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
             (!t.is_empty()).then_some(t)
         });
@@ -237,7 +238,7 @@ impl Browser<'_> {
                     return None;
                 }
             };
-            let anchors = reader_lines(self.title, &text, key).into_iter().map(|l| l.anchor).collect();
+            let anchors = reader_lines(self.title, &text, key).0.into_iter().map(|l| l.anchor).collect();
             self.anchor_cache.chapters.insert(p.topic, anchors);
         }
         Some(line_of(&self.anchor_cache.chapters[&p.topic], |&a| a, p.anchor) + 1)

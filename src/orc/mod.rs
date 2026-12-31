@@ -19,7 +19,7 @@ pub use contents::{books, load_library, LibraryEntry};
 pub use find_files::{
     cds_need_restart, default_search_folders, disc_folders, locate_title, mount_disc, unmounted_discs, Setup, Source, TitleLocation,
 };
-pub use model::{Align, Chapter, Paragraph, Span};
+pub use model::{Align, Chapter, Paragraph, Span, SPACE};
 pub use title::{Title, Topic};
 
 /// The internal file at the end of the CD's OBJ.aaa: 432 MB of filler that only pads out the CD.

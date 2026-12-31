@@ -349,6 +349,12 @@ mod tests {
         decode(&commands, "ac-\0\0complice\0", false, &mut out, None);
         let spans: Vec<_> = out.spans.iter().map(|s| (out.span_text(s), s.font)).collect();
         assert_eq!(spans, [("ac", 0), ("complice", 3)]);
+
+        // At the start of a paragraph it leaves the hyphen at the end of the one before alone.
+        let commands = [0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0x82, 0x8C, 0xFF];
+        out = Chapter::default();
+        decode(&commands, "self-\0\0made\0", false, &mut out, None);
+        assert_eq!(text_of(&out), ["self-", "made"]);
     }
 
     fn text_of(out: &Chapter) -> Vec<&str> {
@@ -426,7 +432,10 @@ mod tests {
         decode(&commands, "one\0 \0", false, &mut out, None);
         decode(&commands, "two\0\0three\0", false, &mut out, None);
         assert_eq!(text_of(&out), ["one", "two", "\nthree"]);
-        assert_eq!((out.text.as_str(), out.spans.len()), ("onetwo\nthree", 3));
+        assert_eq!((out.text.as_str(), out.spans.len()), (" onetwo\nthree", 3));
+        // Emptied for the next chapter, it keeps only the space lines may show.
+        out.clear();
+        assert_eq!((out.text.as_str(), out.spans.len(), out.paragraphs.len()), (" ", 0, 0));
     }
 
     /// `mark` finds where a character of the text lands.

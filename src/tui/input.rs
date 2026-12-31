@@ -558,7 +558,7 @@ mod tests {
         let mut b = browser(&title, Vec::new());
         (b.book.group, b.book.chapters) = ("A".into(), vec![1, 2, 3]);
         b.reader.chapter = 1;
-        b.reader.lines = (0..60).map(|i| TextLine { anchor: Some(Anchor::new(i, 0)), ..TextLine::default() }).collect();
+        b.reader.lines = (0..60).map(|i| TextLine::at(Some(Anchor::new(i, 0)))).collect();
         b.body_height = 20;
         b.bookmarks = vec![Bookmark { place: Place { book: "A".into(), topic: 2, anchor: Anchor::default() }, excerpt: String::new() }];
         for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT, KeyModifiers::CONTROL | KeyModifiers::ALT] {

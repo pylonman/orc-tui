@@ -1,8 +1,8 @@
 //! Links while reading: the page numbers in the books' indexes and contents pages, each leading to
 //! that page's marker in the text. `r` and `R` select one, and Enter or a click follows it.
 
-use crate::layout::{columns, word_at, Anchor, TextLine};
-use crate::orc::books;
+use crate::layout::{columns, word_at, Anchor, LineParts, TextLine};
+use crate::orc::{books, Chapter};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -30,14 +30,14 @@ pub(super) struct LinkPart {
 
 /// The links in a chapter's lines, in reading order. A link's runs carry on across spaces and a
 /// line break until other text comes.
-pub(super) fn find_links(lines: &[TextLine]) -> Vec<LinkSpot> {
+pub(super) fn find_links(lines: &[TextLine], parts: &LineParts, text: &Chapter) -> Vec<LinkSpot> {
     let mut out: Vec<LinkSpot> = Vec::new();
     let mut open = None;
     for (n, line) in lines.iter().enumerate() {
-        let mut col = 0;
-        for run in &line.runs {
-            let width = columns(&run.text) as u16;
-            match run.link {
+        let mut col = line.indent;
+        for run in parts.runs(line) {
+            let width = columns(run.text(text)) as u16;
+            match run.style.link {
                 Some(t) if open == Some(t) => {
                     let spot = out.last_mut().expect("the open link");
                     match spot.parts.last_mut() {
@@ -49,7 +49,7 @@ pub(super) fn find_links(lines: &[TextLine]) -> Vec<LinkSpot> {
                     out.push(LinkSpot { target: t, parts: vec![LinkPart { line: n, col, width }] });
                     open = Some(t);
                 }
-                None if !run.text.trim().is_empty() => open = None,
+                None if !run.text(text).trim().is_empty() => open = None,
                 None => {}
             }
             col += width;
@@ -176,7 +176,7 @@ impl Browser<'_> {
         }
         let Some(anchor) = self.reader.landed else { return };
         for (n, line) in self.reader.lines.iter().enumerate().skip(top).take(self.body_height) {
-            for w in line.words.iter().filter(|w| w.anchor == anchor) {
+            for w in self.reader.parts.words(line).iter().filter(|w| line.place_of(w) == anchor) {
                 if let Some(area) = paint(n, w.col, w.len) {
                     f.buffer_mut().set_style(area, theme.selected);
                 }
@@ -199,7 +199,7 @@ mod tests {
         chapter.add(Paragraph::default(), &[("Alienation, ", None), ("244", Some(1)), (", ", None), ("270", Some(2)), ("-96", None)]);
         // A link wrapped over two lines, then the same target again after other text.
         chapter.add(Paragraph::default(), &[("See ", None), ("The Virtue of Selfishness", Some(3)), (" and ", None), ("again", Some(3))]);
-        let lines = layout(&Title::empty(), &chapter, 20, false);
+        let (lines, parts) = layout(&Title::empty(), &chapter, 20, false);
         let spot = |target, parts: &[(usize, u16, u16)]| LinkSpot {
             target,
             parts: parts.iter().map(|&(line, col, width)| LinkPart { line, col, width }).collect(),
@@ -207,7 +207,7 @@ mod tests {
         // Lines: 0 "Alienation, 244," 1 "270-96" 2 (blank) 3 "See The Virtue of" 4 "Selfishness and"
         // 5 "again".
         assert_eq!(
-            find_links(&lines),
+            find_links(&lines, &parts, &chapter),
             [spot(1, &[(0, 12, 3)]), spot(2, &[(1, 0, 3)]), spot(3, &[(3, 4, 13), (4, 0, 11)]), spot(3, &[(5, 0, 5)])]
         );
     }
@@ -222,8 +222,8 @@ mod tests {
         b.body_height = 10;
         let mut index = Chapter::default();
         index.add(Paragraph::default(), &[("See ", None), ("10", Some(1)), (", ", None), ("20", Some(2))]);
-        b.reader.lines = layout(&title, &index, 40, false);
-        b.reader.links = find_links(&b.reader.lines);
+        (b.reader.lines, b.reader.parts) = layout(&title, &index, 40, false);
+        b.reader.links = find_links(&b.reader.lines, &b.reader.parts, &index);
         assert_eq!(b.reader.links.len(), 2);
 
         b.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
