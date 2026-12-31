@@ -230,14 +230,14 @@ impl Browser<'_> {
             self.anchor_cache = AnchorCache { key, chapters: HashMap::new() };
         }
         if !self.anchor_cache.chapters.contains_key(&p.topic) {
-            let paragraphs = match self.title.text(p.topic) {
-                Ok(paragraphs) => paragraphs,
+            let text = match self.title.text(p.topic) {
+                Ok(text) => text,
                 Err(e) => {
                     self.read_failed(e);
                     return None;
                 }
             };
-            let anchors = reader_lines(self.title, &paragraphs, key).into_iter().map(|l| l.anchor).collect();
+            let anchors = reader_lines(self.title, &text, key).into_iter().map(|l| l.anchor).collect();
             self.anchor_cache.chapters.insert(p.topic, anchors);
         }
         Some(line_of(&self.anchor_cache.chapters[&p.topic], |&a| a, p.anchor) + 1)

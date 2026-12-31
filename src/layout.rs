@@ -1,6 +1,6 @@
 //! Word-wraps decoded paragraphs into styled lines for a fixed-width display.
 
-use crate::orc::{Align, Paragraph, Span, Title};
+use crate::orc::{Align, Chapter, Paragraph, Span, Title};
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -218,9 +218,9 @@ impl TextLine {
 
 /// The word at character `offset` of a paragraph's text, numbered as an `Anchor` numbers them: the
 /// word holding that character, or the next word if it falls between words.
-pub fn word_at(para: &Paragraph, offset: usize) -> usize {
+pub fn word_at(text: &str, offset: usize) -> usize {
     let (mut word, mut in_word) = (0, false);
-    for (i, ch) in para.spans.iter().flat_map(|s| s.text.chars()).enumerate() {
+    for (i, ch) in text.chars().enumerate() {
         let gap = is_word_break(ch);
         if i == offset {
             return if gap && in_word { word + 1 } else { word };
@@ -338,14 +338,21 @@ struct WordSplitter {
 }
 
 impl WordSplitter {
-    /// The words of `para`, into `out`, and their fragments, into `pool` (both emptied first).
-    fn words<'a>(title: &Title, para: &'a Paragraph, hide_page_markers: bool, out: &mut Vec<Word>, pool: &mut Vec<Frag<'a>>) {
+    /// The words of `para`, one of `chapter`'s, into `out`, and their fragments, into `pool` (both emptied first).
+    fn words<'a>(
+        title: &Title,
+        chapter: &'a Chapter,
+        para: &Paragraph,
+        hide_page_markers: bool,
+        out: &mut Vec<Word>,
+        pool: &mut Vec<Frag<'a>>,
+    ) {
         out.clear();
         pool.clear();
         let mut s = WordSplitter { hide_page_markers, ..WordSplitter::default() };
-        for span in &para.spans {
+        for span in chapter.spans(para) {
             let style = style_for(title, span);
-            let text = span.text.as_str();
+            let text = chapter.span_text(span);
             let bytes = text.as_bytes();
             let mut i = 0;
             while i < bytes.len() {
@@ -437,10 +444,10 @@ impl WordSplitter {
     }
 }
 
-/// Wraps paragraphs to `width` columns. Paragraphs are separated by one blank line (table rows
+/// Wraps a chapter to `width` columns. Paragraphs are separated by one blank line (table rows
 /// are kept together), indents are scaled to columns and centred paragraphs are centred. With
 /// `hide_page_markers`, printed-edition page references are left out.
-pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_markers: bool) -> Vec<TextLine> {
+pub fn layout(title: &Title, chapter: &Chapter, width: usize, hide_page_markers: bool) -> Vec<TextLine> {
     let width = width.max(10);
     let mut lines: Vec<TextLine> = Vec::new();
     fn blank_line(lines: &mut Vec<TextLine>) {
@@ -455,8 +462,8 @@ pub fn layout(title: &Title, paragraphs: &[Paragraph], width: usize, hide_page_m
     // The indent each of a paragraph's lines starts with.
     let mut indents: Vec<usize> = Vec::new();
     let mut cur = Filling::default();
-    for (pi, para) in paragraphs.iter().enumerate() {
-        WordSplitter::words(title, para, hide_page_markers, &mut para_words, &mut pool);
+    for (pi, para) in chapter.paragraphs.iter().enumerate() {
+        WordSplitter::words(title, chapter, para, hide_page_markers, &mut para_words, &mut pool);
         if para_words.is_empty() {
             // Empty paragraphs (including ones that held only a hidden page marker) are vertical space.
             blank_line(&mut lines);
@@ -632,16 +639,19 @@ mod tests {
         assert_eq!(mark("rights.<>", true), (true, 7, parts(&[("rights.", false)])));
     }
 
-    fn para(text: &str, align: Align, left_indent: i32) -> Paragraph {
-        Paragraph { spans: vec![Span { text: text.into(), font: 0, link: None }], align, left_indent, ..Paragraph::default() }
+    /// A chapter of one paragraph.
+    fn para(text: &str, align: Align, left_indent: i32) -> Chapter {
+        let mut chapter = Chapter::default();
+        chapter.add(Paragraph { align, left_indent, ..Paragraph::default() }, &[(text, None)]);
+        chapter
     }
 
     /// Text is copied to a line a stretch at a time, which has to end wherever what's shown isn't what
     /// the paragraph holds: other gaps than one space, non-breaking spaces and page markers.
     #[test]
     fn stretches_of_text_end_where_what_is_shown_differs() {
-        let shown = |p: &Paragraph, width, hide| -> Vec<Vec<(String, bool, Option<u32>)>> {
-            let lines = layout(&Title::empty(), std::slice::from_ref(p), width, hide);
+        let shown = |p: &Chapter, width, hide| -> Vec<Vec<(String, bool, Option<u32>)>> {
+            let lines = layout(&Title::empty(), p, width, hide);
             lines.into_iter().map(|l| l.runs.into_iter().map(|r| (r.text, r.page_marker, r.link)).collect()).collect()
         };
         let run = |text: &str, marker, link| (text.to_string(), marker, link);
@@ -658,16 +668,15 @@ mod tests {
         assert_eq!(shown(&p, 13, true), hidden);
 
         // Spans in different styles, the gaps between them inside one or the other.
-        let span = |text: &str, link| Span { text: text.into(), font: 0, link };
-        let p = Paragraph { spans: vec![span("See ", None), span("Atlas  Shrugged", Some(1)), span(" now", None)], ..Paragraph::default() };
+        let mut p = Chapter::default();
+        p.add(Paragraph::default(), &[("See ", None), ("Atlas  Shrugged", Some(1)), (" now", None)]);
         assert_eq!(shown(&p, 80, false), [[run("See ", false, None), run("Atlas Shrugged", false, Some(1)), run(" now", false, None)]]);
     }
 
     #[test]
     fn finds_the_word_at_a_character() {
         // Words: Hello 0, world 1, "foo bar" 2 (a non-breaking space), <an_1> 3, next 4.
-        let p = para("Hello  world\nfoo\u{A0}bar <an_1> next", Align::Left, 0);
-        let at = |offset| word_at(&p, offset);
+        let at = |offset| word_at("Hello  world\nfoo\u{A0}bar <an_1> next", offset);
         assert_eq!([at(0), at(2), at(5), at(6), at(7)], [0, 0, 1, 1, 1], "in and after a word");
         assert_eq!([at(12), at(13), at(17)], [2, 2, 2], "after a line break, and past a non-breaking space");
         assert_eq!([at(21), at(27), at(28), at(99)], [3, 4, 4, 5], "a page marker, the word after it, past the end");
@@ -681,7 +690,7 @@ mod tests {
     fn long_words_are_split_to_fit() {
         // 64 characters with no spaces, as in Galt's speech; the indent is 2 columns.
         let long = "Faith—instinct—intuition—revelation—feeling—taste—urge—wish—whim";
-        let lines = layout(&Title::empty(), &[para(&format!("{long} end"), Align::Left, 360)], 30, false);
+        let lines = layout(&Title::empty(), &para(&format!("{long} end"), Align::Left, 360), 30, false);
         for l in &lines {
             assert!(l.width() <= 30, "{:?} is wider than 30 columns", text_of(l));
         }
@@ -696,7 +705,7 @@ mod tests {
     #[test]
     fn centred_lines_drop_the_indent() {
         // Plain text merges with the indent run in front of it; centring must still remove it.
-        let lines = layout(&Title::empty(), &[para("Chapter", Align::Center, 720)], 21, false);
+        let lines = layout(&Title::empty(), &para("Chapter", Align::Center, 720), 21, false);
         assert_eq!(text_of(&lines[0]), format!("{}Chapter", " ".repeat(7)));
         assert_eq!(lines[0].words[0].col, 7);
     }

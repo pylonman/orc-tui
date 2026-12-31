@@ -7,16 +7,17 @@
 //! NUL-terminated strings, and the next one is added before each command.
 
 use super::container::{err, u16_at, u32_at, Result};
-use super::model::{Align, Paragraph, Span};
+use super::model::{Align, Chapter, Paragraph, Span};
 
 /// Decodes a record's LinkData1 (`commands`) and expanded LinkData2 (`text`) into `out`.
 ///
-/// With `mark`, a character of `text`, also returns where it lands: (index into `out` of its
-/// paragraph, character in that paragraph).
-pub(super) fn decode(commands: &[u8], text: &str, table: bool, out: &mut Vec<Paragraph>, mark: Option<usize>) -> Option<(usize, usize)> {
+/// With `mark`, a character of `text`, also returns where it lands: (index of its paragraph in
+/// `out`, character in that paragraph).
+pub(super) fn decode(commands: &[u8], text: &str, table: bool, out: &mut Chapter, mark: Option<usize>) -> Option<(usize, usize)> {
     let para = Paragraph { table_row: table, ..Paragraph::default() };
     let mark = mark.map(|n| text.char_indices().nth(n).map_or(text.len(), |(at, _)| at));
-    let mut d = Decoder { text, text_pos: 0, para, font: 0, link: None, table, out, mark, marked: None };
+    let (text_start, first_span) = (out.text.len(), out.spans.len());
+    let mut d = Decoder { text, text_pos: 0, para, text_start, first_span, font: 0, link: None, table, out, mark, marked: None };
     let mut c = Cursor { data: commands, pos: 0 };
     if d.decode(&mut c).is_err() {
         // Keep whatever was decoded, plus any remaining text, rather than losing the paragraph.
@@ -25,10 +26,13 @@ pub(super) fn decode(commands: &[u8], text: &str, table: bool, out: &mut Vec<Par
             d.append(s);
             d.push(" ");
         }
-        if !d.para.is_blank() {
-            d.out.push(d.para);
+        if !d.is_blank() {
+            d.finish_paragraph();
         }
     }
+    // Blank text after the last paragraph isn't one of its own.
+    d.out.text.truncate(d.text_start);
+    d.out.spans.truncate(d.first_span);
     d.marked
 }
 
@@ -159,15 +163,18 @@ struct Decoder<'a> {
     text: &'a str,
     /// Start of the next string in `text`.
     text_pos: usize,
-    /// The paragraph being built.
+    /// The settings of the paragraph being built. Its text is already in `out`, as the text from
+    /// `text_start` on and the spans from `first_span` on.
     para: Paragraph,
+    text_start: usize,
+    first_span: usize,
     /// Current font and hotspot (link target) state, applied to text as it is added.
     font: u16,
     link: Option<u32>,
     table: bool,
-    out: &'a mut Vec<Paragraph>,
-    /// A byte of `text` to find, and once its string is reached, where it lands: (index into
-    /// `out` of the paragraph being built, character in that paragraph).
+    out: &'a mut Chapter,
+    /// A byte of `text` to find, and once its string is reached, where it lands: (index in `out`
+    /// of the paragraph being built, character in that paragraph).
     mark: Option<usize>,
     marked: Option<(usize, usize)>,
 }
@@ -181,8 +188,8 @@ impl<'a> Decoder<'a> {
         let end = std::ffi::CStr::from_bytes_until_nul(&text.as_bytes()[start..]).map_or(text.len(), |s| start + s.to_bytes().len());
         self.text_pos = end + 1;
         if let Some(mark) = self.mark.filter(|m| (start..=end).contains(m) && self.marked.is_none()) {
-            let before: usize = self.para.spans.iter().map(|s| s.text.chars().count()).sum();
-            self.marked = Some((self.out.len(), before + text[start..mark].chars().count()));
+            let before = self.out.text[self.text_start..].chars().count();
+            self.marked = Some((self.out.paragraphs.len(), before + text[start..mark].chars().count()));
         }
         &text[start..end]
     }
@@ -194,26 +201,28 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    /// Adds text to the last span, or to a new one if the font or link has changed.
     fn push(&mut self, s: &str) {
-        self.span_text().push_str(s);
-    }
-
-    /// The text of the last span, after starting a new one if the font or link has changed.
-    fn span_text(&mut self) -> &mut String {
+        let start = self.out.text.len() as u32;
+        self.out.text.push_str(s);
+        let end = self.out.text.len() as u32;
         let (font, link) = (self.font, self.link);
-        if !self.para.spans.last().is_some_and(|s| s.font == font && s.link == link) {
-            // Most paragraphs have just one, and a Vec would start with room for four.
-            if self.para.spans.capacity() == 0 {
-                self.para.spans.reserve_exact(1);
-            }
-            self.para.spans.push(Span { text: String::new(), font, link });
+        match self.out.spans[self.first_span..].last_mut() {
+            Some(last) if last.font == font && last.link == link => last.end = end,
+            _ => self.out.spans.push(Span { start, end, font, link }),
         }
-        &mut self.para.spans.last_mut().expect("a span was just added").text
     }
 
-    /// Moves the paragraph's text to the output, leaving its settings for the next paragraph.
+    /// True if the paragraph being built has no text but spaces and line breaks.
+    fn is_blank(&self) -> bool {
+        self.out.text[self.text_start..].bytes().all(|b| b == b' ' || b == b'\n')
+    }
+
+    /// Ends the paragraph being built, leaving its settings for the next one.
     fn finish_paragraph(&mut self) {
-        self.out.push(Paragraph { spans: std::mem::take(&mut self.para.spans), ..self.para });
+        let spans = self.first_span as u32..self.out.spans.len() as u32;
+        self.out.paragraphs.push(Paragraph { spans, ..self.para });
+        (self.text_start, self.first_span) = (self.out.text.len(), self.out.spans.len());
     }
 
     /// Runs commands up to and including 0xFF, the end of a paragraph's or table cell's list.
@@ -240,8 +249,11 @@ impl<'a> Decoder<'a> {
                     // Quin Gillespie's libhlp (github.com/accessware/libhlp) found, and the original
                     // viewer shows it only where it ends a line. Lines here break only at spaces, so
                     // leave it out: "ac-" 0x8C "complice" reads "accomplice".
-                    if let Some(text) = self.para.spans.last_mut().map(|s| &mut s.text).filter(|t| t.ends_with('-')) {
-                        text.pop();
+                    if let Some(last) = self.out.spans[self.first_span..].last_mut() {
+                        if last.start < last.end && self.out.text.ends_with('-') {
+                            self.out.text.pop();
+                            last.end -= 1;
+                        }
                     }
                 }
                 0xE3 => self.link = Some(c.u32()?), // start of hotspot (cross-reference) and its target
@@ -259,7 +271,7 @@ impl<'a> Decoder<'a> {
         if !self.table {
             read_paragraph_info(c, &mut self.para)?;
             self.run_command_list(c)?;
-            if !self.para.is_blank() {
+            if !self.is_blank() {
                 self.finish_paragraph();
             }
             return Ok(());
@@ -288,8 +300,8 @@ impl<'a> Decoder<'a> {
             if col < prev_col {
                 self.end_row(first_cell_indents);
             }
-            let row_start = self.para.spans.is_empty();
-            if col != prev_col && !self.para.is_blank() {
+            let row_start = self.out.spans.len() == self.first_span;
+            if col != prev_col && !self.is_blank() {
                 self.push("\u{A0}\u{A0}\u{A0}"); // non-breaking, so the gap survives wrapping
             }
             read_paragraph_info(c, &mut self.para)?;
@@ -327,14 +339,20 @@ mod tests {
             0x8C, // optional hyphen
             0xFF, // end of the command list
         ];
-        let mut out = Vec::new();
+        let mut out = Chapter::default();
         decode(&commands, "ac-\0complice, self-made\0", false, &mut out, None);
-        let text: String = out.iter().flat_map(|p| &p.spans).map(|s| s.text.as_str()).collect();
-        assert_eq!(text, "accomplice, self-made");
+        assert_eq!(text_of(&out), ["accomplice, self-made"]);
+
+        // The same with a change to font 3 right after the hyphen.
+        let commands = [0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0x8C, 0x80, 0x03, 0x00, 0xFF];
+        out = Chapter::default();
+        decode(&commands, "ac-\0\0complice\0", false, &mut out, None);
+        let spans: Vec<_> = out.spans.iter().map(|s| (out.span_text(s), s.font)).collect();
+        assert_eq!(spans, [("ac", 0), ("complice", 3)]);
     }
 
-    fn text_of(out: &[Paragraph]) -> Vec<String> {
-        out.iter().map(|p| p.spans.iter().map(|s| s.text.as_str()).collect()).collect()
+    fn text_of(out: &Chapter) -> Vec<&str> {
+        out.paragraphs.iter().map(|p| out.paragraph_text(p)).collect()
     }
 
     /// Paragraph settings, a font change, a hotspot and its end, and two paragraphs.
@@ -353,14 +371,14 @@ mod tests {
             0x82, // end of paragraph
             0xFF,
         ];
-        let mut out = Vec::new();
+        let mut out = Chapter::default();
         // Each command comes after the next string: an empty one before the hotspot starts.
         decode(&commands, "Who is \0\0John Galt\0?\0Next\0", false, &mut out, None);
         assert_eq!(text_of(&out), ["Who is John Galt?", "Next"]);
-        let p = &out[0];
+        let p = &out.paragraphs[0];
         assert!(matches!(p.align, Align::Center));
         assert_eq!((p.left_indent, p.space_above), (10, 6));
-        let spans: Vec<_> = p.spans.iter().map(|s| (s.text.as_str(), s.font, s.link)).collect();
+        let spans: Vec<_> = out.spans(p).iter().map(|s| (out.span_text(s), s.font, s.link)).collect();
         assert_eq!(spans, [("Who is ", 0, None), ("John Galt", 3, Some(42)), ("?", 3, None)]);
     }
 
@@ -376,38 +394,50 @@ mod tests {
         commands.extend(cell(0));
         commands.extend(cell(1));
         commands.extend([0xFF, 0xFF]); // column -1: the end
-        let mut out = Vec::new();
+        let mut out = Chapter::default();
         decode(&commands, "Part One\x009\0", true, &mut out, None);
         assert_eq!(text_of(&out), ["Part One\u{A0}\u{A0}\u{A0}9"]);
-        assert!(out[0].table_row);
+        assert!(out.paragraphs[0].table_row);
     }
 
     /// A record cut short keeps what was decoded and the rest of its text.
     #[test]
     fn a_damaged_record_keeps_its_text() {
-        let mut out = Vec::new();
+        let mut out = Chapter::default();
         // An unknown command after the first string.
         decode(&[0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0x99], "one\0two\0", false, &mut out, None);
         assert_eq!(text_of(&out), ["onetwo "]);
         // No commands at all.
-        out.clear();
+        out = Chapter::default();
         decode(&[], "text\0", false, &mut out, None);
         assert_eq!(text_of(&out), ["text "]);
         // Neither commands nor text: nothing.
-        out.clear();
+        out = Chapter::default();
         decode(&[], "", false, &mut out, None);
-        assert!(out.is_empty());
+        assert!(out.paragraphs.is_empty());
+    }
+
+    /// Records share the chapter's text: each paragraph gets its own part, and blank text after a
+    /// record's last paragraph goes to none.
+    #[test]
+    fn records_follow_on_in_one_text() {
+        let commands = [0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0x82, 0x81, 0xFF]; // a paragraph, then a line break
+        let mut out = Chapter::default();
+        decode(&commands, "one\0 \0", false, &mut out, None);
+        decode(&commands, "two\0\0three\0", false, &mut out, None);
+        assert_eq!(text_of(&out), ["one", "two", "\nthree"]);
+        assert_eq!((out.text.as_str(), out.spans.len()), ("onetwo\nthree", 3));
     }
 
     /// `mark` finds where a character of the text lands.
     #[test]
     fn a_marked_character_is_found() {
         let commands = [0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0x82, 0xFF];
-        let mut out = Vec::new();
+        let mut out = Chapter::default();
         // Character 5 is the "w" of "two", the second character of the second paragraph.
         assert_eq!(decode(&commands, "one\0two\0", false, &mut out, Some(5)), Some((1, 1)));
         // So is it when the characters before it take more than a byte each.
-        out.clear();
+        out = Chapter::default();
         assert_eq!(decode(&commands, "“é”\0—wo\0", false, &mut out, Some(5)), Some((1, 1)));
     }
 }

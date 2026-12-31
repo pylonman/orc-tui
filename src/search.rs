@@ -4,7 +4,7 @@
 //! match's position (paragraph, word, character) lines up with the words on screen.
 
 use crate::layout::{is_word_break, page_marker_ranges, Anchor};
-use crate::orc::{Error, Paragraph, Title};
+use crate::orc::{Chapter, Error, Title};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 
@@ -43,7 +43,7 @@ const COLLECT: usize = MAX_HITS + 1;
 /// A paragraph as searched: its words (page markers removed) joined by single spaces, as matched
 /// (`hay`, case-folded unless matching case) and as written (`chars`), with the (word, character)
 /// each character came from (`pos`). `fill_hay` builds only `hay`; `fill_positions` builds the
-/// rest, only for the few paragraphs that match. One is reused for every paragraph of a chapter, so
+/// rest, only for the few paragraphs that match. Each thread reuses one for every paragraph, so
 /// searching doesn't allocate per paragraph or per word, except for paragraphs with matches.
 #[derive(Default)]
 struct Searchable {
@@ -56,52 +56,50 @@ struct Searchable {
 
 impl Searchable {
     /// Builds `hay`, reading the text's UTF-8 directly (ASCII needs no decoding).
-    fn fill_hay(&mut self, para: &Paragraph, match_case: bool) {
+    fn fill_hay(&mut self, text: &str, match_case: bool) {
         self.hay.clear();
         let (mut in_word, mut has_lt, mut added_space, mut word_start) = (false, false, false, 0);
-        for span in &para.spans {
-            let bytes = span.text.as_bytes();
-            let mut i = 0;
-            while i < bytes.len() {
-                let b = bytes[i];
-                let ch = if b < 0x80 {
-                    i += 1;
-                    let c = char::from(b);
-                    if is_word_break(c) {
-                        if in_word {
-                            if has_lt {
-                                self.strip_page_markers(word_start, added_space);
-                            }
-                            in_word = false;
-                            has_lt = false;
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            let ch = if b < 0x80 {
+                i += 1;
+                let c = char::from(b);
+                if is_word_break(c) {
+                    if in_word {
+                        if has_lt {
+                            self.strip_page_markers(word_start, added_space);
                         }
-                        continue;
+                        in_word = false;
+                        has_lt = false;
                     }
-                    if match_case {
-                        c
-                    } else {
-                        c.to_ascii_lowercase()
-                    }
-                } else {
-                    let c = span.text[i..].chars().next().unwrap_or('\u{FFFD}');
-                    i += c.len_utf8();
-                    if c == '\u{A0}' {
-                        ' '
-                    } else {
-                        fold(c, match_case)
-                    }
-                };
-                if !in_word {
-                    added_space = !self.hay.is_empty();
-                    if added_space {
-                        self.hay.push(' ');
-                    }
-                    word_start = self.hay.len();
-                    in_word = true;
+                    continue;
                 }
-                has_lt |= ch == '<';
-                self.hay.push(ch);
+                if match_case {
+                    c
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            } else {
+                let c = text[i..].chars().next().unwrap_or('\u{FFFD}');
+                i += c.len_utf8();
+                if c == '\u{A0}' {
+                    ' '
+                } else {
+                    fold(c, match_case)
+                }
+            };
+            if !in_word {
+                added_space = !self.hay.is_empty();
+                if added_space {
+                    self.hay.push(' ');
+                }
+                word_start = self.hay.len();
+                in_word = true;
             }
+            has_lt |= ch == '<';
+            self.hay.push(ch);
         }
         if in_word && has_lt {
             self.strip_page_markers(word_start, added_space);
@@ -132,24 +130,22 @@ impl Searchable {
     }
 
     /// Builds `chars` and `pos`, after `fill_hay`.
-    fn fill_positions(&mut self, para: &Paragraph) {
+    fn fill_positions(&mut self, text: &str) {
         self.chars.clear();
         self.pos.clear();
         self.word.clear();
         // Split into words the way layout does. A non-breaking space is part of its word.
         let mut wi = 0;
-        for span in &para.spans {
-            for ch in span.text.chars() {
-                match ch {
-                    c if is_word_break(c) => {
-                        if !self.word.is_empty() {
-                            self.add_word(wi);
-                            wi += 1;
-                        }
+        for ch in text.chars() {
+            match ch {
+                c if is_word_break(c) => {
+                    if !self.word.is_empty() {
+                        self.add_word(wi);
+                        wi += 1;
                     }
-                    '\u{A0}' => self.word.push(' '),
-                    c => self.word.push(c),
                 }
+                '\u{A0}' => self.word.push(' '),
+                c => self.word.push(c),
             }
         }
         if !self.word.is_empty() {
@@ -245,19 +241,20 @@ fn snippet(chars: &[char], start: usize, end: usize) -> (String, (usize, usize))
     (format!("{lead}{text}{tail}"), (offset, offset + (end - start)))
 }
 
-/// Matches in one paragraph list (a chapter's text), appended to `hits` up to COLLECT.
-fn search_paragraphs(paragraphs: &[Paragraph], book: &str, topic: i32, needle: &[char], opts: Options, hits: &mut Vec<Hit>) {
-    let mut s = Searchable::default();
-    for (pi, para) in paragraphs.iter().enumerate() {
-        s.fill_hay(para, opts.match_case);
+/// The first COLLECT matches in a chapter.
+fn search_chapter(s: &mut Searchable, chapter: &Chapter, book: &str, topic: i32, needle: &[char], opts: Options) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    for (pi, para) in chapter.paragraphs.iter().enumerate() {
+        let text = chapter.paragraph_text(para);
+        s.fill_hay(text, opts.match_case);
         let found = find_all(&s.hay, needle, opts.whole_word);
         if found.is_empty() {
             continue;
         }
-        s.fill_positions(para);
+        s.fill_positions(text);
         for start in found {
             if hits.len() >= COLLECT {
-                return;
+                return hits;
             }
             let last = start + needle.len() - 1;
             let at = |i: usize| CharPos { anchor: Anchor::new(pi, s.pos[i].0), offset: s.pos[i].1 };
@@ -265,6 +262,7 @@ fn search_paragraphs(paragraphs: &[Paragraph], book: &str, topic: i32, needle: &
             hits.push(Hit { book: book.to_string(), topic, start: at(start), last: at(last), snippet, snippet_match });
         }
     }
+    hits
 }
 
 /// Searches use at most this many threads. A whole-library search for "Galt" takes about 70 ms on
@@ -280,14 +278,10 @@ pub fn search(title: &Title, targets: &[(String, i32)], query: &str, opts: Optio
     let needle = needle(query, opts);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(MAX_THREADS);
     let failed = Mutex::new(None);
-    let hits = in_order(targets.len(), threads, |i| {
+    let hits = in_order(targets.len(), threads, |i, (chapter, searchable): &mut (Chapter, Searchable)| {
         let (book, topic) = &targets[i];
-        match title.text(*topic) {
-            Ok(paragraphs) => {
-                let mut hits = Vec::new();
-                search_paragraphs(&paragraphs, book, *topic, &needle, opts, &mut hits);
-                Some(hits)
-            }
+        match title.text_into(*topic, chapter) {
+            Ok(()) => Some(search_chapter(searchable, chapter, book, *topic, &needle, opts)),
             Err(e) => {
                 failed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(e);
                 None
@@ -304,19 +298,21 @@ pub fn search(title: &Title, targets: &[(String, i32)], query: &str, opts: Optio
 /// order. Threads take the next item as they finish one, so a run of long chapters doesn't hold
 /// up a single thread while the others sit idle. Items are handed out in order, so the ones taken
 /// are always a prefix; once that prefix has COLLECT matches, no later item can be among the
-/// first MAX_HITS, and no more are started. `search_one` returns None to stop every thread, such
-/// as when a chapter can't be read: no more items are started.
-fn in_order(count: usize, threads: usize, search_one: impl Fn(usize) -> Option<Vec<Hit>> + Sync) -> Vec<Hit> {
+/// first MAX_HITS, and no more are started. Each thread has buffers of its own, which it passes to
+/// `search_one` each time. `search_one` returns None to stop every thread, such as when a chapter
+/// can't be read: no more items are started.
+fn in_order<B: Default>(count: usize, threads: usize, search_one: impl Fn(usize, &mut B) -> Option<Vec<Hit>> + Sync) -> Vec<Hit> {
     let next = AtomicUsize::new(0);
     let found = AtomicUsize::new(0);
     let worker = || {
         let mut done = Vec::new();
+        let mut buffers = B::default();
         while found.load(Relaxed) < COLLECT {
             let i = next.fetch_add(1, Relaxed);
             if i >= count {
                 break;
             }
-            let Some(hits) = search_one(i) else {
+            let Some(hits) = search_one(i, &mut buffers) else {
                 // The other threads check this before starting their next item.
                 found.store(COLLECT, Relaxed);
                 break;
@@ -344,10 +340,14 @@ fn cap(mut hits: Vec<Hit>) -> (Vec<Hit>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orc::Span;
+    use crate::orc::Paragraph;
 
-    fn para(text: &str) -> Paragraph {
-        Paragraph { spans: vec![Span { text: text.into(), font: 0, link: None }], ..Paragraph::default() }
+    fn chapter(paragraphs: &[&str]) -> Chapter {
+        let mut chapter = Chapter::default();
+        for text in paragraphs {
+            chapter.add(Paragraph::default(), &[(text, None)]);
+        }
+        chapter
     }
 
     fn pos(paragraph: usize, word: usize, offset: usize) -> CharPos {
@@ -355,9 +355,7 @@ mod tests {
     }
 
     fn find(text: &str, query: &str, opts: Options) -> Vec<Hit> {
-        let mut hits = Vec::new();
-        search_paragraphs(&[para(text)], "B", 1, &needle(query, opts), opts, &mut hits);
-        hits
+        search_chapter(&mut Searchable::default(), &chapter(&[text]), "B", 1, &needle(query, opts), opts)
     }
 
     #[test]
@@ -395,9 +393,9 @@ mod tests {
     #[test]
     fn each_paragraph_starts_afresh() {
         // The buffers are reused between paragraphs; nothing may carry over into a shorter one.
-        let mut hits = Vec::new();
-        let paras = [para("alpha beta gamma delta"), para("beta"), para("<vi> beta")];
-        search_paragraphs(&paras, "B", 1, &needle("beta", Options::default()), Options::default(), &mut hits);
+        let text = chapter(&["alpha beta gamma delta", "beta", "<vi> beta"]);
+        let opts = Options::default();
+        let hits = search_chapter(&mut Searchable::default(), &text, "B", 1, &needle("beta", opts), opts);
         let found: Vec<_> = hits.iter().map(|h| (h.start, h.last, h.snippet.as_str())).collect();
         assert_eq!(
             found,
@@ -427,7 +425,7 @@ mod tests {
             let (expected, expected_more) = cap((0..count).flat_map(one).collect());
             for threads in [1, 3, 8] {
                 let started = AtomicUsize::new(0);
-                let (hits, more) = cap(in_order(count, threads, |i| {
+                let (hits, more) = cap(in_order(count, threads, |i, (): &mut ()| {
                     started.fetch_add(1, Relaxed);
                     // Finish out of order.
                     std::thread::sleep(std::time::Duration::from_micros(((i * 37) % 11) as u64 * 100));
@@ -446,7 +444,7 @@ mod tests {
     fn a_failed_item_stops_every_thread() {
         for threads in [1, 3, 8] {
             let started = AtomicUsize::new(0);
-            in_order(1000, threads, |i| {
+            in_order(1000, threads, |i, (): &mut ()| {
                 started.fetch_add(1, Relaxed);
                 std::thread::sleep(std::time::Duration::from_micros(200));
                 (i != 5).then(Vec::new)
