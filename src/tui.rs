@@ -32,12 +32,13 @@ use crate::orc::{self, LibraryEntry, Title, TitleLocation};
 use crate::settings::{self, Settings};
 use ratatui::{DefaultTerminal, Frame};
 use ratatui::crossterm::execute;
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEvent, KeyEventKind, MouseEventKind};
+use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
 use browse::{chapter_label, Book, JumpHistory, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
@@ -622,11 +623,22 @@ enum Next {
     DataLost,
 }
 
+fn is_wheel(kind: MouseEventKind) -> bool {
+    matches!(kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown)
+}
+
+/// Whether `next` turns the wheel the same way as `turn` does.
+fn same_wheel_turn(turn: MouseEvent, next: &Event) -> bool {
+    is_wheel(turn.kind) && matches!(next, Event::Mouse(m) if m.kind == turn.kind)
+}
+
 /// The browser's event loop, until it quits or switches to other data. Copying the CD (Tab in
 /// Options › Data folder) happens on the way, and if it's cancelled or fails, the browser carries
 /// on as it was.
 fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Result<Next> {
     let mut redraw = true;
+    // An event read early, to see what follows a turn of the wheel.
+    let mut waiting = None;
     loop {
         if std::mem::take(&mut redraw) {
             terminal.draw(|f| browser.render(f))?;
@@ -638,7 +650,11 @@ fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Res
             // After drawing, which settles the position: what's saved if the app is told to stop.
             shutdown::set_place(browser.reading_place());
         }
-        let quit = match event::read()? {
+        let next = match waiting.take() {
+            Some(next) => next,
+            None => event::read()?,
+        };
+        let quit = match next {
             Event::Key(k) if k.kind == KeyEventKind::Press => browser.on_key(k),
             // Mouse movement is reported constantly, and dragging does nothing, so they don't
             // redraw.
@@ -646,7 +662,21 @@ fn run_browser(terminal: &mut DefaultTerminal, browser: &mut Browser) -> io::Res
                 browser.on_mouse(m);
                 continue;
             }
-            Event::Mouse(m) => browser.on_mouse(m),
+            Event::Mouse(m) => {
+                let quit = browser.on_mouse(m);
+                // A fast wheel turns quicker than a slow terminal draws, so of the turns waiting only the
+                // last is drawn. Anything else is drawn first, a change of direction too: some windows
+                // only stop at their last line when drawn.
+                if is_wheel(m.kind) && event::poll(Duration::ZERO)? {
+                    let next = event::read()?;
+                    let same = same_wheel_turn(m, &next);
+                    waiting = Some(next);
+                    if same {
+                        continue;
+                    }
+                }
+                quit
+            }
             Event::Resize(..) => false,
             // Nor do key releases (which Windows reports) or anything else.
             _ => continue,
@@ -699,6 +729,21 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// Only another turn of the wheel the same way lets drawing one be skipped.
+    #[test]
+    fn queued_wheel_turns_are_told_apart() {
+        use ratatui::crossterm::event::MouseButton;
+        use MouseEventKind::{Down, Moved, ScrollDown, ScrollLeft, ScrollUp};
+        let mouse = |kind, row| MouseEvent { kind, column: 5, row, modifiers: KeyModifiers::NONE };
+        let same = |a, b| same_wheel_turn(mouse(a, 1), &Event::Mouse(mouse(b, 2)));
+        assert!(same(ScrollDown, ScrollDown) && same(ScrollUp, ScrollUp));
+        assert!(!same(ScrollDown, ScrollUp) && !same(ScrollUp, ScrollDown));
+        for other in [Moved, Down(MouseButton::Left), ScrollLeft] {
+            assert!(!same(ScrollDown, other) && !same(other, other), "{other:?}");
+        }
+        assert!(!same_wheel_turn(mouse(ScrollDown, 1), &Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))));
+    }
 
     /// Removing a bookmark keeps one another window added, and a failed save changes nothing.
     #[test]
