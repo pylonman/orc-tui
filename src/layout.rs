@@ -648,6 +648,39 @@ mod tests {
         " ".repeat(l.indent.into()) + &text
     }
 
+    fn texts(chapter: &Chapter, width: usize, hide_page_markers: bool) -> Vec<String> {
+        let (lines, parts) = layout(&Title::empty(), chapter, width, hide_page_markers);
+        lines.iter().map(|l| text_of(chapter, &parts, l)).collect()
+    }
+
+    /// One blank line between paragraphs, none between the rows of a table, and none at either end.
+    #[test]
+    fn paragraphs_are_a_blank_line_apart() {
+        let mut chapter = Chapter::default();
+        for (text, table_row) in [
+            ("<an_1>", false),
+            ("One", false),
+            ("", false),
+            ("Two", false),
+            ("a 1", true),
+            ("b 2", true),
+            ("Three", false),
+            ("<an_2>", false),
+        ] {
+            chapter.add(Paragraph { table_row, ..Paragraph::default() }, &[(text, None)]);
+        }
+        assert_eq!(texts(&chapter, 40, true), ["One", "", "Two", "", "a 1", "b 2", "", "Three"]);
+    }
+
+    /// Accented letters and non-breaking spaces take a column each, however many bytes they are.
+    #[test]
+    fn width_is_counted_in_characters() {
+        assert_eq!(texts(&para("naïve café", Align::Left, 0), 10, false), ["naïve café"]);
+        assert_eq!(texts(&para("a naïve café", Align::Left, 0), 11, false), ["a naïve", "café"]);
+        assert_eq!(texts(&para("one\u{A0}two six", Align::Left, 0), 11, false), ["one two six"]);
+        assert_eq!(texts(&para("six one\u{A0}two", Align::Left, 0), 10, false), ["six", "one two"]);
+    }
+
     #[test]
     fn long_words_are_split_to_fit() {
         // 64 characters with no spaces, as in Galt's speech; the indent is 2 columns.

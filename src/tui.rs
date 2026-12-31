@@ -1483,6 +1483,11 @@ mod tests_with_data {
         assert_eq!(b.status, Some(Status::info("Bookmark added; b lists this book's bookmarks")));
         let added = b.bookmarks[0].place.clone();
         assert_eq!(added.topic, first);
+        // The list gives each bookmark's line, such as the chapter's last.
+        let (lines, width) = (b.reader.lines.len(), b.reader.layout.expect("laid out").width);
+        let last = Place { anchor: b.reader.lines[lines - 1].anchor.expect("text"), ..added.clone() };
+        assert!(lines > 1);
+        assert_eq!(b.place_line_number(&last, width), Some(lines));
         press(&mut b, KeyCode::Char('B'));
         assert_eq!(b.bookmarks.len(), 2, "B with a bookmark on screen leaves it in place");
         assert_eq!(b.status, Some(Status::info("Already bookmarked · b to manage")));

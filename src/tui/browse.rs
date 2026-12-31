@@ -649,6 +649,128 @@ mod tests {
         assert_eq!(draw(&mut b).2, "0 an");
     }
 
+    /// A browser reading a chapter of these paragraphs, chapter 1 of book "A".
+    fn reading<'a>(title: &'a Title, paragraphs: &[String]) -> Browser<'a> {
+        let mut b = browser(title, Vec::new());
+        (b.book.group, b.book.chapters) = ("A".into(), vec![1]);
+        let mut text = Chapter::default();
+        for p in paragraphs {
+            text.add(crate::orc::Paragraph::default(), &[(p, None)]);
+        }
+        b.show_chapter(0, text);
+        b
+    }
+
+    /// Draws a window `width` columns wide.
+    fn draw(b: &mut Browser, width: u16) -> Buffer {
+        let mut term = Terminal::new(TestBackend::new(width, 24)).expect("test terminal");
+        term.draw(|f| b.render(f)).expect("draw");
+        term.backend().buffer().clone()
+    }
+
+    fn results(hits: Vec<Hit>, current: usize) -> SearchResults {
+        SearchResults { scope: FindScope::Chapter, query: String::new(), hits, truncated: false, current, tree: Default::default() }
+    }
+
+    fn hit(topic: i32, start: Anchor, last: Anchor, last_offset: usize) -> Hit {
+        let (start, last) = (CharPos { anchor: start, offset: 0 }, CharPos { anchor: last, offset: last_offset });
+        Hit { book: "A".into(), topic, start, last, snippet: String::new(), snippet_match: (0, 0) }
+    }
+
+    /// Every match on screen is highlighted, and nothing else, wherever the paragraph is scrolled to and
+    /// however it's laid out.
+    #[test]
+    fn matches_are_highlighted_on_every_line() {
+        let title = Title::empty();
+        // "beta gamma" at varying distances, so it falls in every part of a line and over its end.
+        let long: String = (0..150).map(|i| format!("{}<an_{i}> beta gamma ", "word ".repeat(i % 7))).collect();
+        let mut b = reading(&title, &["Something else".into(), long.clone(), "The end".into()]);
+        let words: Vec<&str> = long.split_whitespace().collect();
+        let betas = words.iter().enumerate().filter(|(_, &w)| w == "beta").map(|(i, _)| i);
+        let hits: Vec<Hit> = betas.map(|i| hit(1, Anchor::new(1, i), Anchor::new(1, i + 1), 4)).collect();
+        assert_eq!(hits.len(), 150);
+        b.search = Some(results(hits, usize::MAX));
+        for (hide_page_markers, double_spacing) in [(false, false), (true, false), (false, true), (true, true)] {
+            (b.prefs.hide_page_markers, b.prefs.double_spacing) = (hide_page_markers, double_spacing);
+            draw(&mut b, 80);
+            let mut seen = 0;
+            for scroll in 0..=b.max_scroll() {
+                b.reader.scroll_to(scroll);
+                let buf = draw(&mut b, 80);
+                for y in b.body_top..b.body_top + b.body_height as u16 {
+                    let row: String = (0..80).map(|x| buf[(x, y)].symbol()).collect();
+                    let lit = |x| buf[(x, y)].modifier.contains(Modifier::UNDERLINED);
+                    let shown: String = (0..80).map(|x| if lit(x) { '^' } else { ' ' }).collect();
+                    let want = row.replace("beta gamma", "^^^^^^^^^^").replace("beta", "^^^^").replace("gamma", "^^^^^");
+                    let want: String = want.chars().map(|c| if c == '^' { '^' } else { ' ' }).collect();
+                    assert_eq!(shown, want, "line {scroll}: {row}");
+                    seen += want.matches('^').count();
+                }
+            }
+            assert!(seen > 1500, "{seen}");
+        }
+    }
+
+    /// The next match scrolls the reader only if it's off screen, leaving two lines above it.
+    #[test]
+    fn stepping_through_matches_scrolls_to_them() {
+        let title = Title::empty();
+        let mut b = reading(&title, &(0..80).map(|i| format!("Paragraph {i}")).collect::<Vec<_>>());
+        draw(&mut b, 80);
+        let at = |topic, p| hit(topic, Anchor::new(p, 0), Anchor::new(p, 0), 8);
+        let hits = vec![at(1, 40), at(1, 41), at(1, 3), at(2, 60)];
+        assert_eq!(crate::tui::find::hit_keys(&hits), [("A", 1), ("A", 1), ("A", 1), ("A", 2)]);
+        b.search = Some(results(hits, 3));
+        // A blank line after each paragraph: paragraph n is on line 2n.
+        for (scroll, shown) in [(78, 1), (78, 2), (4, 3)] {
+            b.next_match(1);
+            assert_eq!(b.reader.scroll, scroll);
+            assert!(b.status.as_ref().is_some_and(|s| s.text.starts_with(&format!("Match {shown} of 4"))));
+        }
+        // The last is in a chapter this title doesn't have.
+        b.next_match(1);
+        assert_eq!(b.reader.scroll, 4);
+    }
+
+    /// The word at the top of the screen stays there when the window's width changes.
+    #[test]
+    fn a_resize_keeps_the_place() {
+        let title = Title::empty();
+        let paragraphs: Vec<String> = (0..30).map(|i| format!("Paragraph {i} {}", "and some more words ".repeat(20))).collect();
+        let mut b = reading(&title, &paragraphs);
+        draw(&mut b, 120);
+        b.reader.scroll_to(50);
+        let place = b.current_anchor();
+        assert!(place > Anchor::new(5, 0));
+        for width in [80, 100, 120] {
+            draw(&mut b, width);
+            assert_eq!((b.current_anchor(), b.reader.scroll), (place, b.line_of(place)), "{width}");
+        }
+        assert_eq!(b.reader.scroll, 50);
+    }
+
+    #[test]
+    fn double_spacing_adds_a_blank_line_after_each() {
+        let title = Title::empty();
+        let b = reading(&title, &["one two three four".into(), "five".into()]);
+        let shown = |double_spacing| -> Vec<bool> {
+            let key = LayoutKey { width: 10, hide_page_markers: false, double_spacing };
+            reader_lines(&title, &b.reader.text, key).0.iter().map(|l| !l.is_blank()).collect()
+        };
+        assert_eq!(shown(false), [true, true, false, true]);
+        assert_eq!(shown(true), [true, false, true, false, false, true]);
+    }
+
+    /// A bookmark's excerpt is the first line with words on it, without its page markers.
+    #[test]
+    fn excerpts_leave_out_page_markers() {
+        let title = Title::empty();
+        let mut b = reading(&title, &["<an_1>".into(), "Some <an_2> words  here".into(), "More".into()]);
+        draw(&mut b, 80);
+        let excerpts: Vec<String> = [0, 1, 2, 3, 9].map(|line| b.excerpt_at(line)).into();
+        assert_eq!(excerpts, ["Some words here", "Some words here", "Some words here", "More", ""]);
+    }
+
     #[test]
     fn finds_the_line_holding_a_word() {
         // Paragraph 0 wraps over lines 0-1 (words 0-3 and 4-6), a blank line, then paragraph 1

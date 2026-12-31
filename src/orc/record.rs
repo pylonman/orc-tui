@@ -344,6 +344,11 @@ mod tests {
         decode(&commands, "ac-\0complice, self-made\0", false, &mut out, None);
         assert_eq!(text_of(&out), ["accomplice, self-made"]);
 
+        // Only a hyphen is dropped, not whatever comes before it.
+        out = Chapter::default();
+        decode(&commands, "ac\0complice\0", false, &mut out, None);
+        assert_eq!(text_of(&out), ["accomplice"]);
+
         // The same with a change to font 3 right after the hyphen.
         let commands = [0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 0, 0x8C, 0x80, 0x03, 0x00, 0xFF];
         out = Chapter::default();
@@ -405,6 +410,16 @@ mod tests {
         decode(&commands, "Part One\x009\0", true, &mut out, None);
         assert_eq!(text_of(&out), ["Part One\u{A0}\u{A0}\u{A0}9"]);
         assert!(out.paragraphs[0].table_row);
+
+        // The row is indented as its first cell is: 10 here, where the second has 20.
+        let cell = |col: u8, indent: u8| [col, 0x00, 0, 0, 0, 0, 0, 0, 0, 0x10, 0, indent, 0xFF];
+        commands.truncate(13);
+        commands.extend(cell(0, 0x94));
+        commands.extend(cell(1, 0xA8));
+        commands.extend([0xFF, 0xFF]);
+        out = Chapter::default();
+        decode(&commands, "Part One\x009\0", true, &mut out, None);
+        assert_eq!(out.paragraphs[0].left_indent, 10);
     }
 
     /// A record cut short keeps what was decoded and the rest of its text.
