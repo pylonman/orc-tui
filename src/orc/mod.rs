@@ -11,6 +11,7 @@ mod contents;
 mod cp1252;
 mod find_files;
 mod model;
+mod phrases;
 mod record;
 mod title;
 
