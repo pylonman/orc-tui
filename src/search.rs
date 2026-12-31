@@ -246,37 +246,58 @@ fn snippet(chars: &[char], start: usize, end: usize) -> (String, (usize, usize))
     (text, (offset, offset + (end - start)))
 }
 
-/// Two neighbouring ASCII letters or digits of the needle, in lower case, or None if it has none. Of
-/// several, the pair with the least common letters: the fewer paragraphs have it, the fewer need
-/// searching.
-fn rarest_pair(needle: &[char]) -> Option<[u8; 2]> {
-    const COMMON_FIRST: &[u8] = b"etaoinshrdlucmfwypvbgk";
-    let rarity = |b: u8| COMMON_FIRST.iter().position(|&c| c == b).unwrap_or(COMMON_FIRST.len());
-    needle
-        .windows(2)
-        .filter(|w| w.iter().all(char::is_ascii_alphanumeric))
-        .map(|w| [w[0].to_ascii_lowercase() as u8, w[1].to_ascii_lowercase() as u8])
-        .max_by_key(|&[a, b]| rarity(a) + rarity(b))
+/// Where in the needle two neighbouring ASCII letters or digits are, or None if it has none. Of several,
+/// the pair with the least common letters: the fewer paragraphs have it, the fewer need a closer look.
+fn rarest_pair(needle: &[char]) -> Option<usize> {
+    const COMMON_FIRST: &str = "etaoinshrdlucmfwypvbgk";
+    let rarity = |c: char| COMMON_FIRST.find(c.to_ascii_lowercase()).unwrap_or(COMMON_FIRST.len());
+    let pairs = needle.windows(2).enumerate().filter(|(_, w)| w.iter().all(char::is_ascii_alphanumeric));
+    pairs.max_by_key(|(_, w)| rarity(w[0]) + rarity(w[1])).map(|(i, _)| i)
 }
 
-/// Whether a paragraph could have a match, from a quick look for the needle's `rarest_pair`: most
-/// don't have it, and needn't be searched. It ignores case even when matching case, which only means
-/// searching a few more. Neighbours in the needle are neighbours in the text too, unless a page marker
-/// is between them, so a paragraph with a '<' is always searched. No other character can stand for one
-/// of the pair: none in Windows-1252 folds to an ASCII letter or digit.
-fn may_match(text: &str, pair: Option<[u8; 2]>) -> bool {
-    let Some([a, b]) = pair else { return true };
+/// Whether a paragraph could have a match for `needle`, going by its bytes: most can't, and needn't be
+/// searched. `pair` is the needle's `rarest_pair`, and wherever the text has it, the rest of the needle is
+/// compared from there, both ways. It ignores case even when matching case, which only means searching a
+/// few more. No other character can stand for one of the pair: none in Windows-1252 folds to an ASCII
+/// letter or digit.
+fn may_match(text: &str, needle: &[char], pair: Option<usize>) -> bool {
+    let Some(pair) = pair else { return true };
+    let text = text.as_bytes();
+    let (before, after) = (&needle[..pair], &needle[pair + 1..]);
+    let [a, b] = [needle[pair], needle[pair + 1]].map(|c| c.to_ascii_lowercase() as u8);
+    // Whether the pair could start with these two: it has both, or a page marker may be between them.
     // `| 0x20` makes ASCII letters lower case and leaves digits as they are.
-    let hit = |x: u8, y: u8| ((x | 0x20 == a) & (y | 0x20 == b)) | (x == b'<');
-    let mut rest = text.as_bytes();
-    // 32 pairs at a time without stopping, which the compiler turns into a few SIMD instructions.
-    while let Some(chunk) = rest.first_chunk::<33>() {
-        if (0..32).fold(false, |any, i| any | hit(chunk[i], chunk[i + 1])) {
+    let pair_at = |x: u8, y: u8| (x | 0x20 == a) & ((y | 0x20 == b) | (y == b'<'));
+    let needle_at =
+        |i: usize| may_start_with(text[i + 1..].iter(), after.iter()) && may_start_with(text[..i].iter().rev(), before.iter().rev());
+    let mut at = 0;
+    // 32 places at a time without stopping, which the compiler turns into a few SIMD instructions.
+    while let Some(chunk) = text[at..].first_chunk::<33>() {
+        if (0..32).fold(false, |any, i| any | pair_at(chunk[i], chunk[i + 1]))
+            && (0..32).any(|i| pair_at(chunk[i], chunk[i + 1]) && needle_at(at + i))
+        {
             return true;
         }
-        rest = &rest[32..];
+        at += 32;
     }
-    rest.windows(2).any(|w| hit(w[0], w[1]))
+    text[at..].windows(2).enumerate().any(|(i, w)| pair_at(w[0], w[1]) && needle_at(at + i))
+}
+
+/// Whether what's searched of `text` could start with `needle`. Any run of spaces, tabs and line breaks is
+/// one space there. At a page marker, which isn't searched, or a character that isn't ASCII, it can't tell,
+/// and says yes. Both reversed, it looks at the end of `text` instead.
+fn may_start_with<'a>(text: impl Iterator<Item = &'a u8>, needle: impl Iterator<Item = &'a char>) -> bool {
+    let mut text = text.map(|&b| char::from(b)).peekable();
+    for n in needle {
+        match text.next() {
+            None => return false,
+            Some(c) if !c.is_ascii() || c == '<' || c == '>' => return true,
+            Some(c) if *n == ' ' && is_word_break(c) => while text.next_if(|&c| is_word_break(c)).is_some() {},
+            Some(c) if c.eq_ignore_ascii_case(n) => {}
+            Some(_) => return false,
+        }
+    }
+    true
 }
 
 /// The first COLLECT matches in a chapter.
@@ -286,7 +307,7 @@ fn search_chapter(s: &mut Searchable, chapter: &Chapter, book: &str, topic: i32,
     let pair = rarest_pair(needle);
     for (pi, para) in chapter.paragraphs.iter().enumerate() {
         let text = chapter.paragraph_text(para);
-        if !may_match(text, pair) {
+        if !may_match(text, needle, pair) {
             continue;
         }
         s.fill_hay(text, opts.match_case);
@@ -497,10 +518,17 @@ mod tests {
             let needle = needle(&query, opts);
             s.fill_hay(&text, opts.match_case);
             let found = !find_all(&s.hay, &needle, false).is_empty();
-            let looked = may_match(&text, rarest_pair(&needle));
+            let looked = may_match(&text, &needle, rarest_pair(&needle));
             assert!(looked || !found, "{query:?} is in {text:?}");
             matched += usize::from(found);
             passed_over += usize::from(!looked);
+            // A piece of what's searched is always there to find.
+            let hay = &s.hay;
+            if !hay.is_empty() {
+                let from = below(hay.len());
+                let piece = &hay[from..(from + 2 + below(12)).min(hay.len())];
+                assert!(may_match(&text, piece, rarest_pair(piece)), "{piece:?} is in {text:?}");
+            }
         }
         assert!(matched > 10_000 && passed_over > 10_000, "{matched} matched, {passed_over} passed over");
     }
@@ -511,9 +539,46 @@ mod tests {
         for len in 0..100 {
             for at in 0..=len {
                 let text = format!("{}Ga{}", "x".repeat(at), "x".repeat(len - at));
-                assert!(may_match(&text, Some(*b"ga")), "{at} of {len}");
+                assert!(may_match(&text, &['g', 'a'], Some(0)), "{at} of {len}");
             }
-            assert!(!may_match(&"x".repeat(len), Some(*b"ga")));
+            assert!(!may_match(&"x".repeat(len), &['g', 'a'], Some(0)));
+        }
+    }
+
+    /// The rest of the query is compared too, both ways from the pair, or the paragraph is searched if a page
+    /// marker or a character that isn't ASCII is in the way.
+    #[test]
+    fn the_whole_query_is_looked_for() {
+        let looked = |text: &str| {
+            let needle = needle("John Galt is", Options::default());
+            may_match(text, &needle, rarest_pair(&needle))
+        };
+        for text in
+            ["who JOHN \n Galt\tis?", "John <vi> Galt is", "John G<vi>alt is", "Jo<vi>hn Galt is", "John\u{A0}Galt is", "Joh\u{E9} Galt is"]
+        {
+            assert!(looked(text), "{text}");
+        }
+        for text in ["Galt", "John Galt", "Galt is", "Joan Galt is", "John Galt as", "John Galtis", "<vi> John and Galt is", "JohnGalt is"]
+        {
+            assert!(!looked(text), "{text}");
+        }
+    }
+
+    /// Matches with something in the way of the pair looked for, or of the rest of the query.
+    #[test]
+    fn matches_are_found_past_what_interrupts_them() {
+        for (text, query) in [
+            ("individual rig<p1>hts", "individual rights"),
+            ("a thought, a though individual rights", "individual rights"),
+            ("ab <1> <2> cd", "ab cd"),
+            ("ab<vi>\u{A0}cd", "ab cd"),
+            ("Foo_Bar", "Foo_Bar"),
+            ("x[ab]y", "[ab]"),
+            ("me@ab", "e@ab"),
+        ] {
+            for match_case in [false, true] {
+                assert_eq!(find(text, query, Options { match_case, whole_word: false }).len(), 1, "{query} in {text}");
+            }
         }
     }
 
@@ -527,7 +592,10 @@ mod tests {
 
     #[test]
     fn the_least_common_pair_is_looked_for() {
-        let pair = |query| rarest_pair(&needle(query, Options::default())).map(|p| p.map(char::from));
+        let pair = |query: &str| {
+            let needle = needle(query, Options::default());
+            rarest_pair(&needle).map(|i| [needle[i], needle[i + 1]])
+        };
         assert_eq!(pair("Galt"), Some(['g', 'a']));
         assert_eq!(pair("the Xerxes"), Some(['r', 'x']));
         assert_eq!(pair("1957"), Some(['5', '7']));
