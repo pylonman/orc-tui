@@ -196,7 +196,7 @@ fn snippet_spans(h: &Hit, room: usize, muted: Style, base: Style) -> Vec<Span<'s
 
 /// The (book, chapter) keys of search matches, which come in book order.
 pub(super) fn hit_keys(hits: &[Hit]) -> Vec<(&str, i32)> {
-    hits.iter().map(|h| (h.book.as_str(), h.topic)).collect()
+    hits.iter().map(|h| (&*h.book, h.topic)).collect()
 }
 
 /// Lines of text kept above a match, or the page a link leads to, when jumping to it.
@@ -344,7 +344,7 @@ impl Browser<'_> {
         let in_open_chapter = self.view == View::Reader
             && !self.reader.lines.is_empty()
             && self.book.chapters.get(self.reader.chapter) == Some(&h.topic)
-            && self.book.group == h.book;
+            && *self.book.group == *h.book;
         let from = self.jump_origin();
         if in_open_chapter {
             let line = self.line_of(anchor);
@@ -390,7 +390,7 @@ impl Browser<'_> {
         let Some(s) = &self.search else { return };
         let Some(&topic) = self.book.chapters.get(self.reader.chapter) else { return };
         // A chapter's matches are together, in reading order.
-        let here = |h: &Hit| h.topic == topic && h.book == self.book.group;
+        let here = |h: &Hit| h.topic == topic && *h.book == *self.book.group;
         let Some(start) = s.hits.iter().position(here) else { return };
         let count = s.hits[start..].iter().take_while(|&h| here(h)).count();
         let hits: &[Hit] = &s.hits[start..start + count];
