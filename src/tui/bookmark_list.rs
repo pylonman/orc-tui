@@ -311,3 +311,38 @@ impl Browser<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orc::Title;
+    use crate::tui::test_support::browser;
+    use ratatui::crossterm::event::KeyModifiers;
+
+    /// Removing a bookmark keeps one another window added, and a failed save changes nothing.
+    #[test]
+    fn bookmarks_from_another_window_are_kept() {
+        let title = Title::empty();
+        let mark = |topic| Bookmark { place: Place { book: "A".into(), topic, anchor: Anchor::default() }, excerpt: String::new() };
+        let mut b = browser(&title, Vec::new());
+        b.bookmarks = vec![mark(1), mark(2)];
+        bookmarks::save(&b.bookmarks).expect("saves");
+        // Another process adds one: written behind this window's back.
+        let path = bookmarks::path().expect("config folder");
+        let text = std::fs::read_to_string(&path).expect("read");
+        std::fs::write(&path, format!("[[bookmark]]\nbook = \"A\"\ntopic = 3\n{text}")).expect("write");
+        let press = |b: &mut Browser, code| b.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        b.open_bookmarks();
+        for code in [KeyCode::Right, KeyCode::Down, KeyCode::Delete] {
+            press(&mut b, code);
+        }
+        assert_eq!(b.bookmarks, [mark(3), mark(2)]);
+        assert_eq!(bookmarks::load().expect("loads"), b.bookmarks);
+        // A folder where the file should be can't be read or replaced.
+        std::fs::remove_file(&path).expect("remove");
+        std::fs::create_dir(&path).expect("folder");
+        press(&mut b, KeyCode::Delete);
+        assert_eq!(b.bookmarks, [mark(3), mark(2)], "kept");
+        assert!(b.status.as_ref().is_some_and(|s| s.error && s.text.starts_with("Couldn't save bookmarks")));
+    }
+}

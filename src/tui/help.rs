@@ -322,3 +322,45 @@ impl Browser<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orc::Title;
+    use crate::tui::test_support::{browser, screen_row};
+    use ratatui::crossterm::event::KeyModifiers;
+
+    #[test]
+    fn h_opens_the_help_and_the_footer_says_so() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        b.status = None;
+        let footer = screen_row(&mut b, 23);
+        assert!(footer.contains("h help") && !footer.contains("last place"), "{footer}");
+        for close in [KeyCode::Char('h'), KeyCode::Esc, KeyCode::Char('q'), KeyCode::Backspace] {
+            b.on_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
+            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (1/4)")));
+            // Right / PgDn turns pages without leaving; Left turns back without closing.
+            b.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 1, scroll: 0 })));
+            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (2/4)")));
+            b.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 2, scroll: 0 })));
+            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (3/4)")));
+            b.on_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 3, scroll: 0 })));
+            assert!((0..24).any(|y| screen_row(&mut b, y).contains("Keys and mouse (4/4)")));
+            b.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+            b.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 1, scroll: 0 })));
+            b.on_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
+            // Left on page 1 stays open rather than closing.
+            b.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+            assert!(matches!(b.overlay, Some(Overlay::Help { page: 0, scroll: 0 })));
+            assert!(!b.on_key(KeyEvent::new(close, KeyModifiers::NONE)));
+            assert!(b.overlay.is_none(), "{close:?} closes the help");
+        }
+    }
+}
