@@ -48,13 +48,27 @@ fn save() {
 /// Starts saving the place when the app is told to stop. Called once, at startup.
 #[cfg(unix)]
 pub(super) fn install() {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     use std::io;
+    const SECOND: Timespec = Timespec { tv_sec: 1, tv_nsec: 0 };
     // From here these signals no longer end the app by themselves: the thread below does, once
     // the place is saved. If the thread can't start, dropping `signals` puts them back as they were.
     let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGHUP, SIGINT, SIGTERM]) else { return };
     let _ = std::thread::Builder::new().name("shutdown".into()).spawn(move || {
-        let Some(signal) = signals.forever().next() else { return };
+        // Besides signals, watches for the terminal hanging up without one, such as under sudo.
+        // Workaround for a rare crossterm bug: `event::read` then never returns and keeps a CPU core
+        // busy (https://github.com/crossterm-rs/crossterm/issues/793).
+        let stdout = io::stdout();
+        let signal = loop {
+            if let Some(signal) = signals.pending().next() {
+                break signal;
+            }
+            // (`is_terminal` won't do: on macOS it stays true.)
+            if poll(&mut [PollFd::new(&stdout, PollFlags::HUP)], Some(&SECOND)).is_ok_and(|n| n > 0) {
+                break SIGHUP;
+            }
+        };
         save();
         // The terminal may already be gone; if not, leave it as it was.
         // (`ratatui::restore` would print its error, and printing to a closed terminal panics.)

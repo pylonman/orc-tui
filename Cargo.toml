@@ -12,9 +12,10 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 unicode-width = "0.2"
 
 # Saves the reading place when the terminal window is closed or the app is told to stop
-# (src/tui/shutdown.rs). crossterm already uses it, so it adds no crates.
+# (src/tui/shutdown.rs). crossterm already uses both, so they add no crates.
 [target.'cfg(unix)'.dependencies]
 signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+rustix = { version = "1", default-features = false, features = ["event", "std"] }
 
 # Checks beyond clippy's defaults. CI turns every warning into an error.
 [lints.clippy]
