@@ -555,3 +555,102 @@ impl Browser<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orc::Title;
+    use crate::tui::test_support::{browser, screen_row};
+
+    #[test]
+    fn ending_a_search_shows_the_usual_key_hints() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        let search = || SearchResults {
+            scope: FindScope::Chapter,
+            query: "x".into(),
+            hits: Vec::new(),
+            truncated: false,
+            current: 0,
+            tree: Tree::default(),
+        };
+        // Esc and Backspace alike: the first press ends the search, the next goes up to the chapters.
+        for key in [KeyCode::Esc, KeyCode::Backspace] {
+            b.view = View::Reader;
+            b.search = Some(search());
+            b.status = Some(Status::info("Match 1 of 1"));
+            b.on_key(KeyEvent::new(key, KeyModifiers::NONE));
+            assert!(b.search.is_none(), "{key:?}");
+            assert!(b.status.is_none(), "no \"Search ended\" message");
+            assert!(b.view == View::Reader, "the first {key:?} only ends the search");
+            b.on_key(KeyEvent::new(key, KeyModifiers::NONE));
+            assert!(b.view == View::Chapters, "then {key:?} goes up to the chapter list");
+        }
+    }
+
+    #[test]
+    fn the_find_prompt_names_the_book_it_searches() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        b.view = View::Chapters;
+        (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
+        b.open_find();
+        // Reading another book, then back to the prompt from the first book's matches.
+        (b.book.group, b.book.label, b.view) = ("TF".into(), "The Fountainhead".into(), View::Reader);
+        b.overlay = Some(Overlay::Find);
+        assert!((0..24).any(|y| screen_row(&mut b, y).contains("Find in Anthem")));
+    }
+
+    #[test]
+    fn tab_moves_the_find_prompt_between_the_text_the_options_and_the_checklist() {
+        let title = Title::empty();
+        let mut b = browser(&title, Vec::new());
+        b.view = View::Chapters;
+        (b.book.group, b.book.label, b.book.chapters) = ("ANTHEM".into(), "Anthem".into(), vec![1, 2]);
+        b.open_find();
+        let mut press = |code: KeyCode, modifiers: KeyModifiers| {
+            b.on_key(KeyEvent::new(code, modifiers));
+            (0..24).map(|y| screen_row(&mut b, y)).collect::<Vec<_>>().join("\n")
+        };
+        let plain = KeyModifiers::NONE;
+        // WASD types while the text box has the focus.
+        for c in "wad".chars() {
+            press(KeyCode::Char(c), plain);
+        }
+        // In the options, S moves down to "Whole word only" and Space ticks it.
+        press(KeyCode::Tab, plain);
+        press(KeyCode::Char('s'), plain);
+        let screen = press(KeyCode::Char(' '), plain);
+        assert!(screen.contains("[ ] Match case") && screen.contains("[x] Whole word only"), "{screen}");
+        // In the checklist, S moves down, Space and A D tick, and nothing is typed.
+        press(KeyCode::Tab, plain);
+        for c in "s ad".chars() {
+            press(KeyCode::Char(c), plain);
+        }
+        let screen = press(KeyCode::Char('w'), plain);
+        assert!(screen.contains("1 of 2 ticked") && screen.contains("Find: wad "), "{screen}");
+        assert!(screen.contains("[ ] Match case") && screen.contains("[x] Whole word only"), "{screen}");
+        // Up from the top of the checklist goes round to the bottom, and down from the bottom of the
+        // options round to the top.
+        press(KeyCode::Up, plain);
+        let screen = press(KeyCode::Char(' '), plain);
+        assert!(screen.contains("2 of 2 ticked"), "{screen}");
+        press(KeyCode::Char(' '), plain);
+        press(KeyCode::BackTab, plain);
+        press(KeyCode::Down, plain);
+        let screen = press(KeyCode::Char(' '), plain);
+        assert!(screen.contains("[x] Match case") && screen.contains("[x] Whole word only"), "{screen}");
+        press(KeyCode::Char(' '), plain);
+        press(KeyCode::Down, plain);
+        press(KeyCode::Tab, plain);
+        // Tab goes round to the text box, and Shift+Tab back the other way.
+        press(KeyCode::Tab, plain);
+        press(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        press(KeyCode::Char('x'), plain);
+        press(KeyCode::BackTab, plain);
+        press(KeyCode::BackTab, plain);
+        let screen = press(KeyCode::Char('d'), plain);
+        assert!(screen.contains("Find: xwad ") && screen.contains("1 of 2 ticked"), "{screen}");
+        assert!(screen.contains("[ ] Whole word only"), "D unticked the highlighted option: {screen}");
+    }
+}
