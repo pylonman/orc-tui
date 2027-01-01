@@ -1,7 +1,7 @@
 # Performance over time
 
-How fast each release is, from 0.9.0 to 1.7.0, and what has changed since. Measured 2026-12-21, and the
-latest figures 2026-12-24 to 2027-01-01.
+How fast each release is, from 0.9.0 to 1.7.1. Measured 2026-12-21, and the latest figures 2026-12-24 to
+2027-01-01.
 
 Since the first release, searching the whole library has become about 81 times faster, and everything else
 measured here 3.5 to 14 times faster. Memory use is a little lower than at the start.
@@ -10,7 +10,7 @@ measured here 3.5 to 14 times faster. Memory use is a little lower than at the s
 
 Times in ms, lower is better.
 
-| | 0.9.0 | 0.9.1 | 1.0.0 | 1.2.0 | 1.3.7 | 1.6.0 | 1.6.5 | 1.7.0 | After #178 | Faster since 0.9.0 |
+| | 0.9.0 | 0.9.1 | 1.0.0 | 1.2.0 | 1.3.7 | 1.6.0 | 1.6.5 | 1.7.0 | 1.7.1 | Faster since 0.9.0 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Search all books for "Galt" | 1,567 | 93.3 | 77.5 | 44.5 | 19.3 | 20.9 | 17.3 | 5.5 | 19.2 | 81× |
 | Lay out every chapter | 967 | 782 | 791 | 337 | 198 | 204 | 94.7 | 68.3 | 68.6 | 14× |
@@ -51,7 +51,7 @@ one chapter at a time. A search does decode every chapter.
   query, not just two of its letters (#170). Searching takes about two thirds less time than in 1.6.5, and
   decoding, layout and the longest chapter about 30% less. With the longest chapter open, the app holds
   15.7 MB instead of 20.5.
-- **Since 1.7.0:** search uses one thread instead of up to four (#175). Now that it skips most paragraphs,
+- **1.7.1:** search uses one thread instead of up to four (#175). Now that it skips most paragraphs,
   one is quick enough, and the code is simpler. A search takes 19 ms instead of 5.5, about as long as 1.6.5
   took with four threads. Nothing else has changed by more than noise.
 
@@ -97,7 +97,7 @@ Times in ms. Memory is what the app holds after opening the CD, in MB.
 | After #161 | 2026-12-24 | 9.3 | 22.3 | 72.8 | 3.3 | 11.7 | 14.4 |
 | After #165 | 2026-12-25 | 9.4 | 21.8 | 67.3 | 3.1 | 11.4 | 14.4 |
 | 1.7.0 | 2026-12-29 | 9.8 | 15.9 | 68.3 | 2.9 | 5.5 | 14.4 |
-| After #178 | 2027-01-01 | 9.2 | 16.0 | 68.6 | 2.9 | 19.2 | 14.4 |
+| 1.7.1 | 2027-01-01 | 9.2 | 16.0 | 68.6 | 2.9 | 19.2 | 14.4 |
 
 ## How it was measured
 
@@ -111,8 +111,7 @@ Times in ms. Memory is what the app holds after opening the CD, in MB.
   time, the code before the change was measured beside it as a check, and came within 7% of the row above. The
   last five rows are the medians of 9 rounds, and the last three were built with Rust 1.101.0.
 - "After #153" and "After #155" are steps on the way to 1.6.5, and "After #161" and "After #165" on the way to
-  1.7.0. "After #178" is what has changed since. None of them are releases. The date given for 1.7.0 is the
-  day it was measured.
+  1.7.0. None of them are releases. The dates given for 1.7.0 and 1.7.1 are the days they were measured.
 - "Longest chapter" is decoding it and laying it out: 11,184 lines at 96 columns.
 - Every release found the same chapters, paragraphs, lines and matches.
 - Not measured: Windows, macOS, reduced memory mode, and drawing the screen.
