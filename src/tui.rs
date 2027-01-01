@@ -2,7 +2,7 @@
 //! the `Browser` state, draws the frame and runs the event loop; each feature lives in a submodule:
 //! `browse` (library, chapter list, reader), `links` (following links), `input` (keys), `mouse`,
 //! `find`, `bookmark_list`, `notes`, `note_entry` and `note_editor` (margin notes), `options` (menu and theme picker), `theme`
-//! (colour themes), `help` (help and About), `locate` (finding the ORC data), `tree` (grouped
+//! (colour themes), `help` (help and About), `locate` and `locate_screen` (finding the ORC data), `tree` (grouped
 //! lists) and `widgets` (shared drawing helpers and the text box).
 
 mod bookmark_list;
@@ -13,6 +13,7 @@ mod help;
 mod input;
 mod links;
 mod locate;
+mod locate_screen;
 mod mouse;
 mod note_editor;
 mod note_entry;
@@ -42,7 +43,8 @@ use std::time::Duration;
 use bookmark_list::{AnchorCache, BOOKMARK_MARK};
 use browse::{chapter_label, Book, JumpHistory, Library, Reader};
 use find::{FindPrompt, FindScope, SearchResults};
-use locate::{data_search_folders, locate_screen, on_disc, remember_data_folder, search_for_data};
+use locate::{data_search_folders, on_disc, remember_data_folder, search_for_data};
+use locate_screen::locate_screen;
 use mouse::{hint_keys, Clicks, MouseButtons};
 use options::Prefs;
 use tree::Tree;
