@@ -227,8 +227,8 @@ impl DataFile {
     }
 }
 
-/// Fills `buf` from `file` at `offset`, without using or moving the file's position, so threads
-/// can read the same file at once. A file too short to fill it is an `UnexpectedEof` error.
+/// Fills `buf` from `file` at `offset`, without using or moving the file's position. A file too short
+/// to fill it is an `UnexpectedEof` error.
 pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     #[cfg(unix)]
     {

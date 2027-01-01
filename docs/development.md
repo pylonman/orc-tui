@@ -30,8 +30,7 @@ diffs. A person decides what gets built and merges every PR. The working habits:
 Fast, self-contained tests run without the CD's data files. They cover:
 - LZ77 decompression, phrase expansion, Windows-1252 conversion, record decoding and the contents index,
   including damaged and truncated inputs.
-- Word wrapping, alignment, page markers, non-breaking spaces, search matching, snippets and
-  multi-threaded search ordering.
+- Word wrapping, alignment, page markers, non-breaking spaces, search matching and snippets.
 - Bookmarks, margin notes, settings, copying the CD's data and the TUI's windows, drawn in memory
   through `ratatui::backend::TestBackend`.
 - Process-isolated memory tests (`src/allocator.rs`) verifying that freed large blocks and closed

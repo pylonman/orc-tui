@@ -25,12 +25,13 @@ use super::container::{err, i16_at, i32_at, read_exact_at, u16_at, u32_at, DataF
 use super::model::Chapter;
 use super::phrases::{Phrases, Text, SPARE};
 use super::record;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::rc::Rc;
 
 /// |TOPIC is a series of blocks this size: a 12-byte header, then LZ77-compressed data.
 const BLOCK_SIZE: usize = 4096;
@@ -114,7 +115,7 @@ pub struct Title {
     /// Indexed by the font number in formatting command 0x80.
     fonts: Vec<FontInfo>,
     /// Where the topics' text is: the stream in memory, or OBJ.aaa in reduced memory mode.
-    content: RwLock<Content>,
+    content: RefCell<Content>,
     /// OBJ.aaa, which reduced memory mode reads from.
     path: PathBuf,
     /// Where each |TOPIC block's text starts in the stream, and where the last one ends: block k
@@ -139,9 +140,9 @@ pub struct Title {
 
 /// Where the topics' text is read from.
 enum Content {
-    /// All topic blocks decompressed back to back: the stream. Shared, so a reader keeps it while
-    /// switching to reduced memory mode drops it.
-    Memory(Arc<Vec<u8>>),
+    /// All topic blocks decompressed back to back: the stream. Shared with the `Chunk`s that text is
+    /// decoded from.
+    Memory(Rc<Vec<u8>>),
     /// Reduced memory mode: OBJ.aaa, open, with where |TOPIC's data starts in it and a checksum of
     /// each block's text (`block_hash`), to tell whether the file changed since it was opened.
     File { file: File, topic_at: u64, check: Vec<u32> },
@@ -150,7 +151,7 @@ enum Content {
 /// A stretch of the stream, from `Title::chunk`: all of it, or the blocks holding some records,
 /// starting at stream position `base`.
 enum Chunk {
-    Memory(Arc<Vec<u8>>),
+    Memory(Rc<Vec<u8>>),
     Read { bytes: Vec<u8>, base: usize },
 }
 
@@ -477,7 +478,7 @@ impl Title {
         Title {
             phrases: Phrases::default(),
             fonts: Vec::new(),
-            content: RwLock::new(Content::Memory(Arc::default())),
+            content: RefCell::new(Content::Memory(Rc::default())),
             path: PathBuf::new(),
             block_start: Vec::new(),
             topic_size: 0,
@@ -503,7 +504,7 @@ impl Title {
         t.load_links(&mut file)?;
         t.load_groups(&mut file)?;
         if let Some((topic_at, check)) = lazy {
-            t.content = RwLock::new(Content::File { file: file.into_file(), topic_at, check });
+            t.content = RefCell::new(Content::File { file: file.into_file(), topic_at, check });
         }
         Ok(t)
     }
@@ -678,7 +679,7 @@ impl Title {
         Ok(match kept {
             Kept::Checks(check) => Some((topic_at, check)),
             Kept::Stream(bytes) => {
-                self.content = RwLock::new(Content::Memory(Arc::new(bytes)));
+                self.content = RefCell::new(Content::Memory(Rc::new(bytes)));
                 None
             }
         })
@@ -789,7 +790,7 @@ impl Title {
     /// Whether reduced memory mode is on (`set_reduced`).
     #[cfg(test)]
     pub fn reduced(&self) -> bool {
-        matches!(*self.content.read().unwrap_or_else(PoisonError::into_inner), Content::File { .. })
+        matches!(*self.content.borrow(), Content::File { .. })
     }
 
     /// Turns reduced memory mode on or off. On, the stream is dropped, and each topic's blocks are read
@@ -799,9 +800,7 @@ impl Title {
         if self.block_start.len() < 2 {
             return Ok(()); // no text to read: `Title::empty`
         }
-        // Held throughout, so nothing reads or switches in between.
-        let mut content = self.content.write().unwrap_or_else(PoisonError::into_inner);
-        let next = match (&*content, on) {
+        let next = match (&*self.content.borrow(), on) {
             (Content::Memory(stream), true) => {
                 let check = self.block_start.windows(2).map(|w| block_hash(&stream[w[0] as usize..w[1] as usize])).collect();
                 let mut data = DataFile::open(&self.path)?;
@@ -812,20 +811,20 @@ impl Title {
                 Content::File { file: data.into_file(), topic_at, check }
             }
             (Content::File { file, topic_at, check }, false) => {
-                Content::Memory(Arc::new(self.read_blocks(file, *topic_at, check, 0, self.block_start.len() - 2)?))
+                Content::Memory(Rc::new(self.read_blocks(file, *topic_at, check, 0, self.block_start.len() - 2)?))
             }
             _ => return Ok(()),
         };
-        *content = next;
+        self.content.replace(next);
         Ok(())
     }
 
     /// The stream, or in reduced memory mode the blocks holding `records` (a topic's, in stream
     /// order), read from OBJ.aaa.
     fn chunk(&self, records: &[Record]) -> Result<Chunk> {
-        let content = self.content.read().unwrap_or_else(PoisonError::into_inner);
+        let content = self.content.borrow();
         match &*content {
-            Content::Memory(stream) => Ok(Chunk::Memory(Arc::clone(stream))),
+            Content::Memory(stream) => Ok(Chunk::Memory(Rc::clone(stream))),
             Content::File { file, topic_at, check } => {
                 let (Some(first), Some(last)) = (records.first(), records.last()) else {
                     return Ok(Chunk::Read { bytes: Vec::new(), base: 0 });
@@ -1187,7 +1186,7 @@ mod tests {
         assert_eq!(targets(&title), links);
         title.set_reduced(false).expect("back to memory");
         assert!(
-            matches!(*title.content.read().expect("lock"), Content::Memory(ref s) if s.len() == *title.block_start.last().expect("blocks") as usize)
+            matches!(*title.content.borrow(), Content::Memory(ref s) if s.len() == *title.block_start.last().expect("blocks") as usize)
         );
         assert!(texts(&title) == text, "the same text from the stream read back");
     }
@@ -1206,8 +1205,8 @@ mod tests {
         assert!(lean.topic_start == title.topic_start, "the same topics' records");
         assert!(lean.text_offsets == title.text_offsets, "the same text offsets");
         assert!(lean.topics.iter().map(|t| (t.number, &t.title)).eq(title.topics.iter().map(|t| (t.number, &t.title))));
-        let Content::Memory(stream) = &*title.content.read().expect("lock") else { panic!("the stream") };
-        let Content::File { check, .. } = &*lean.content.read().expect("lock") else { panic!("reduced") };
+        let Content::Memory(stream) = &*title.content.borrow() else { panic!("the stream") };
+        let Content::File { check, .. } = &*lean.content.borrow() else { panic!("reduced") };
         let expected: Vec<u32> = title.block_start.windows(2).map(|w| block_hash(&stream[w[0] as usize..w[1] as usize])).collect();
         assert!(*check == expected, "the same checksums");
         assert!(title.topics.iter().all(|t| dump(&lean.text(t.number).expect("text")) == dump(&title.text(t.number).expect("text"))));
