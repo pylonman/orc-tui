@@ -8,7 +8,7 @@ Research CD-ROM or the copyright holders of its content. It contains none of the
 does not replace the original product: it reads the data files (`OBJ.aaa` and `CNT.IDX`) from your
 own copy of the CD.
 
-![Finding "sense of life" across the library](docs/screenshot.png)
+![Finding "sense of life" across the library](https://raw.githubusercontent.com/pylonman/orc-tui/main/docs/screenshot.png)
 
 ## Features
 
@@ -34,14 +34,14 @@ own copy of the CD.
   shown in the footer or at the bottom of a window to press them. Right click goes back.
 - Runs on Linux, macOS and Windows.
 
-![ORC-TUI in use: reading Anthem with margin notes, the library, bookmarks, Find, themes and help](docs/demo.gif)
+![ORC-TUI in use: reading Anthem with margin notes, the library, bookmarks, Find, themes and help](https://raw.githubusercontent.com/pylonman/orc-tui/main/docs/demo.gif)
 
 The page shown is the opening of *Anthem*, Part One, which Project Gutenberg lists as in the public
 domain in the US. The margin notes are examples.
 
 ## Running
 
-Download the build for your system from [Releases](../../releases), or build it yourself (below),
+Download the build for your system from [Releases](https://github.com/pylonman/orc-tui/releases), or build it yourself (below),
 and run `orc-tui` in a terminal at least 75 columns wide and 24 rows high. There are no command-line options apart from `--help` and `--version`; everything
 happens in the app.
 
