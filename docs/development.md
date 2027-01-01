@@ -113,9 +113,8 @@ part of the application.
 - **Cross-building and Windows testing:** `cross-build.sh` uses **`cargo-zigbuild`** and **Zig** to
   build Windows (`x86_64-pc-windows-gnu`) and universal macOS (`universal2-apple-darwin`) binaries from
   Linux; Windows test binaries are also run locally under **Wine**.
-- **CI (`.github/workflows/ci.yml`):** Runs Linux glibc + musl tests and multi-target clippy on pushes
-  and PRs, with a manual `workflow_dispatch` matrix covering `ubuntu-latest`, `windows-latest` and
-  `macos-15-intel` before releases.
+- **CI (`.github/workflows/ci.yml`):** Runs the tests and clippy on Linux (glibc and musl), Windows and
+  an Intel Mac for every push to `main` and every PR. Apple Silicon is only checked with clippy.
 - **Other tooling:**
   - **`gh`** — GitHub CLI for inspecting, reviewing and managing PRs and workflow runs.
   - **`cargo-about`** — generates `THIRD-PARTY-LICENSES.md` from `about.toml` and `about.hbs` for

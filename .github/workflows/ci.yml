@@ -1,9 +1,7 @@
 name: CI
 
-# Pushes and PRs are tested on Linux only. Windows and macOS runners use up the account's Actions
-# minutes at 2x and 10x the Linux rate, so they run when the workflow is started by hand (Actions >
-# CI > Run workflow): before a release, and for changes to code that differs by platform. The Linux
-# job still checks that the code compiles for both, with clippy, but can't run their tests.
+# Every push to main and every PR is tested on Linux, Windows and macOS. The tests that need the CD's
+# data don't run here, as it isn't in the repository.
 on:
   push:
     branches: [main]
@@ -23,7 +21,7 @@ jobs:
       matrix:
         # macOS on Intel, as for the release: jobs for the arm64 runners (macos-latest) sat queued
         # until GitHub cancelled them for lack of capacity.
-        os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["ubuntu-latest", "windows-latest", "macos-15-intel"]') || fromJSON('["ubuntu-latest"]') }}
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -40,11 +38,12 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           cargo test --locked --target x86_64-unknown-linux-musl
           cargo clippy --locked --all-targets --target x86_64-unknown-linux-musl -- -D warnings
-      # Clippy doesn't link, so it needs no Windows or macOS tools.
-      - name: Check the Windows and macOS code
+      # For the targets the Windows and macOS jobs don't build: Apple Silicon, and the Windows one that
+      # cross-build.sh uses. Clippy doesn't link, so it needs no Windows or macOS tools.
+      - name: Check the other Windows and macOS targets
         if: runner.os == 'Linux'
         run: |
-          for t in x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin; do
+          for t in x86_64-pc-windows-gnu aarch64-apple-darwin; do
             rustup target add "$t"
             cargo clippy --locked --all-targets --target "$t" -- -D warnings
           done
