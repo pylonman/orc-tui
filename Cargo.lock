@@ -368,6 +368,7 @@ name = "orc-tui"
 version = "1.7.0"
 dependencies = [
  "ratatui",
+ "rustix",
  "signal-hook",
  "unicode-width",
 ]
