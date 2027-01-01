@@ -5,7 +5,7 @@ A broad overview of how ORC-TUI is developed, verified and profiled, and the too
 ## How the project is developed
 
 ORC-TUI is a human-directed Rust project built with a small dependency tree (`ratatui`, `unicode-width`,
-and `signal-hook` on Unix) and a bias toward keeping the binary small, fast and easy to audit.
+and `signal-hook` and `rustix` on Unix) and a bias toward keeping the binary small, fast and easy to audit.
 
 **Gemini Neon** and **Claude Opus** (5.5, then 5.6) have been used throughout development to write code,
 profile and benchmark changes, and review pull requests, often cross-checking each other's proposals and

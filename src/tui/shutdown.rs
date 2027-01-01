@@ -1,9 +1,9 @@
 //! Saves the reading place when the app is told to stop rather than quit: the terminal window
-//! closed (SIGHUP), logging out or `kill` (SIGTERM), or Ctrl+C sent from outside (SIGINT; typed in
-//! the app, Ctrl+C is a key and quits like `q`). On Windows: the console window closed, logging
-//! off or shutting down. Crashes, `kill -9` and power cuts aren't covered; the place is then the
-//! one saved when the reader was last left. A copy of the CD being made is cancelled, and what it
-//! had copied deleted.
+//! closed (SIGHUP, or without it the terminal hanging up), logging out or `kill` (SIGTERM), or
+//! Ctrl+C sent from outside (SIGINT; typed in the app, Ctrl+C is a key and quits like `q`). On
+//! Windows: the console window closed, logging off or shutting down. Crashes, `kill -9` and power
+//! cuts aren't covered; the place is then the one saved when the reader was last left. A copy of
+//! the CD being made is cancelled, and what it had copied deleted.
 
 use super::store_place;
 use crate::bookmarks::Place;
@@ -64,7 +64,7 @@ pub(super) fn install() {
             if let Some(signal) = signals.pending().next() {
                 break signal;
             }
-            // (`is_terminal` won't do: on macOS it stays true.)
+            // macOS only reports HUP if asked for it. (`is_terminal` won't do: there it stays true.)
             if poll(&mut [PollFd::new(&stdout, PollFlags::HUP)], Some(&SECOND)).is_ok_and(|n| n > 0) {
                 break SIGHUP;
             }

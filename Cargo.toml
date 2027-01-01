@@ -1,6 +1,6 @@
 [package]
 name = "orc-tui"
-version = "1.7.0"
+version = "1.7.1"
 edition = "2021"
 license = "MIT"
 description = "Unofficial third-party terminal reader for the Objectivism Research CD-ROM's data files (OBJ.aaa and CNT.IDX); requires the original CD's files"
