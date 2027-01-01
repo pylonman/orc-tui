@@ -1,7 +1,7 @@
 //! Reading the Objectivism Research CD-ROM's data files.
 //! - OBJ.aaa is a MediaView "title": a container of internal files (`container`). `title` loads
-//!   its phrases, fonts, books and topics; `record` decodes one paragraph or table row into the
-//!   types in `model`.
+//!   its phrases, fonts, books and topics, and `lz77` decompresses the phrases and topics. `record`
+//!   decodes one paragraph or table row into the types in `model`, and `phrases` expands its text.
 //! - CNT.IDX is the table of contents (`contents`).
 //! - `find_files` finds the two files: in folders, install folders and on CDs.
 //! - Their text is Windows-1252, converted to UTF-8 by `cp1252`.
@@ -10,6 +10,7 @@ mod container;
 mod contents;
 mod cp1252;
 mod find_files;
+mod lz77;
 mod model;
 mod phrases;
 mod record;
